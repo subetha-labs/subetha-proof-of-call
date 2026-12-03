@@ -17,3 +17,11 @@ Before recording: the Router is running with a private profile; both terminals h
 | 3:20–3:40 | `nonClaims` in the verdict, then the README status table | "What this does not prove is printed with every verdict: not the quality of the work, not that B used no other API. And today A and B must run on the same machine as the Router. Everything is on testnets. Thank you." |
 
 Keep on screen at least once: a refused call, a verified verdict, and an unverified verdict. Do not show any terminal with environment variables printed.
+
+## Values that worked on testnet (2026-12-04)
+
+The run recorded in `evidence/testnet-20261204-delegation.json` used the third-party test API `GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello` (0.001 USDC) with `--upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3`. Each call costs the requester 0.002 test USDC, including the cheating-worker call.
+
+Timings to plan the recording around: `plan-call` about 4 s, `work` about 5 s, `verify` about 4 s. After the cheating-worker call the Router keeps the session open until its deadline (3 minutes); `verify --call 2` already prints `unverified (no_bundle)` before that, so there is no need to wait on camera.
+
+Check before recording: the requester's test wallet holds at least 0.004 test USDC on Base Sepolia for the two paid calls.

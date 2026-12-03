@@ -107,7 +107,15 @@ This project extends existing open-source work by the same author.
 - In the Router repository, branch `task/credential-handover` (commits from `<first>` to `<last>`): a new
   entry where a standard x402 client pays the Router in USDC or zUSDC and receives an upstream payment
   credential instead of the upstream response, with its requirements, design, tasks and tests.
-- In this repository: the agent-to-agent delegation flow (task, allowed APIs, budget, evidence check),
-  the demo, and the documentation.
+  Status: in progress; it is not used by the delegation flow below, because it does not verify that the
+  API was used.
+- In this repository: the agent-to-agent delegation flow built on the Router's pre-existing zkTLS private
+  purchase (mandate and policy check before payment, task-bound order id, budget ledger, the split of the
+  single-party purchase into a requester process and a worker process, the verdict), the demo, the
+  testnet evidence (`evidence/`), the specs and review records (`specs/`), and the documentation.
+
+Links: Router <https://github.com/subetha-labs/subetha-router>, zkTLS lab
+<https://github.com/subetha-labs/subetha-zktls-router>, SubEtha protocol
+<https://github.com/subetha-labs/subetha-protocol>.
 
 Judges should evaluate only the second list.

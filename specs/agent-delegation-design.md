@@ -184,3 +184,9 @@ Every row of R §6 maps to: budget stays consumed once `call_reserved` exists; n
 ## 9. What this design does not do
 
 No change to the Router or the lab binary; no remote B; no POST; no Router-signed receipt; no payment of B; no isolation between A and B beyond separate processes and directories (R SR-D2).
+
+## Notes from the first live run (2026-12-04)
+
+- The requester reads `GET /v1/purchases/{paymentId}` directly. The Router's own client returns a narrowed projection that drops the `private` section, which holds every field the verdict checks (`intentSha256`, `verifier.*`, `proof.delivery`, `tls.mode`). The direct read accepts only the projection of the payment it asked for.
+- The worker finds the response bytes in the executor directory at `private/secret.json` (`payload_hex`), as assumed; confirmed against a real session.
+- The Router's status after a worker that never opens the session is `awaiting_session` until `sessionBy`, then `unknown` with `private_session_timeout`. The verdict is `unverified (no_bundle)` in both states.

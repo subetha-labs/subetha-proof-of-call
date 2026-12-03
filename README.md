@@ -32,7 +32,8 @@ This repository does not copy code from the Router or the lab. It imports the Ro
 | Policy check (mandate vs. the Router's quote), ledger, verdict | Implemented, unit-tested |
 | Requester `plan-call` / `verify`, worker `work` | Implemented; tested end to end **with test doubles** for the Router and the lab binary |
 | Real lab binary accepts the task-bound order id; Router modules load and build the intent | Checked by `demo/preflight.ts` and the environment-gated integration test (no Router process, no funds) |
-| Full flow against a running Router (quote → purchase → Verifier session → attest → decrypt) | **Not yet run from this repository.** `demo/run-local.sh` and `demo/run-testnet.sh` are written for it; results will be added under `evidence/` |
+| Full flow against a running Router (quote → purchase → Verifier session → attest → decrypt) | **Run on Base Sepolia on 2026-12-04**, two separate processes, by hand with the commands in `demo/README.md`: a call outside the mandate refused before payment; an allowed call verified (`delivered_private`, proxy TLS mode, about 13 s from quote to verdict); a worker that skipped the API left unverified. Transactions and verdicts: [evidence/testnet-20261204-delegation.json](evidence/testnet-20261204-delegation.json). The one-command launchers `demo/run-local.sh` / `demo/run-testnet.sh` wrap the same commands and have not been run end to end |
+| Own provider (`provider-x402-base.subethalabs.com`) | Not yet verified through this flow: the one attempt stopped at the Router's inbound verify because the requester's test wallet did not hold enough test USDC; nothing was paid |
 | Worker on another machine, POST with a private body, a Router-signed portable receipt, paying the worker | Not built (out of scope for this slice) |
 
 ## Repository layout

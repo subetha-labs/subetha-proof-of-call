@@ -29,7 +29,14 @@ demo/run-testnet.sh    # Base Sepolia test USDC, public PKI; real testnet transf
 
 Both run the same steps ([run-demo.sh](run-demo.sh)) and write the verdicts and the budget summary to `evidence/`. The script starts the worker with an **empty environment** except the two lab variables, so the worker process has no Router credentials and no funding key.
 
-`run-demo.sh` has not yet been run against a live Router from this repository; see the status table in the top-level README.
+The steps below were run by hand on Base Sepolia on 2026-12-04 (see `evidence/testnet-20261204-delegation.json`). `run-demo.sh` wraps the same commands; the wrapper itself has not been run end to end yet.
+
+### What the testnet run needs besides the variables
+
+- A Router started with the real composition, a private profile for the API (for the third-party test API used in the evidence: upstream at most `1000`, flat fee `1000`, so `--upstream-max 1000 --per-call-max 2000`), TLS mode proxy, and an inbound x402 facilitator that can settle on Base Sepolia. On 2026-12-04 the public `x402.org` facilitator had no gas on Base Sepolia; the run used `https://facilitator.payai.network` (`ROUTER_X402_INBOUND_FACILITATOR_URL` of the Router).
+- Test USDC on Base Sepolia in the requester's wallet (each call here costs `2000` atomic = 0.002 USDC) and in the Router's outbound wallet. No ETH is needed in either: facilitators pay the gas.
+- Expected timings: `plan-call` about 4 s, `work` about 5 s (session 1–2 s, proof 1–2 s), `verify` about 4 s. The worker must start within the Router's session deadline (180 s after the hand-off, printed as `sessionBy`).
+- A cheating-worker call is not free: the requester's payment to the Router settles, and the Router closes the session as `unknown (private_session_timeout)` at the deadline.
 
 ## Two terminals (what the video shows)
 
