@@ -147,7 +147,7 @@ A `plan-call`:
 3. Build the intent bytes (Router `envelopeBytesOf`) with `outbound = allow[i].upstream`, `inbound = {network, asset, maxTotal: perCallMaxTotal}`.
 4. `privateQuote`. Store the quote without the `ownerKey` in `quote.json`; store the `ownerKey` in `owner.json` (0600).
 5. Policy check. Refusal → `call_refused`, print the reason, exit non-zero. **Nothing was signed; the Router saw no payment.**
-6. Print the disclosures (R FR-D9). Append `call_reserved` (fsync). Sign the inbound credential with the funding key from the environment. Append `call_signed`.
+6. Print the disclosures (R FR-D9). Append `call_reserved` (fsync). **Read both deadlines again** (mandate expiry, quote approval deadline) as the last step before the signer; if either has passed, nothing is signed, `call_purchase {outcome: "not_signed", reason: "<mandate_expired|quote_expired>_before_signing"}` is recorded and the reservation stays consumed. Otherwise sign the inbound credential with the funding key from the environment. Append `call_signed`.
 7. `privatePurchase`. Any outcome other than `awaiting_session` → `call_purchase {outcome}`, exit non-zero, **no retry**.
 8. Write `payment_header.json`, `release.json` (0600); `payer-finalize-order` → `order_final.json`.
 9. Write the hand-off package (copy `order_final.json` with 0600) and `call_handed_over`.

@@ -109,6 +109,18 @@ export function precheck(mandate: Mandate, ledger: LedgerSummary, target: { meth
 }
 
 /**
+ * The two deadlines alone. Used a second time immediately before the signer is invoked: the full check runs before
+ * the reservation, and disclosures and durable writes happen in between.
+ */
+export function expiryRefusal(mandate: Mandate, quote: Pick<QuoteForPolicy, "approval">, nowMs: number): "mandate_expired" | "quote_expired" | "quote_malformed" | undefined {
+  if (nowMs >= mandate.expiresAtMs) return "mandate_expired";
+  const approval = quote.approval;
+  if (!isRecord(approval) || typeof approval["deadlineMs"] !== "number") return "quote_malformed";
+  if (nowMs >= approval["deadlineMs"]) return "quote_expired";
+  return undefined;
+}
+
+/**
  * The mandate check on the Router's quote (design section 5). Pure: no I/O, no clock other than `nowMs`.
  * Runs before the ledger reservation and before the inbound payment is signed.
  */
@@ -116,10 +128,8 @@ export function checkQuote(mandate: Mandate, ledger: LedgerSummary, intent: Inte
   const refuse = (reason: PolicyRefusal): PolicyDecision => ({ ok: false, reason });
 
   // 1. Times.
-  if (nowMs >= mandate.expiresAtMs) return refuse("mandate_expired");
-  const approval = quote.approval;
-  if (!isRecord(approval) || typeof approval["deadlineMs"] !== "number") return refuse("quote_malformed");
-  if (nowMs >= approval["deadlineMs"]) return refuse("quote_expired");
+  const expired = expiryRefusal(mandate, quote, nowMs);
+  if (expired !== undefined) return refuse(expired);
 
   // 2. The API is one the mandate allows.
   const api = allowedApiOf(mandate, intent.method, intent.host, intent.path);

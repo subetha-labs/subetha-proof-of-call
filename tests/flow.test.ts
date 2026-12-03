@@ -219,6 +219,47 @@ describe("budget: once reserved, always spent; never retried", () => {
     });
   }
 
+  for (const [name, start, jump, reason] of [
+    ["the quote", 100_000, 60_000, "quote_expired_before_signing"],
+    ["the mandate", 9_999_990, 20, "mandate_expired_before_signing"],
+  ] as const) {
+    it(`${name} expiring between the policy check and the signature: not signed, not purchased, the reservation stays spent`, async () => {
+      clock = start;
+      let jumped = false;
+      // The disclosures are printed after the policy check passed and before the reservation and the signature.
+      const log = (line: string): void => {
+        if (!jumped && line.includes("disclosure")) {
+          jumped = true;
+          clock += jump;
+        }
+      };
+      const result = await planCall({ router, lab, now, log }, { home, handoffDir: handoff, target, trust: "lab-fixture-ca" });
+      expect(jumped).toBe(true);
+      expect(result).toMatchObject({ ok: false, stage: "sign", reason, signed: false, callNumber: 1 });
+      expect(router.counts).toMatchObject({ quote: 1, sign: 0, purchase: 0 });
+      expect(router.signedOffers).toEqual([]);
+      expect(ledger().consumed).toBe(11_000n);
+      expect(ledger().calls).toBe(1);
+      const lines = readLedger(path.join(home, "ledger.jsonl"));
+      expect(lines.map((line) => line.type)).toEqual(["call_reserved", "call_purchase"]);
+      expect(lines[1]).toMatchObject({ type: "call_purchase", outcome: "not_signed", reason });
+      expect(existsSync(path.join(handoff, "call-1"))).toBe(false);
+    });
+  }
+
+  it("signs when the deadlines still hold one millisecond before they pass", async () => {
+    let jumped = false;
+    const log = (line: string): void => {
+      if (!jumped && line.includes("disclosure")) {
+        jumped = true;
+        clock += 59_999;
+      }
+    };
+    const result = await planCall({ router, lab, now, log }, { home, handoffDir: handoff, target, trust: "lab-fixture-ca" });
+    expect(result.ok).toBe(true);
+    expect(router.counts.sign).toBe(1);
+  });
+
   it("a failed final-order step after handover is spent and not retried", async () => {
     lab.failOn = "payer-finalize-order";
     const result = await plan();

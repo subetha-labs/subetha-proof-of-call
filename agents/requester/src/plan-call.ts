@@ -6,7 +6,7 @@ import { deriveOrderId, HANDOFF_VERSION, parseMandate, type HandoffPackage, type
 import { privateDir, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
-import { checkQuote, precheck, type IntentFacts } from "./policy.js";
+import { checkQuote, expiryRefusal, precheck, type IntentFacts } from "./policy.js";
 import type { Handover, PrivateQuote, RouterPort } from "./router.js";
 
 /** What the requester tells the human before it signs anything (requirements FR-D9). */
@@ -179,6 +179,14 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId, intentSha256, quoteId: quote.quoteId, paymentId: quote.paymentId, total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee }, now);
 
     // 6. Sign the inbound payment with the funding key (environment only) and purchase. No retry on any outcome.
+    // The deadlines are read again here, as the last thing before the signer: time passed since the policy check
+    // (disclosures, durable writes). A call stopped here was never signed, but its reservation stays consumed.
+    const late = expiryRefusal(mandate, quote, now());
+    if (late !== undefined) {
+      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "not_signed", reason: `${late}_before_signing` }, now);
+      log(`requester: not signed: ${late} immediately before signing; the reserved amount stays spent`);
+      return { ok: false, stage: "sign", reason: `${late}_before_signing`, signed: false, callNumber, paymentId: quote.paymentId };
+    }
     let credential: string;
     try {
       credential = await deps.router.signInbound(quote.source.offer);
