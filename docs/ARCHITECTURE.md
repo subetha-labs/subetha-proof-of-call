@@ -8,8 +8,8 @@ the hackathon) or **[planned]** (described, not built yet). The marks are update
 | Role | What it does | Holds |
 |---|---|---|
 | **Agent A** (requester) | Defines the task, the APIs that may be used and the budget. Funds the purchases. Checks the evidence afterwards. | Its own wallet key. Never shares it. |
-| **Agent B** (worker) | Does the task. Buys API access through the Router and calls the upstream API itself. Returns the result and the evidence. | No key of A. Sees the API request and response (it has to, to do the work). |
-| **SubEtha Router** | Acts as a standard x402 provider towards the buyer. Reads the upstream price with an unpaid request, quotes upstream price plus fee, takes the payment, and returns a payment credential the upstream accepts. Does not call the upstream API. | Its own outbound signing key and balance. |
+| **Agent B** (worker) | Does the task. Runs the API call as the TLS client under the Router's Verifier, produces the proof bundle, and returns the bundle and its report. It does not call the Router API and does not pay. | No key of A. It receives one payment header (a bearer) for one call, and sees the API request and response (it has to, to do the work). |
+| **SubEtha Router** | Reads the upstream price with an unpaid request, quotes upstream price plus fee, takes A's payment, and issues one payment credential the upstream accepts. In the zkTLS private purchase used here it does not call the upstream API itself; it runs the Verifier. | Its own outbound signing key and balance. |
 | **SubEtha Coordinator** | For zUSDC payments: prepares a receiving address per order, binds the order to the buyer's signed authorization, confirms the payment from the mined receipt. Sends no transaction. | The provider's POS key. |
 | **Settle facilitator** (x402 sense) | Broadcasts the buyer's signed authorization and pays the gas. | A broadcaster key. |
 | **Upstream provider** | A paid API that accepts x402. Sees a normal x402 payment from the Router's address and a request from B's network address. | — |
@@ -18,25 +18,31 @@ the hackathon) or **[planned]** (described, not built yet). The marks are update
 ## Money
 
 ```
-Agent A ──(1) pays the Router: USDC or zUSDC on Base Sepolia, standard x402──▶ Router
-Router  ──(2) signs an upstream payment credential (EIP-3009) from its own balance; does not send it
-Agent B ──(3) presents the credential to the provider with its API request──▶ Provider settles (2)
+Agent A ──(1) pays the Router: USDC on Base Sepolia (x402, EIP-3009), signed by A for one specific order──▶ Router
+Router  ──(2) signs one upstream payment credential (EIP-3009) from its own balance; does not send it
+Agent A ──    builds the final order with that credential and hands it to B (file hand-off)
+Agent B ──(3) presents the credential to the provider inside the verified TLS session──▶ Provider settles (2)
 ```
 
-- (1) and (2) are two independent payments, not a swap and not a bridge. **[exists]** for the Router paying
-  the provider itself; **[new]** for returning the credential instead ("credential handover").
-- Three amounts are kept apart: the upstream API price, the Router fee, and B's reward for the work. B's
-  reward is outside the Router. **[planned]**
+- (1) and (2) are two independent payments, not a swap and not a bridge. The zkTLS private purchase that does
+  this is **[exists]**. Splitting it so that A pays and B executes is **[new]** (this repository).
+- A second, separate Router change was made during the event: a "credential handover" entry where a standard
+  x402 client pays the Router and receives the upstream credential without any zkTLS verification. It lives in
+  the Router repository and is **not** what the delegation flow uses, because it does not verify use. **[new]**
+- Three amounts are kept apart in A's ledger and in every verdict: the upstream API price, the Router fee, and
+  B's reward for the work. B's reward is recorded as 0: paying B is out of scope. **[new]** (recording) / **[planned]** (paying B)
 - No refund is promised anywhere. A payment can succeed without a credential being delivered; the Router
   records which leg completed.
 
 ## Authority
 
 - A approves a purchase by signing the inbound payment for one specific order (upstream URL, method,
-  price, fee, deadlines). Without A's signature nothing is bought. **[exists]** (binding) / **[new]** (the
-  standard-client entry)
+  price, fee, deadlines). Without A's signature nothing is bought. **[exists]**
 - Delegation "within a budget, without a click per purchase": a policy signer on A's side that signs only
-  orders matching A's allow-list of APIs, per-purchase cap and total cap. **[planned]**
+  orders matching A's mandate: allowed API (host, path, method), per-call cap, total cap, call count and expiry.
+  The check runs on the Router's quote before A's ledger reservation and before A signs. **[new]**
+- The task is bound into the purchase: the order id is derived from the task id and the call number, and the
+  order id is part of the intent the Router binds the payment to. **[new]**
 - The Router never holds A's or B's key. B never holds A's key.
 
 ## Evidence
@@ -50,12 +56,15 @@ Agent B ──(3) presents the credential to the provider with its API request�
 
 - zkTLS private purchase in the Router: **[exists]**, verified on testnets in MPC and proxy modes, with
   limits (response body up to 704 bytes, TLS 1.2, third-party APIs GET only).
-- A reading the result independently of B, and a portable receipt signed by the Router: **[planned]**.
+- A reading the verdict from the Router itself and decrypting the proven response with its own key, without
+  taking any statement from B: **[new]**. A portable receipt signed by the Router: **[planned]**.
 
 ## Limits stated up front
 
-- The handed-over credential fixes recipient, amount and expiry. It does not fix the URL: B can use it at
-  another resource of the same provider with the same price. zkTLS shows afterwards where it was used.
+- The credential B receives fixes recipient, amount and expiry. B could present it outside the verified
+  session; then A sees no proof and treats the call as unverified. The loss is bounded to that one call.
+- A and B run on the same host in the demo (the Verifier listens on loopback only). The demo shows that A does
+  not hand its keys to B; it does not show isolation from a malicious process of the same OS user.
 - The proof covers one request and its response. It says nothing about the quality of B's work or about
   other APIs B may have called.
 - Everything runs on testnets.

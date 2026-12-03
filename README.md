@@ -1,62 +1,80 @@
 # SubEtha Delegate
 
-**Hand a task to another agent with a budget and a list of APIs it may use — and check afterwards which API it actually called.**
+**Hand a task to another agent together with the paid API it must use and a budget — and check afterwards, without taking its word, that it really called that API.**
 
-Built for ETHGlobal **Agentic Markets** (2026-12-03 → 2026-12-06).
-
-> **Status: scaffold.** This repository currently holds the structure, the architecture and the hackathon
-> disclosure. The components listed under "Built during the hackathon" are being added commit by commit;
-> nothing here is claimed to run until the "How to run the demo" section says so.
+Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work).
 
 ## The idea in one paragraph
 
-Agent **A** (the requester) asks agent **B** (the worker) to do a job. A names the paid APIs B may use and
-the most it may spend. B buys access through the **SubEtha Router**: it pays the Router with a standard
-x402 client, the Router checks the upstream price and hands back a payment credential the upstream
-provider accepts, and B calls the provider directly. A never gives B its private key. Afterwards A can
-check, against evidence the Router witnessed (zkTLS), that the request really went to the named API.
+Agent **A** (the requester) asks agent **B** (the worker) to do a job using a specific paid API. A writes a **mandate**: the allowed API (host, path, method), a per-call cap, a total cap, a call count and an expiry. For each call, A asks the **SubEtha Router** for a quote, checks it against the mandate, and only then signs the payment to the Router with its own key. The Router pays nothing upstream itself: it issues one payment credential for the API and starts a zkTLS **Verifier**. A hands B that credential and the Verifier address. B makes the API call *under the Verifier* and returns a proof bundle with its report. A then asks the Router for the verdict and decrypts the proven response with its own key. **A's keys never go to B, and nothing B says is an input to A's verdict.**
 
-What this does **not** claim: that the work product is good, that B used no other API, or that a payment
-credential handed to B was used exactly once.
-
-## Architecture
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the roles (agent A, agent B, Router, SubEtha
-Coordinator, settle facilitator, upstream provider, zkTLS Verifier) and the money, authority and evidence
-flows, each marked "exists today" or "to be built".
+What a "verified" call does **not** claim: that the report is good, that B used no other API, who physically ran the executor, or that the credential was used exactly once. The full list is printed with every verdict (`nonClaims`).
 
 ## What existed before the hackathon and what is new
 
-ETHGlobal requires pre-existing work to be disclosed. The full statement, with commit ranges, is in
-[docs/HACKATHON.md](docs/HACKATHON.md). In short:
+ETHGlobal requires pre-existing work to be disclosed. The full statement is in [docs/HACKATHON.md](docs/HACKATHON.md).
 
 | Part | Status |
 |---|---|
-| SubEtha Router (cross-rail payments for agents, x402 and MPP) | Pre-existing, open source |
-| zkTLS private purchase in the Router and the zkTLS lab binary | Pre-existing |
-| SubEtha protocol (Coordinator, settle facilitator, zUSDC on testnets) | Pre-existing |
-| Router "credential handover" entry: a standard x402 client pays the Router and receives an upstream payment credential instead of the response | **New, built during the hackathon** (in the Router repository) |
-| Agent-to-agent delegation: task, allowed APIs, budget, evidence check | **New, built during the hackathon** (this repository) |
+| SubEtha Router (cross-rail payments for agents over x402 and MPP), including its zkTLS "private purchase" and Verifier | Pre-existing, open source. **Not modified by this repository.** |
+| zkTLS lab binary `delivery` (TLS session under a Verifier, proofs, decryption) | Pre-existing. Not modified. |
+| SubEtha protocol (Coordinator, settle facilitator, zUSDC) | Pre-existing |
+| **This repository**: the mandate and its policy check, the task-bound order id, the requester's budget ledger, the split of the single-party purchase into a requester process and a worker process with a file hand-off, the verdict, and the demo | **New, built during the hackathon** |
+| Router "credential handover" entry (a standard x402 client pays the Router and receives the upstream credential, without zkTLS) | New during the hackathon, in the Router repository, in progress. Not used by this flow (it does not verify use). |
+
+This repository does not copy code from the Router or the lab. It imports the Router's client, signing helper and intent-envelope function from a local Router checkout at run time, and spawns the lab binary ([specs/agent-delegation-design.md](specs/agent-delegation-design.md) section 2).
+
+## Status of each piece (honest)
+
+| Piece | State |
+|---|---|
+| Protocol formats and validators, order id derivation | Implemented, unit-tested |
+| Policy check (mandate vs. the Router's quote), ledger, verdict | Implemented, unit-tested |
+| Requester `plan-call` / `verify`, worker `work` | Implemented; tested end to end **with test doubles** for the Router and the lab binary |
+| Real lab binary accepts the task-bound order id; Router modules load and build the intent | Checked by `demo/preflight.ts` and the environment-gated integration test (no Router process, no funds) |
+| Full flow against a running Router (quote → purchase → Verifier session → attest → decrypt) | **Not yet run from this repository.** `demo/run-local.sh` and `demo/run-testnet.sh` are written for it; results will be added under `evidence/` |
+| Worker on another machine, POST with a private body, a Router-signed portable receipt, paying the worker | Not built (out of scope for this slice) |
 
 ## Repository layout
 
 ```
-agents/     agent A (requester) and agent B (worker)            — to be added
-demo/       scripts that run the end-to-end demo on testnets     — to be added
-docs/       architecture, hackathon rules and disclosure, AI-tool usage
-evidence/   transaction links and saved outputs of real runs     — to be added
-specs/      requirements, design, task and review artifacts used to direct AI tools
+packages/protocol/   file formats shared by both agents (mandate, task, hand-off package, work result, verdict)
+packages/runtime/    small helpers: private files, spawning the lab binary
+agents/requester/    agent A: mandate, plan-call, verify, policy check, ledger, verdict
+agents/worker/       agent B: work
+demo/                preflight, demo launchers, two-terminal walkthrough, video script
+docs/                architecture, hackathon rules and disclosure, AI-tool usage
+evidence/            saved outputs of real runs
+specs/               requirements, design and review artifacts used to direct AI tools
+tests/               unit tests, flow tests with test doubles, gated integration test
 ```
 
-## How to run the demo
+## Run the tests
 
-Not available yet. This section will give exact commands, the testnets used, and links to the resulting
-transactions.
+```sh
+npm install
+npm run types
+npm test
+```
+
+`npm test` runs 121 tests and skips 1: the integration test, which needs the pre-existing dependencies. To run it:
+
+```sh
+export SUBETHA_ROUTER_DIR=<local SubEtha Router checkout, with its dependencies installed>
+export SUBETHA_ZKTLS_LAB_DIR=<zkTLS lab checkout with the built delivery binary>   # or SUBETHA_ZKTLS_DELIVERY_BIN=<binary>
+export SUBETHA_ZKTLS_SRS_DAT=<path to bn254_g1.dat>
+npm test
+```
+
+A skipped test is not a passed test.
+
+## Run the demo
+
+See [demo/README.md](demo/README.md) for the two-terminal walkthrough and the environment variables. In short: start a Router with a private (zkTLS) profile, then `demo/run-local.sh` (synthetic: fixture CA, no funds) or `demo/run-testnet.sh` (Base Sepolia test USDC, public PKI).
 
 ## AI tools
 
-AI coding tools were used. Where and how is documented in [docs/AI-USAGE.md](docs/AI-USAGE.md); the
-specifications, prompts and review records that directed them are kept under [specs/](specs/).
+AI coding tools were used. Where and how is documented in [docs/AI-USAGE.md](docs/AI-USAGE.md); the specifications, prompts and review records that directed them are under [specs/](specs/).
 
 ## Licence
 

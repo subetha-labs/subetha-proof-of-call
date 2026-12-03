@@ -7,7 +7,7 @@ updated as work lands.
 
 - **Claude Code** (Anthropic) — writing requirements, design, task breakdowns, code and tests under the
   author's direction.
-- **OpenAI Codex CLI** — independent, read-only review of each requirements, design, task and
+- **OpenAI Codex CLI** (model `gpt-6-astra`) — independent, read-only review of each requirements, design, task and
   implementation step. Its findings were applied before the next step.
 
 ## How they were used
@@ -25,6 +25,6 @@ and the review outputs are kept in [`../specs/`](../specs/).
 | Part | AI involvement |
 |---|---|
 | Router credential-handover entry (in the Router repository) | Requirements, design, tasks, code and tests written with Claude Code; reviewed with Codex |
-| Agent delegation flow, demo scripts (this repository) | To be filled in as they are added |
+| Agent delegation flow (this repository): requirements, design, protocol formats, policy check, ledger, verdict, the two role tools, tests, demo scripts | Written with Claude Code from the specifications in [`../specs/`](../specs/). The requirements were reviewed independently with the Codex CLI (`gpt-6-astra`); the prompt and the output are in [`../specs/reviews/`](../specs/reviews/). The design and the code in this repository have not yet had an independent review. |
 | Documentation in this repository | Drafted with Claude Code, checked by the author |
 | Demo video narration | Recorded by the author (no synthetic voice) |
