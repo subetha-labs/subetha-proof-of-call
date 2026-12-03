@@ -340,17 +340,124 @@ describe("the verdict does not depend on what the worker says", () => {
     expect(router.counts.attest).toBe(0);
   });
 
-  it("the same call cannot become verified twice", async () => {
+  it("verifying an already verified call again returns the same verdict: nothing is decided or recorded twice", async () => {
     const planned = await plan();
     if (!planned.ok) throw new Error("plan failed");
     await doWork(1);
     sessionRecorded(router, planned.paymentId);
     const first = await verify(1);
     expect(first.ok && first.verdict.verified).toBe(true);
+    if (!first.ok) return;
+    const saved = readFileSync(first.verdictFile, "utf8");
+    const counts = { ...router.counts };
     const second = await verify(1);
-    expect(second.ok && second.verdict.verified).toBe(false);
-    expect(second.ok && second.verdict.unverifiedReason).toBe("order_already_verified");
+    expect(second).toMatchObject({ ok: true, recorded: "earlier", verdictFile: first.verdictFile });
+    if (!second.ok) return;
+    expect(second.verdict).toEqual(first.verdict);
+    expect(second.verdict.verified).toBe(true);
+    // The saved verdict is not replaced, the Router is not asked again, and there is still one verified line.
+    expect(readFileSync(first.verdictFile, "utf8")).toBe(saved);
+    expect(router.counts).toEqual(counts);
+    expect(lab.calls.filter((args) => args[0] === "payer-decrypt")).toHaveLength(1);
+    expect(readLedger(path.join(home, "ledger.jsonl")).filter((line) => line.type === "call_verdict")).toHaveLength(1);
     expect(ledger().verifiedOrderIds.size).toBe(1);
+  });
+
+  it("concurrent verifications of one call are serialised: one decides, the others return that verdict", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const results = await Promise.all([verify(1), verify(1), verify(1)]);
+    expect(results.every((result) => result.ok && result.verdict.verified)).toBe(true);
+    expect(results.map((result) => (result.ok ? result.recorded : "failed")).sort()).toEqual(["earlier", "earlier", "now"]);
+    const [a, b, c] = results;
+    if (!a!.ok || !b!.ok || !c!.ok) return;
+    expect(b!.verdict).toEqual(a!.verdict);
+    expect(c!.verdict).toEqual(a!.verdict);
+    expect(router.counts.attest).toBe(1);
+    expect(lab.calls.filter((args) => args[0] === "payer-decrypt")).toHaveLength(1);
+    const verdicts = readLedger(path.join(home, "ledger.jsonl")).filter((line) => line.type === "call_verdict");
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0]).toMatchObject({ verified: true });
+    expect(existsSync(path.join(callDirOf(home, 1), "verify.lock"))).toBe(false);
+  });
+
+  it("concurrent verifications of two different calls do not block each other's verdicts", async () => {
+    const one = await plan();
+    const two = await plan();
+    if (!one.ok || !two.ok) throw new Error("plan failed");
+    await doWork(1);
+    await doWork(2);
+    sessionRecorded(router, one.paymentId);
+    sessionRecorded(router, two.paymentId);
+    const [first, second] = await Promise.all([verify(1), verify(2)]);
+    expect(first).toMatchObject({ ok: true, recorded: "now" });
+    expect(second).toMatchObject({ ok: true, recorded: "now" });
+    expect(ledger().verifiedOrderIds.size).toBe(2);
+  });
+
+  it("a verification lock held by another process: waits a bounded time, then stops without a verdict", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const lock = path.join(callDirOf(home, 1), "verify.lock");
+    writeFileSync(lock, "");
+    const started = clock;
+    const blocked = await verify(1);
+    expect(blocked).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(clock - started).toBe(20 * 500);
+    expect(router.counts).toMatchObject({ attest: 0, status: 0, record: 0 });
+    expect(readLedger(path.join(home, "ledger.jsonl")).filter((line) => line.type === "call_verdict")).toHaveLength(0);
+    // The foreign lock is not removed by the run that could not take it.
+    expect(existsSync(lock)).toBe(true);
+    rmSync(lock);
+    const verified = await verify(1);
+    expect(verified).toMatchObject({ ok: true, recorded: "now" });
+    expect(verified.ok && verified.verdict.verified).toBe(true);
+  });
+
+  it("a lock released while waiting lets the verification proceed", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const lock = path.join(callDirOf(home, 1), "verify.lock");
+    writeFileSync(lock, "");
+    let polls = 0;
+    const result = await verifyCall({ router, lab, now, sleep: async () => { polls += 1; if (polls === 3) rmSync(lock); } }, { home, handoffDir: handoff, callNumber: 1 });
+    expect(result).toMatchObject({ ok: true, recorded: "now" });
+    expect(polls).toBe(3);
+  });
+
+  it("a verified ledger line whose saved verdict was removed or altered is reported, not decided again", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const first = await verify(1);
+    if (!first.ok) throw new Error("verify failed");
+    const counts = { ...router.counts };
+    writePrivateJson(first.verdictFile, { ...first.verdict, orderId: "f".repeat(64) });
+    expect(await verify(1)).toEqual({ ok: false, reason: "verified_verdict_record_missing_or_modified" });
+    rmSync(first.verdictFile);
+    expect(await verify(1)).toEqual({ ok: false, reason: "verified_verdict_record_missing_or_modified" });
+    expect(router.counts).toEqual(counts);
+    expect(ledger().verifiedOrderIds.size).toBe(1);
+  });
+
+  it("an unverified verdict does not block a later verification once the worker's result arrives", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    const early = await verify(1);
+    expect(early.ok && early.verdict.unverifiedReason).toBe("no_result");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const later = await verify(1);
+    expect(later).toMatchObject({ ok: true, recorded: "now" });
+    expect(later.ok && later.verdict.verified).toBe(true);
+    expect(readLedger(path.join(home, "ledger.jsonl")).filter((line) => line.type === "call_verdict").map((line) => line.type === "call_verdict" && line.verified)).toEqual([false, true]);
   });
 
   it("a deliverable pointing at another response does not count as referencing the proven one", async () => {

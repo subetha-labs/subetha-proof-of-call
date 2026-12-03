@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, unlinkSync } from "node:fs";
 import path from "node:path";
 
 import { parseWorkResult, type Verdict, type WorkResult } from "../../../packages/protocol/src/index.js";
 import { inside, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
-import { loadCall } from "./plan-call.js";
+import { callDirOf, loadCall } from "./plan-call.js";
 import type { RouterPort } from "./router.js";
 import { decideVerdict, routerChecksOf, type DecryptOutcome, type Expectation } from "./verdict.js";
 
@@ -28,7 +28,16 @@ export interface VerifyOptions {
   readonly callNumber: number;
 }
 
-export type VerifyResult = { readonly ok: true; readonly verdict: Verdict; readonly verdictFile: string } | { readonly ok: false; readonly reason: string };
+/**
+ * `recorded` says whether this run decided and recorded the verdict ("now") or returned the verified verdict an
+ * earlier run had already recorded for this call ("earlier": nothing was asked of the Router and nothing was written).
+ */
+export type VerifyResult = { readonly ok: true; readonly verdict: Verdict; readonly verdictFile: string; readonly recorded: "now" | "earlier" } | { readonly ok: false; readonly reason: string };
+
+const LOCK_POLLS = 20;
+const LOCK_POLL_MS = 500;
+/** Verifications of the same call in this process run one after another. */
+const inProcess = new Map<string, Promise<unknown>>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -47,22 +56,82 @@ function readWorkerOutput(handoffCallDir: string, taskId: string, callNumber: nu
   return { result, bundle };
 }
 
+/** The verified verdict saved for this call, if it is intact and is the verdict of this very call. */
+function savedVerifiedVerdict(verdictFile: string, call: { taskId: string; callNumber: number; orderId: string; paymentId: string }): Verdict | undefined {
+  const saved = readJson(verdictFile);
+  if (!isRecord(saved) || saved["verified"] !== true || saved["unverifiedReason"] !== null) return undefined;
+  if (saved["taskId"] !== call.taskId || saved["callNumber"] !== call.callNumber || saved["orderId"] !== call.orderId || saved["paymentId"] !== call.paymentId) return undefined;
+  return saved as unknown as Verdict;
+}
+
 /**
  * Steps 8–10 of one call (design section 6): attest, read status and record from the Router, decrypt locally with
  * `--intent` and `--release`, and decide. The worker's statements are never an input; a call is verified only when
  * the Router's verification and the requester's own decryption both hold. Always ends with a recorded verdict.
+ *
+ * One verification per call at a time: runs in this process are queued, and a lock file in the call's private
+ * directory keeps other processes out. Verifying a call that already has a recorded verified verdict returns that
+ * verdict unchanged: it is not decided again, not replaced, and no second verified line is written.
  */
 export async function verifyCall(deps: VerifyDeps, options: VerifyOptions): Promise<VerifyResult> {
-  const now = deps.now ?? Date.now;
+  const key = path.resolve(callDirOf(options.home, options.callNumber));
+  const previous = inProcess.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(() => verifyExclusive(deps, options));
+  inProcess.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (inProcess.get(key) === run) inProcess.delete(key);
+  }
+}
+
+async function verifyExclusive(deps: VerifyDeps, options: VerifyOptions): Promise<VerifyResult> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const log = deps.log ?? (() => undefined);
   const loaded = loadCall(options.home, options.callNumber);
   if (loaded === undefined) return { ok: false, reason: "call_record_missing_or_modified" };
+  if (loaded.call.deadlines === undefined) return { ok: false, reason: "call_was_not_handed_over" };
+
+  // Cross-process exclusion. The lock is only an in-use marker: a lock left behind by a crashed run is not taken
+  // over automatically (two runs could then both believe they hold it); it is reported and removed by hand.
+  const lockFile = path.join(loaded.dir, "verify.lock");
+  let lockFd: number | undefined;
+  for (let attempt = 0; lockFd === undefined; attempt += 1) {
+    try {
+      lockFd = openSync(lockFile, "wx", 0o600);
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== "EEXIST") throw error;
+      if (attempt >= LOCK_POLLS) return { ok: false, reason: "verification_in_progress" };
+      await sleep(LOCK_POLL_MS);
+    }
+  }
+  try {
+    return await verifyLocked(deps, options, loaded, sleep);
+  } finally {
+    closeSync(lockFd);
+    try {
+      unlinkSync(lockFile);
+    } catch {
+      // The next run reports a lock it cannot take.
+    }
+  }
+}
+
+async function verifyLocked(deps: VerifyDeps, options: VerifyOptions, loaded: NonNullable<ReturnType<typeof loadCall>>, sleep: (ms: number) => Promise<void>): Promise<VerifyResult> {
+  const now = deps.now ?? Date.now;
+  const log = deps.log ?? (() => undefined);
   const { call, ownerKey, dir } = loaded;
   if (call.deadlines === undefined) return { ok: false, reason: "call_was_not_handed_over" };
   const ledgerFile = path.join(options.home, "ledger.jsonl");
-  const ledger = readLedger(ledgerFile);
-  const alreadyVerified = summarize(ledger).verifiedOrderIds.has(call.orderId);
+  const verdictFile = path.join(dir, "verdict.json");
+  // Read under the lock: whatever an earlier or concurrent run recorded is visible here.
+  const alreadyVerified = summarize(readLedger(ledgerFile)).verifiedOrderIds.has(call.orderId);
+  if (alreadyVerified) {
+    const saved = savedVerifiedVerdict(verdictFile, call);
+    // The ledger says verified but the saved verdict is gone or is not this call's: report it; never decide again.
+    if (saved === undefined) return { ok: false, reason: "verified_verdict_record_missing_or_modified" };
+    log(`requester: call ${call.callNumber} was already VERIFIED; returning the recorded verdict`);
+    return { ok: true, verdict: saved, verdictFile, recorded: "earlier" };
+  }
 
   const expect: Expectation = {
     taskId: call.taskId,
@@ -153,9 +222,8 @@ export async function verifyCall(deps: VerifyDeps, options: VerifyOptions): Prom
     ...(worker.result === undefined ? {} : { result: worker.result }),
     alreadyVerified,
   });
-  const verdictFile = path.join(dir, "verdict.json");
   writePrivateJson(verdictFile, verdict);
   appendLedger(ledgerFile, { type: "call_verdict", callNumber: call.callNumber, orderId: call.orderId, verified: verdict.verified, ...(verdict.unverifiedReason === null ? {} : { unverifiedReason: verdict.unverifiedReason }), ...(router === undefined ? {} : { routerStatus: router.status }) }, now);
   log(`requester: call ${call.callNumber} ${verdict.verified ? "VERIFIED" : `UNVERIFIED (${verdict.unverifiedReason ?? "unknown"})`}`);
-  return { ok: true, verdict, verdictFile };
+  return { ok: true, verdict, verdictFile, recorded: "now" };
 }

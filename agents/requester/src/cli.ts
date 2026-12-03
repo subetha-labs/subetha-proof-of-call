@@ -140,7 +140,7 @@ async function main(): Promise<void> {
     }
     const callNumber = Number(need(args, "call"));
     const result = await verifyCall({ router: router.router, lab: lab.lab, log }, { home, handoffDir, callNumber });
-    out(result.ok ? { verdict: result.verdict, file: result.verdictFile } : result);
+    out(result.ok ? { verdict: result.verdict, file: result.verdictFile, ...(result.recorded === "earlier" ? { alreadyRecorded: true } : {}) } : result);
     if (!result.ok || !result.verdict.verified) process.exit(1);
     return;
   }

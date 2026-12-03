@@ -168,9 +168,11 @@ A `verify`:
 5. `payer-decrypt` with `--intent` and `--release` (always), A's `keys/`, A's `order_final.json`, expected host/443/path.
 6. Decide the verdict (§3.5), write `verdict.json`, append `call_verdict`.
 
+`verify` runs **one at a time per call**: runs in one process are queued, and a lock file (`verify.lock`, created exclusively in A's private call directory) keeps other processes out. A run that cannot take the lock waits a bounded time (20 × 500 ms) and then stops with `verification_in_progress` and no verdict; a lock left by a crashed run is not taken over automatically and is removed by hand. Under the lock the ledger is read first: if the call already has a `call_verdict` with `verified: true`, `verify` returns the saved `verdict.json` unchanged (`recorded: "earlier"`) — no Router request, no new ledger line, no replacement of the saved verdict. If that saved verdict is missing or is not this call's, `verify` stops with `verified_verdict_record_missing_or_modified` instead of deciding again. An earlier *unverified* verdict does not block a later run. The pure verdict function keeps its `order_already_verified` refusal as a second guard; `verify` no longer reaches it.
+
 ## 7. Failure handling
 
-Every row of R §6 maps to: budget stays consumed once `call_reserved` exists; no step is retried automatically; `verify` always ends with a verdict (`verified: false` with a reason code among `no_result`, `no_bundle`, `invalid_result`, `router_unreachable`, `not_delivered:<status>[:<reason>]`, `router_check_failed:<check>`, `decrypt_failed`, `order_already_verified`). A session timeout is recorded as unverified without assigning blame to B.
+Every row of R §6 maps to: budget stays consumed once `call_reserved` exists; no step is retried automatically; `verify` always ends with a verdict (`verified: false` with a reason code among `no_result`, `no_bundle`, `invalid_result`, `router_unreachable`, `not_delivered:<status>[:<reason>]`, `router_check_failed:<check>`, `decrypt_failed`). A session timeout is recorded as unverified without assigning blame to B.
 
 ## 8. Demo
 
