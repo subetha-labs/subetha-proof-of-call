@@ -16,7 +16,8 @@ secret.json
 **/wallets/
 
 # runtime state produced by the Router, the agents and the demo
-runtime/
+# (the top-level runtime/ directory only: packages/runtime/ is source and is tracked)
+/runtime/
 journal/
 *.ndjson
 *.log
