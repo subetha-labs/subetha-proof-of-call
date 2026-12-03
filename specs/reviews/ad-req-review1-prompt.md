@@ -1,0 +1,14 @@
+You are an independent, read-only reviewer. Do not modify any file.
+
+Review the requirements draft `docs/agent-delegation-requirements.md` in this repository (SubEtha Router, TypeScript; appended below). It is a requirements-phase artifact only. It proposes splitting the EXISTING private (zkTLS) purchase between a requester agent A (holds the funding key and the Grumpkin payer key, calls every Router API, signs each inbound payment under its own mandate) and a worker agent B (runs only `executor-session` and `executor-prove` against the Router's loopback Verifier and returns the bundle), without changing the Router core or the lab binary. Decisions marked 【決定(既定)】 are defaults chosen under time pressure for a hackathon; the owner may overturn them, so do not ask to undo them unless they are unsafe or cannot work.
+
+Check against the actual code and docs:
+1. Facts (section 2 and anything marked 【事実】): are they correct for this checkout and for the lab binary (`~/ghq/github.com/subetha-labs/subetha-zktls-router`, read `git show origin/main:phase3/runner/src/main.rs` and the phase5 docs)? In particular: that a GET order needs no private input; that `executor-session`/`executor-prove` need neither the Grumpkin secret key nor the ownerKey; what exactly the executor needs as input (final order with the payment header, verifier address, executor dir) and what `payer-decrypt` needs (does it need any executor file, the release, the intent?); the loopback restrictions.
+2. Does the proposed role split actually work with the existing Router API and tools without code changes to `src/`: who must call quote/purchase/attest/record (principal + ownerKey), the timing between purchase handover and the session (`sessionBy`, credential lifetime), whether the purchase response gives A everything B needs, whether A can verify the result from the Router's status projection fields that really exist (`src/core/orchestrator.ts` private projection), and whether anything forces B to hold a secret beyond the payment header.
+3. Is the claimed trust statement honest: what A trusts, what B could still do (use the payment header outside the session, lie about the deliverable, collude on the proxy path), and are the non-claims in section 7 complete?
+4. Binding and replay (section 5) and the budget/failure table (section 6): anything wrong, missing or overstated relative to the existing rules (FR-Z06, FR-Z09, FR-Z15, FR-Z25, quote/nonce binding)?
+5. Are the acceptance conditions testable, and is the demo candidate consistent with the documented limits?
+
+Do not review writing style. Do not redesign. Answer with a verdict on the first line, exactly one of `APPROVE`, `APPROVE WITH CHANGES`, `REVISE`; then findings tagged must-fix / should-fix / note with file and line evidence. Keep it under 900 words.
+
+--- draft follows ---
