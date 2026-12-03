@@ -25,6 +25,6 @@ and the review outputs are kept in [`../specs/`](../specs/).
 | Part | AI involvement |
 |---|---|
 | Router credential-handover entry (in the Router repository) | Requirements, design, tasks, code and tests written with Claude Code; reviewed with Codex |
-| Agent delegation flow (this repository): requirements, design, protocol formats, policy check, ledger, verdict, the two role tools, tests, demo scripts | Written with Claude Code from the specifications in [`../specs/`](../specs/). The requirements were reviewed independently with the Codex CLI (`gpt-6-astra`); the prompt and the output are in [`../specs/reviews/`](../specs/reviews/). The design and the code in this repository have not yet had an independent review. |
+| Agent delegation flow (this repository): requirements, design, protocol formats, policy check, ledger, verdict, the two role tools, tests, demo scripts | Written with Claude Code from the specifications in [`../specs/`](../specs/). The requirements were reviewed independently with the Codex CLI (`gpt-6-astra`); the prompt and the output are in [`../specs/reviews/`](../specs/reviews/). The design, code, tests, demo and evidence were then reviewed independently with the same tool (`reviews/impl-review1.md`, verdict REVISE); its must-fix and should-fix findings were applied with Claude Code, each with tests. Those fixes have not yet had a second independent review. |
 | Documentation in this repository | Drafted with Claude Code, checked by the author |
 | Demo video narration | Recorded by the author (no synthetic voice) |
