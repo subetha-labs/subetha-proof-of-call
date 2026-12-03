@@ -1,0 +1,21 @@
+{
+  "name": "subetha-delegate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent-to-agent delegation with a mandated paid API, paid through the SubEtha Router and verified afterwards with zkTLS",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "vitest run",
+    "types": "tsc --noEmit",
+    "requester": "tsx agents/requester/src/cli.ts",
+    "worker": "tsx agents/worker/src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}
