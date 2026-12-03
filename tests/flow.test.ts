@@ -175,6 +175,30 @@ describe("the mandate stops spending before any payment", () => {
     expect(router.counts.quote).toBe(0);
   });
 
+  for (const [name, reason, tamper] of [
+    ["an offer paying another recipient than the quote declares", "inbound_recipient_mismatch", (q: Record<string, any>) => { q.source.offer.payTo = "0x00000000000000000000000000000000000a77ac"; }],
+    ["an offer bound to another purchase", "route_binding_mismatch", (q: Record<string, any>) => { q.source.offer.extra.routeBinding = q.source.offer.extra.routeBinding.replace(/[0-9a-f]{64}$/, "cd".repeat(32)); }],
+    ["an offer bound to another URL", "route_binding_mismatch", (q: Record<string, any>) => { q.source.offer.extra.routeBinding = q.source.offer.extra.routeBinding.replace("api.example.com", "evil.example.com"); }],
+  ] as const) {
+    it(`refuses ${name} before signing: nothing reserved, nothing signed, nothing handed over`, async () => {
+      router.tamperQuote = tamper;
+      const result = await plan();
+      expect(result).toMatchObject({ ok: false, stage: "policy", reason, signed: false });
+      expect(router.counts).toMatchObject({ quote: 1, sign: 0, purchase: 0 });
+      expect(router.signedOffers).toEqual([]);
+      expect(ledger().consumed).toBe(0n);
+      expect(ledger().calls).toBe(0);
+      expect(existsSync(path.join(handoff, "call-1"))).toBe(false);
+    });
+  }
+
+  it("signs exactly the offer that passed the policy check", async () => {
+    const planned = await plan();
+    expect(planned.ok).toBe(true);
+    expect(router.signedOffers).toHaveLength(1);
+    expect(router.signedOffers[0]).toMatchObject({ payTo: "0x5cb0000000000000000000000000000000dc3d00", amount: "11000", extra: { routeBinding: expect.stringMatching(/^private\|priv-a-x402-get\|GET\|https%3A%2F%2Fapi\.example\.com%2Fv1%2Fprice\|[0-9a-f]{64}$/) } });
+  });
+
   it("refuses a TLS mode the mandate does not accept", async () => {
     router.tls = "mpc";
     const result = await plan();

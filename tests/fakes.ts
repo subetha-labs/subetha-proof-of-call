@@ -20,6 +20,7 @@ export const CANARY = {
 };
 const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 const PAY_TO = "0x9014000000000000000000000000000000006fE1";
+const ROUTER_PAY_TO = "0x5cb0000000000000000000000000000000dc3d00";
 
 function argAfter(args: readonly string[], flag: string): string {
   const index = args.indexOf(flag);
@@ -74,6 +75,10 @@ export interface FakeRouter extends RouterPort {
   /** What attest does to the purchase. */
   attestResult: "delivered_private" | "unknown" | "refuse";
   tls: "proxy" | "mpc";
+  /** Test hook: change the quote before it is returned (an inconsistent or tampered quote). */
+  tamperQuote?: (quote: Record<string, any>) => void;
+  /** The offers `signInbound` was asked to sign. */
+  readonly signedOffers: unknown[];
   now: () => number;
 }
 
@@ -85,6 +90,7 @@ export function fakeRouter(now: () => number): FakeRouter {
     purchaseOutcome: "awaiting_session",
     attestResult: "delivered_private",
     tls: "proxy",
+    signedOffers: [],
     now,
     envelopeBytes(order, outbound, inbound) {
       return Buffer.from(JSON.stringify({ version: "phase5-intent-v1", order, outbound, inbound }), "utf8");
@@ -100,7 +106,7 @@ export function fakeRouter(now: () => number): FakeRouter {
         quoteId: `quote-${router.counts.quote}`,
         paymentId,
         routeId: input.profileId,
-        source: { offer: { scheme: "exact", network: "eip155:84532", asset: USDC, amount: router.total, payTo: "0x5cb0000000000000000000000000000000dc3d00", extra: {} } },
+        source: { offer: { scheme: "exact", network: "eip155:84532", asset: USDC, amount: router.total, payTo: ROUTER_PAY_TO, extra: { routeBinding: ["private", input.profileId, "GET", `https://${intent.order.target.host}${intent.order.target.path}`, intentSha256].map(encodeURIComponent).join("|") } } },
         pricing: { total: router.total, fee: String(BigInt(router.total) - 10_000n) },
         approval: { required: true, boundTo: "x", deadlineMs: now() + 60_000 },
         ownerKey: CANARY.ownerKey,
@@ -111,15 +117,19 @@ export function fakeRouter(now: () => number): FakeRouter {
           target: { host: intent.order.target.host, port: 443, path: intent.order.target.path },
           method: "GET",
           outbound: { rail: "x402", network: "eip155:84532", asset: USDC, payTo: PAY_TO, amount: "10000" },
-          inbound: { rail: "x402", network: "eip155:84532", asset: USDC, total: router.total, fee: String(BigInt(router.total) - 10_000n) },
+          inbound: { rail: "x402", network: "eip155:84532", asset: USDC, payTo: ROUTER_PAY_TO, total: router.total, fee: String(BigInt(router.total) - 10_000n) },
           policy: { attestTimeoutMs: 600_000 },
           ...(router.tls === "proxy" ? { tls: { mode: "proxy" } } : {}),
         },
       };
-      return { ok: true, quote };
+      if (router.tamperQuote === undefined) return { ok: true, quote };
+      const edited = JSON.parse(JSON.stringify(quote)) as Record<string, any>;
+      router.tamperQuote(edited);
+      return { ok: true, quote: edited as unknown as PrivateQuote };
     },
-    async signInbound() {
+    async signInbound(offer) {
       router.counts.sign += 1;
+      router.signedOffers.push(offer);
       return `signed-with-${CANARY.fundingKey}`;
     },
     async privatePurchase(input) {

@@ -41,6 +41,8 @@ export type PolicyRefusal =
   | "profile_mismatch"
   | "inbound_asset_mismatch"
   | "inbound_total_inconsistent"
+  | "inbound_recipient_mismatch"
+  | "route_binding_mismatch"
   | "per_call_cap_exceeded"
   | "outbound_terms_mismatch"
   | "upstream_cap_exceeded"
@@ -61,6 +63,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function sameAddress(a: unknown, b: string): boolean {
   return typeof a === "string" && a.toLowerCase() === b.toLowerCase();
 }
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+/** Recipients are equal when identical, or when both are EVM addresses that differ only in letter case. */
+function sameRecipient(a: unknown, b: unknown): boolean {
+  if (typeof a !== "string" || typeof b !== "string" || a === "" || b === "") return false;
+  return a === b || (EVM_ADDRESS.test(a) && EVM_ADDRESS.test(b) && a.toLowerCase() === b.toLowerCase());
+}
+
+/**
+ * The route binding the Router puts into the inbound offer of a private purchase:
+ * `private|<profileId>|<METHOD>|<url>|<intentSha256>`, each element URI-encoded. Built here only from what the
+ * requester itself decided (profile, method, host, path) and computed (the intent digest).
+ */
+export function expectedRouteBinding(profileId: string, method: string, host: string, path: string, intentSha256: string): string {
+  return ["private", profileId, method, `https://${host}${path}`, intentSha256].map(encodeURIComponent).join("|");
+}
+
 function amountOf(value: unknown): bigint | undefined {
   return typeof value === "string" && DECIMAL.test(value) ? BigInt(value) : undefined;
 }
@@ -149,6 +167,11 @@ export function checkQuote(mandate: Mandate, ledger: LedgerSummary, intent: Inte
   if (total === undefined || !isRecord(pricing) || !isRecord(offer)) return refuse("quote_malformed");
   if (amountOf(pricing["total"]) !== total || amountOf(offer["amount"]) !== total) return refuse("inbound_total_inconsistent");
   if (offer["network"] !== mandate.inbound.network || !sameAddress(offer["asset"], mandate.inbound.asset)) return refuse("inbound_asset_mismatch");
+  // The offer is the object that gets signed. Its recipient must be the inbound recipient the quote declares, and
+  // its route binding must be the one of THIS purchase (profile, method, URL, the requester's own intent digest).
+  if (!sameRecipient(offer["payTo"], inbound["payTo"])) return refuse("inbound_recipient_mismatch");
+  const extra = offer["extra"];
+  if (!isRecord(extra) || extra["routeBinding"] !== expectedRouteBinding(mandate.profileId, intent.method, intent.host, intent.path, intent.intentSha256)) return refuse("route_binding_mismatch");
   if (total > BigInt(mandate.perCallMaxTotal) || total > BigInt(intent.inboundMaxTotal)) return refuse("per_call_cap_exceeded");
 
   // 6. Outbound leg: what the Router pays the upstream API.
