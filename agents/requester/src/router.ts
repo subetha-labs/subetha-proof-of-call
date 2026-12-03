@@ -53,6 +53,42 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * `GET /v1/purchases/{paymentId}` with the requester's principal and the purchase's ownerKey. Returns the Router's
+ * projection as sent (including `private`), and only if it is the projection of the purchase that was asked for.
+ * Fixed reason codes; nothing from the response is put into an error.
+ */
+export async function fetchStatus(
+  access: { readonly baseUrl: string; readonly principalId: string; readonly token: string },
+  paymentId: string,
+  ownerKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<StatusResult> {
+  let response: Response;
+  try {
+    response = await fetchImpl(`${access.baseUrl.replace(/\/+$/, "")}/v1/purchases/${encodeURIComponent(paymentId)}`, {
+      method: "GET",
+      headers: { "x-router-principal": access.principalId, authorization: `Bearer ${access.token}`, "x-router-owner-key": ownerKey },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    return { found: false, reason: "transport_failed" };
+  }
+  if (response.status !== 200) {
+    return { found: false, reason: response.status === 404 ? "not_found" : response.status === 401 || response.status === 403 ? "unauthorized" : "http_error" };
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { found: false, reason: "projection_malformed" };
+  }
+  if (!isRecord(body) || typeof body["status"] !== "string") return { found: false, reason: "projection_malformed" };
+  if (body["paymentId"] !== paymentId) return { found: false, reason: "payment_id_mismatch" };
+  return { found: true, projection: body };
+}
+
+/**
  * Environment (requester only): `SUBETHA_ROUTER_DIR` (local Router checkout), `SUBETHA_ROUTER_URL`,
  * `SUBETHA_ROUTER_PRINCIPAL`, `SUBETHA_ROUTER_TOKEN`, and `SUBETHA_PAYER_PRIVATE_KEY` (the funding key; read only
  * at signing time, never written anywhere).
@@ -102,7 +138,9 @@ export async function routerFromEnv(env: Readonly<Record<string, string | undefi
         return (await client["privateRecord"]!(input)) as RecordResult;
       },
       async status(paymentId, ownerKey) {
-        return (await client["status"]!(paymentId, ownerKey)) as StatusResult;
+        // Read the status endpoint directly: the Router's own client returns a narrowed view that drops the
+        // `private` section (verifier summary, proof, TLS mode), which is exactly what the verdict checks.
+        return fetchStatus({ baseUrl, principalId, token }, paymentId, ownerKey);
       },
       async signInbound(offer) {
         const key = env["SUBETHA_PAYER_PRIVATE_KEY"];
