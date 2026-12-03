@@ -47,8 +47,8 @@ export function fakeLab(): FakeLab {
         writeFileSync(path.join(dir, "order.json"), JSON.stringify({ order_id: argAfter(args, "--order-id"), payer_pk: { x: "11".repeat(32), y: "22".repeat(32) }, curve: "grumpkin", target: { host: argAfter(args, "--host"), port: 443, path: argAfter(args, "--path") }, request: { framing: "phase5-get-public-v1", method: "GET" } }));
       } else if (command === "payer-finalize-order") {
         const header = JSON.parse(readFileSync(argAfter(args, "--payment-header-file"), "utf8")) as { name: string; value: string };
-        const intent = JSON.parse(readFileSync(argAfter(args, "--intent"), "utf8")) as { order: Record<string, unknown> };
-        writeFileSync(argAfter(args, "--out"), JSON.stringify({ ...intent.order, request: { payment_header: { name: header.name, value: header.value } } }));
+        const intent = JSON.parse(readFileSync(argAfter(args, "--intent"), "utf8")) as { order: Record<string, unknown> & { request: Record<string, unknown> } };
+        writeFileSync(argAfter(args, "--out"), JSON.stringify({ ...intent.order, request: { ...intent.order.request, payment_header: { name: header.name, value: header.value } } }));
       } else if (command === "executor-session") {
         const exec = argAfter(args, "--executor-dir");
         mkdirSync(path.join(exec, "private"), { recursive: true });

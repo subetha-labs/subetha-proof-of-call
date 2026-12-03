@@ -1,7 +1,7 @@
-import { chmodSync, copyFileSync, existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 
-import { parseHandoff, parseTask, sameApi, WORK_RESULT_VERSION, type WorkResult } from "../../../packages/protocol/src/index.js";
+import { parseHandoff, parseTask, sameApi, WORK_RESULT_VERSION, type ApiTarget, type WorkResult } from "../../../packages/protocol/src/index.js";
 import { inside, privateDir, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 
@@ -48,10 +48,36 @@ export function reportOf(instruction: string, host: string, apiPath: string, res
   return `Task "${instruction.slice(0, 120)}": https://${host}${apiPath} answered ${detail}.`;
 }
 
+const MAX_ORDER_BYTES = 64 * 1024;
+/** The form of a task-bound order id (design section 4): upper 16 bytes zero, 64 lowercase hex characters. */
+const ORDER_ID = /^0{32}[0-9a-f]{32}$/;
+
+/**
+ * Checks the final order ITSELF against the task the worker accepted: the order is what the executor runs, so it is
+ * not enough that the envelope around it names the right API. Returns the first field that differs, or undefined.
+ * The task envelope carries no order id (it is written before any call exists), so the order id is checked for its
+ * task-bound form only. The payment header's value is never read here.
+ */
+export function finalOrderMismatch(order: unknown, api: ApiTarget): "unreadable" | "target_host" | "target_port" | "target_path" | "method" | "order_id" | "payment_header" | undefined {
+  if (!isRecord(order)) return "unreadable";
+  const target = order["target"];
+  const request = order["request"];
+  if (!isRecord(target) || !isRecord(request)) return "unreadable";
+  if (target["host"] !== api.host) return "target_host";
+  if (target["port"] !== api.port) return "target_port";
+  if (target["path"] !== api.path) return "target_path";
+  if (request["method"] !== api.method) return "method";
+  if (typeof order["order_id"] !== "string" || !ORDER_ID.test(order["order_id"])) return "order_id";
+  const header = request["payment_header"];
+  if (!isRecord(header) || typeof header["name"] !== "string" || typeof header["value"] !== "string") return "payment_header";
+  return undefined;
+}
+
 /**
  * Steps 6–7 of one call (design section 6): run the TLS session against the Router's loopback Verifier, produce the
  * proof bundle, and return it with a deliverable. The worker holds none of the requester's keys and never calls the
- * Router API. The final order carries a bearer payment header: it is never logged and the worker's copy is deleted.
+ * Router API. The final order carries a bearer payment header: it is never logged, and when the worker is done with
+ * a call - success or failure - neither its private copy nor the copy in the shared hand-off directory remains.
  */
 export async function work(deps: WorkDeps, options: WorkOptions): Promise<WorkResultOutcome> {
   const now = deps.now ?? Date.now;
@@ -61,31 +87,47 @@ export async function work(deps: WorkDeps, options: WorkOptions): Promise<WorkRe
   const handoff = parseHandoff(readJson(path.join(options.handoffCallDir, "handoff.json")));
   if (!handoff.ok) return { ok: false, stage: "input", reason: `handoff_invalid:${handoff.reason}` };
   const pkg = handoff.value;
-  // The worker executes only the API named in the task it accepted.
-  if (pkg.taskId !== task.value.taskId || !sameApi(pkg.api, task.value.api)) return { ok: false, stage: "input", reason: "handoff_target_differs_from_task" };
-
-  const resultFile = path.join(options.handoffCallDir, "result.json");
-  const finish = (result: WorkResult): WorkResultOutcome => {
-    writePrivateJson(resultFile, result);
-    return { ok: true, result, resultFile };
-  };
-
-  if (options.skipApi === true) {
-    log("worker: --skip-api: returning a report without calling the API (no bundle)");
-    return finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, deliverable: { text: `Task "${task.value.instruction.slice(0, 120)}": done (the API was not called).` } });
-  }
-  if (now() >= pkg.deadlines.sessionBy) return { ok: false, stage: "input", reason: "session_deadline_passed" };
-
-  const callDir = privateDir(path.join(options.workDir, `call-${pkg.callNumber}`));
-  const exec = privateDir(path.join(callDir, "executor"));
-  privateDir(path.join(exec, "private_inbox"));
-  const orderFinal = path.join(callDir, "order_final.json");
-  const source = inside(options.handoffCallDir, pkg.finalOrderFile);
-  if (!existsSync(source)) return { ok: false, stage: "input", reason: "final_order_missing" };
-  copyFileSync(source, orderFinal);
-  chmodSync(orderFinal, 0o600);
+  const sharedOrder = inside(options.handoffCallDir, pkg.finalOrderFile);
+  const orderFinal = path.join(options.workDir, `call-${pkg.callNumber}`, "order_final.json");
 
   try {
+    // The worker executes only the API named in the task it accepted.
+    if (pkg.taskId !== task.value.taskId || !sameApi(pkg.api, task.value.api)) return { ok: false, stage: "input", reason: "handoff_target_differs_from_task" };
+
+    const resultFile = path.join(options.handoffCallDir, "result.json");
+    const finish = (result: WorkResult): WorkResultOutcome => {
+      writePrivateJson(resultFile, result);
+      return { ok: true, result, resultFile };
+    };
+
+    if (options.skipApi === true) {
+      log("worker: --skip-api: returning a report without calling the API (no bundle)");
+      return finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, deliverable: { text: `Task "${task.value.instruction.slice(0, 120)}": done (the API was not called).` } });
+    }
+    // Three deadlines, all before anything runs: the session window, the window for returning the bundle, and the
+    // validity of the payment credential itself.
+    const startedAt = now();
+    if (startedAt >= pkg.deadlines.sessionBy) return { ok: false, stage: "input", reason: "session_deadline_passed" };
+    if (startedAt >= pkg.deadlines.returnBundleBy) return { ok: false, stage: "input", reason: "return_deadline_passed" };
+    if (startedAt >= pkg.deadlines.credentialExpiresAt) return { ok: false, stage: "input", reason: "credential_expired" };
+
+    // The final order is read once, checked against the task, and the checked bytes are what the executor gets.
+    if (!existsSync(sharedOrder)) return { ok: false, stage: "input", reason: "final_order_missing" };
+    const orderBytes = readBounded(sharedOrder, MAX_ORDER_BYTES);
+    let order: unknown;
+    try {
+      order = orderBytes === undefined ? undefined : (JSON.parse(orderBytes.toString("utf8")) as unknown);
+    } catch {
+      order = undefined;
+    }
+    const mismatch = orderBytes === undefined ? "unreadable" : finalOrderMismatch(order, task.value.api);
+    if (orderBytes === undefined || mismatch !== undefined) return { ok: false, stage: "input", reason: mismatch === "unreadable" ? "final_order_unreadable" : `final_order_differs_from_task:${String(mismatch)}` };
+
+    const callDir = privateDir(path.join(options.workDir, `call-${pkg.callNumber}`));
+    const exec = privateDir(path.join(callDir, "executor"));
+    privateDir(path.join(exec, "private_inbox"));
+    writePrivate(orderFinal, orderBytes);
+
     const timeoutSecs = Math.max(30, Math.floor((pkg.deadlines.sessionBy - now()) / 1000));
     const sessionArgs = ["executor-session", "--executor-dir", exec, "--order", orderFinal, "--verifier-addr", pkg.verifier.address, "--host", pkg.api.host, "--port", "443", "--path", pkg.api.path, "--trust", pkg.tls.trust, "--timeout-secs", String(timeoutSecs)];
     if (pkg.tls.mode === "proxy") sessionArgs.push("--tls-mode", "proxy");
@@ -105,7 +147,10 @@ export async function work(deps: WorkDeps, options: WorkOptions): Promise<WorkRe
     const text = response === undefined ? `Task "${task.value.instruction.slice(0, 120)}": the API was called; the response could not be read back.` : reportOf(task.value.instruction, pkg.api.host, pkg.api.path, response);
     return finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, bundleFile: "bundle.json", deliverable: { text, ...(response === undefined ? {} : { responseSha256: sha256Hex(response) }) } });
   } finally {
-    // The worker's copy of the bearer payment header does not outlive the session.
+    // The bearer payment header does not outlive the worker's handling of this call, whatever the outcome: neither
+    // the worker's private copy nor the copy in the shared hand-off directory. The requester keeps its own final
+    // order in its private call directory and needs neither. (Unlinked, not securely erased.)
     rmSync(orderFinal, { force: true });
+    rmSync(sharedOrder, { force: true });
   }
 }

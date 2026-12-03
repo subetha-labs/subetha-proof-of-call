@@ -76,7 +76,7 @@ All JSON is UTF-8. Amounts are decimal strings in the asset's smallest unit. Tim
   "deadlines": { "credentialExpiresAt": 0, "sessionBy": 0, "returnBundleBy": 0 } }
 ```
 
-`order_final.json` (mode 0600) is the lab's final order. It contains the released payment header, which is a **bearer**: it is passed only as this file, never printed, and B deletes its copy after the session. Nothing else secret is in the package: no funding key, no `ownerKey`, no principal token, no Grumpkin secret, no intent preimage of `order_id`.
+`order_final.json` (mode 0600) is the lab's final order. It contains the released payment header, which is a **bearer**: it is passed only as this file and never printed. When B is done with the call — success, failure, refusal of the package, or `--skip-api` — B removes **both** its private copy and the copy in this shared directory (unlinked, not securely erased), so the bearer does not stay where both agents can read it. A keeps its own `order_final.json` in its private call directory (it decrypts with that one) and needs neither copy. A consequence: a hand-off package can be worked once; a second `work` on the same call finds no final order. Nothing else secret is in the package: no funding key, no `ownerKey`, no principal token, no Grumpkin secret, no intent preimage of `order_id`.
 
 `returnBundleBy = sessionBy + (attest window − safety margin)`; A computes it from the quote's policy.
 
@@ -155,10 +155,11 @@ A `plan-call`:
 9. Write the hand-off package (copy `order_final.json` with 0600) and `call_handed_over`.
 
 B `work`:
-1. Read `task.json` and `handoff.json`; refuse if the package's `api` differs from the task's, or if `sessionBy` has passed.
-2. Copy `order_final.json` into B's executor directory (0600); `executor-session` (adds `--tls-mode proxy` in proxy mode) against `verifier.address`.
+1. Read `task.json` and `handoff.json`; refuse if the package's `api` differs from the task's. Refuse if any of three deadlines has passed: `sessionBy`, `returnBundleBy`, `credentialExpiresAt`.
+2. Read `order_final.json` once (bounded) and check **its contents** against the task B accepted — the order is what the executor runs, so the envelope around it is not enough: `target.host`, `target.port`, `target.path` and `request.method` equal the task's API; `order_id` has the task-bound form of §4 (upper 16 bytes zero, 64 lowercase hex; the task envelope carries no order id, so B checks the form, not the value); a payment header is present (its value is not read). Refusals: `final_order_unreadable`, `final_order_differs_from_task:<field>`. The checked bytes are written to B's executor directory (0600); `executor-session` (adds `--tls-mode proxy` in proxy mode) runs against `verifier.address`.
 3. `executor-prove` → `bundle.json`.
-4. Build the deliverable from the response B saw (its executor's private file) and attach that response's sha256. Write `bundle.json` and `result.json` into the hand-off directory. Delete B's copy of the final order.
+4. Build the deliverable from the response B saw (its executor's private file) and attach that response's sha256. Write `bundle.json` and `result.json` into the hand-off directory.
+5. On every exit after the package was read (success or failure): remove B's copy of the final order and the copy in the shared hand-off directory (§3.3).
 
 A `verify`:
 1. Read B's `result.json` (untrusted; validated; may be missing).

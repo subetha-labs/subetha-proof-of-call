@@ -6,7 +6,7 @@ Two separate command-line tools. They are separate processes with separate home 
 |---|---|---|
 | Commands | `mandate`, `task`, `plan-call`, `verify`, `ledger` | `work` |
 | Talks to the Router API | yes (quote, purchase, attest, status, record) | **never** |
-| Holds | funding key (environment only), decryption key, Router `ownerKey`, mandate, ledger | none of the requester's keys; one bearer payment header per call, deleted after the session |
+| Holds | funding key (environment only), decryption key, Router `ownerKey`, mandate, ledger | none of the requester's keys; one bearer payment header per call; both its own copy and the copy in the shared hand-off directory are removed when it is done with the call, success or failure |
 | Reads the API response | by decrypting the proof bundle with its own key | in plaintext, as the TLS client |
 | Environment | Router location and credentials, funding key, lab binary and SRS | lab binary and SRS only |
 

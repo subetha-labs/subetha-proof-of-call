@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readLedger, summarize } from "../agents/requester/src/ledger.js";
 import { callDirOf, planCall } from "../agents/requester/src/plan-call.js";
 import { verifyCall } from "../agents/requester/src/verify.js";
-import { work } from "../agents/worker/src/work.js";
+import { finalOrderMismatch, work } from "../agents/worker/src/work.js";
 import { parseMandate, TASK_VERSION } from "../packages/protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../packages/runtime/src/fsutil.js";
 import { CANARY, fakeLab, fakeRouter, sessionRecorded, type FakeLab, type FakeRouter } from "./fakes.js";
@@ -100,11 +100,17 @@ describe("delegated call: requester -> worker -> requester", () => {
     expect(statSync(path.join(requesterCall, "owner.json")).mode & 0o777).toBe(0o600);
   });
 
-  it("the worker deletes its copy of the final order and leaves the bearer nowhere else", async () => {
+  it("after the work the bearer is nowhere the worker can reach: not in its home, not in the shared hand-off", async () => {
     await plan();
-    await doWork(1);
+    expect(containsAnywhere(handoff, CANARY.bearer).map((file) => path.basename(file))).toEqual(["order_final.json"]);
+    const worked = await doWork(1);
+    expect(worked.ok).toBe(true);
     expect(containsAnywhere(workerHome, CANARY.bearer)).toEqual([]);
     expect(existsSync(path.join(workerHome, "call-1", "order_final.json"))).toBe(false);
+    expect(containsAnywhere(handoff, CANARY.bearer)).toEqual([]);
+    expect(readdirSync(path.join(handoff, "call-1")).sort()).toEqual(["bundle.json", "handoff.json", "result.json"]);
+    // The requester's own final order is untouched: it is what the requester decrypts with.
+    expect(existsSync(path.join(callDirOf(home, 1), "order_final.json"))).toBe(true);
   });
 
   it("always decrypts with --intent and --release", async () => {
@@ -511,13 +517,137 @@ describe("worker", () => {
     expect(worked).toMatchObject({ ok: false, reason: "session_deadline_passed" });
   });
 
-  it("reports a failed session without a result file", async () => {
+  it("reports a failed session without a result file, and removes both copies of the final order", async () => {
     await plan();
     lab.failOn = "executor-session";
     const worked = await doWork(1);
     expect(worked).toMatchObject({ ok: false, stage: "session" });
     expect(existsSync(path.join(handoff, "call-1", "result.json"))).toBe(false);
     expect(existsSync(path.join(workerHome, "call-1", "order_final.json"))).toBe(false);
+    expect(containsAnywhere(handoff, CANARY.bearer)).toEqual([]);
+    expect(containsAnywhere(workerHome, CANARY.bearer)).toEqual([]);
+  });
+
+  it("removes both copies of the final order after a failed proof", async () => {
+    await plan();
+    lab.failOn = "executor-prove";
+    const worked = await doWork(1);
+    expect(worked).toMatchObject({ ok: false, stage: "prove" });
+    expect(containsAnywhere(handoff, CANARY.bearer)).toEqual([]);
+    expect(containsAnywhere(workerHome, CANARY.bearer)).toEqual([]);
+  });
+
+  it("removes the shared final order when it returns a report without calling the API", async () => {
+    await plan();
+    const worked = await doWork(1, true);
+    expect(worked.ok).toBe(true);
+    expect(containsAnywhere(handoff, CANARY.bearer)).toEqual([]);
+    expect(lab.calls.some((args) => args[0] === "executor-session")).toBe(false);
+  });
+
+  it("removes the shared final order when it refuses the package", async () => {
+    await plan();
+    const file = path.join(handoff, "call-1", "handoff.json");
+    const pkg = JSON.parse(readFileSync(file, "utf8")) as { api: { path: string } };
+    pkg.api.path = "/v1/other";
+    writePrivateJson(file, pkg);
+    expect(await doWork(1)).toMatchObject({ ok: false, reason: "handoff_target_differs_from_task" });
+    expect(containsAnywhere(handoff, CANARY.bearer)).toEqual([]);
+  });
+
+  const editOrder = (edit: (order: Record<string, any>) => void): void => {
+    const file = path.join(handoff, "call-1", "order_final.json");
+    const order = JSON.parse(readFileSync(file, "utf8")) as Record<string, any>;
+    edit(order);
+    writeFileSync(file, JSON.stringify(order));
+  };
+  for (const [name, reason, edit] of [
+    ["another host", "final_order_differs_from_task:target_host", (o: Record<string, any>) => { o.target.host = "evil.example.com"; }],
+    ["another port", "final_order_differs_from_task:target_port", (o: Record<string, any>) => { o.target.port = 8443; }],
+    ["another path", "final_order_differs_from_task:target_path", (o: Record<string, any>) => { o.target.path = "/v1/admin"; }],
+    ["another method", "final_order_differs_from_task:method", (o: Record<string, any>) => { o.request.method = "POST"; }],
+    ["no method", "final_order_differs_from_task:method", (o: Record<string, any>) => { delete o.request.method; }],
+    ["an order id that is not task-bound in form", "final_order_differs_from_task:order_id", (o: Record<string, any>) => { o.order_id = "f".repeat(64); }],
+    ["no order id", "final_order_differs_from_task:order_id", (o: Record<string, any>) => { delete o.order_id; }],
+    ["no payment header", "final_order_differs_from_task:payment_header", (o: Record<string, any>) => { delete o.request.payment_header; }],
+    ["no target", "final_order_unreadable", (o: Record<string, any>) => { delete o.target; }],
+  ] as const) {
+    it(`refuses a final order with ${name} although the envelope matches the task; the executor never runs`, async () => {
+      await plan();
+      editOrder(edit);
+      const worked = await doWork(1);
+      expect(worked).toEqual({ ok: false, stage: "input", reason });
+      expect(lab.calls.some((args) => args[0] === "executor-session")).toBe(false);
+      expect(existsSync(path.join(workerHome, "call-1", "order_final.json"))).toBe(false);
+      expect(containsAnywhere(handoff, CANARY.bearer)).toEqual([]);
+      expect(containsAnywhere(workerHome, CANARY.bearer)).toEqual([]);
+      expect(existsSync(path.join(handoff, "call-1", "result.json"))).toBe(false);
+    });
+  }
+
+  it("refuses a final order that is not JSON, is too large, or is missing", async () => {
+    await plan();
+    const file = path.join(handoff, "call-1", "order_final.json");
+    writeFileSync(file, "{not json");
+    expect(await doWork(1)).toEqual({ ok: false, stage: "input", reason: "final_order_unreadable" });
+    writeFileSync(file, JSON.stringify({ pad: "x".repeat(70_000) }));
+    expect(await doWork(1)).toEqual({ ok: false, stage: "input", reason: "final_order_unreadable" });
+    expect(await doWork(1)).toEqual({ ok: false, stage: "input", reason: "final_order_missing" });
+    expect(lab.calls.some((args) => args[0] === "executor-session")).toBe(false);
+  });
+
+  it("hands the executor exactly the bytes it checked", async () => {
+    await plan();
+    const expected = readFileSync(path.join(handoff, "call-1", "order_final.json"), "utf8");
+    let seen: string | undefined;
+    const run = lab.run.bind(lab);
+    lab.run = async (args, timeoutMs, logFile) => {
+      if (args[0] === "executor-session") seen = readFileSync(args[args.indexOf("--order") + 1]!, "utf8");
+      return run(args, timeoutMs, logFile);
+    };
+    expect((await doWork(1)).ok).toBe(true);
+    expect(seen).toBe(expected);
+  });
+
+  it("refuses to start once the payment credential has expired, even inside the session window", async () => {
+    await plan();
+    clock += 40_000;
+    const worked = await doWork(1);
+    expect(worked).toEqual({ ok: false, stage: "input", reason: "credential_expired" });
+    expect(lab.calls.some((args) => args[0] === "executor-session")).toBe(false);
+    expect(containsAnywhere(handoff, CANARY.bearer)).toEqual([]);
+  });
+
+  it("starts one millisecond before the credential expires", async () => {
+    await plan();
+    clock += 39_999;
+    expect((await doWork(1)).ok).toBe(true);
+  });
+
+  it("refuses to start after the deadline for returning the bundle", async () => {
+    await plan();
+    const file = path.join(handoff, "call-1", "handoff.json");
+    const pkg = JSON.parse(readFileSync(file, "utf8")) as { deadlines: { returnBundleBy: number } };
+    pkg.deadlines.returnBundleBy = clock;
+    writePrivateJson(file, pkg);
+    const worked = await doWork(1);
+    expect(worked).toEqual({ ok: false, stage: "input", reason: "return_deadline_passed" });
+    expect(lab.calls.some((args) => args[0] === "executor-session")).toBe(false);
+  });
+
+  it("finalOrderMismatch: accepts the order of the task and names the first differing field", () => {
+    const api = { method: "GET", host: "api.example.com", port: 443, path: "/v1/price" } as const;
+    const order = { order_id: `${"0".repeat(32)}${"ab".repeat(16)}`, target: { host: "api.example.com", port: 443, path: "/v1/price" }, request: { method: "GET", payment_header: { name: "PAYMENT-SIGNATURE", value: "v" } } };
+    expect(finalOrderMismatch(order, api)).toBeUndefined();
+    expect(finalOrderMismatch(null, api)).toBe("unreadable");
+    expect(finalOrderMismatch([], api)).toBe("unreadable");
+    expect(finalOrderMismatch({ ...order, request: "GET" }, api)).toBe("unreadable");
+    expect(finalOrderMismatch({ ...order, target: { ...order.target, host: "API.example.com" } }, api)).toBe("target_host");
+    expect(finalOrderMismatch({ ...order, target: { ...order.target, port: "443" } }, api)).toBe("target_port");
+    expect(finalOrderMismatch({ ...order, target: { ...order.target, path: "/v1/price?x=1" } }, api)).toBe("target_path");
+    expect(finalOrderMismatch({ ...order, request: { ...order.request, method: "get" } }, api)).toBe("method");
+    expect(finalOrderMismatch({ ...order, order_id: `${"0".repeat(32)}${"AB".repeat(16)}` }, api)).toBe("order_id");
+    expect(finalOrderMismatch({ ...order, request: { method: "GET", payment_header: { name: "x" } } }, api)).toBe("payment_header");
   });
 
   it("builds the report from the response it saw and attaches that response's digest", async () => {
