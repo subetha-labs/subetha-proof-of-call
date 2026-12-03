@@ -17,3 +17,5 @@ Base Sepolia, 2026-12-04 (UTC 2026-12-03 22:16–22:21), requester and worker as
 Spent by the requester: 4000 atomic test USDC (0.004). Paid by the Router upstream: 1000 atomic.
 
 The first `verify` of call 1 printed `unverified`: the tool read the Router's status through the Router client's narrowed view, which drops the `private` section. That was a bug in this repository (fixed in `8ecf2d6`); the same call verified on the next run. Both verdict lines are in the ledger.
+
+The verdicts in this file are saved outputs of the tool as it was at that run. They are a record, not an independent cryptographic verification of the run, and they predate checks added afterwards (the offer recipient and route-binding checks before signing, the `receiptRecorded` Router check, the worker's final-order checks); a verdict produced today has the additional `router.receiptRecorded` field. The flow has not been re-run on testnet since those changes.
