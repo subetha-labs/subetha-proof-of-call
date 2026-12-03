@@ -91,6 +91,9 @@ export interface RouterChecks {
   readonly deliveryProof: boolean;
   readonly tlsMode: TlsMode | "unknown";
   readonly tlsModeMatches: boolean;
+  /** Informational: the settlement references the Router reports for the two legs (not checked for finality). */
+  readonly inboundTxRef?: string;
+  readonly outboundTxRef?: string;
 }
 
 export interface LocalChecks {

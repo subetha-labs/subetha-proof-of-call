@@ -35,6 +35,8 @@ export function routerChecksOf(projection: unknown, expect: Pick<Expectation, "i
   const verifier = isRecord(priv["verifier"]) ? priv["verifier"] : {};
   const target = isRecord(verifier["target"]) ? verifier["target"] : {};
   const proof = isRecord(priv["proof"]) ? priv["proof"] : {};
+  const source = isRecord(record["source"]) ? record["source"] : {};
+  const destination = isRecord(record["destination"]) ? record["destination"] : {};
   const tls = priv["tls"];
   const tlsMode: TlsMode | "unknown" = !Object.hasOwn(priv, "tls") ? "mpc" : isRecord(tls) && tls["mode"] === "proxy" ? "proxy" : "unknown";
   return {
@@ -47,6 +49,8 @@ export function routerChecksOf(projection: unknown, expect: Pick<Expectation, "i
     deliveryProof: proof["delivery"] === true,
     tlsMode,
     tlsModeMatches: tlsMode === expect.tlsMode,
+    ...(typeof source["txRef"] === "string" ? { inboundTxRef: source["txRef"] } : {}),
+    ...(typeof destination["txRef"] === "string" ? { outboundTxRef: destination["txRef"] } : {}),
   };
 }
 
