@@ -15,19 +15,28 @@ export interface Lab {
 export type LabFromEnv = { readonly ok: true; readonly lab: Lab } | { readonly ok: false; readonly reason: string };
 
 /**
+ * An environment value, with an empty (or whitespace-only) value treated as unset. Launchers and shells easily pass
+ * `NAME=""`; that must not suppress a fallback that a set-and-valid sibling variable provides.
+ */
+export function envValue(env: Readonly<Record<string, string | undefined>>, name: string): string | undefined {
+  const value = env[name];
+  return value === undefined || value.trim() === "" ? undefined : value;
+}
+
+/**
  * `SUBETHA_ZKTLS_DELIVERY_BIN` (the binary) or `SUBETHA_ZKTLS_LAB_DIR` (a lab checkout with the built binary),
  * and `SUBETHA_ZKTLS_SRS_DAT` (the SRS file the proofs need).
  */
 export function labFromEnv(env: Readonly<Record<string, string | undefined>>): LabFromEnv {
-  const direct = env["SUBETHA_ZKTLS_DELIVERY_BIN"];
-  const labDir = env["SUBETHA_ZKTLS_LAB_DIR"];
+  const direct = envValue(env, "SUBETHA_ZKTLS_DELIVERY_BIN");
+  const labDir = envValue(env, "SUBETHA_ZKTLS_LAB_DIR");
   const bin = direct ?? (labDir === undefined ? undefined : path.join(labDir, "phase5/runner/target/release/delivery"));
-  const srs = env["SUBETHA_ZKTLS_SRS_DAT"];
+  const srs = envValue(env, "SUBETHA_ZKTLS_SRS_DAT");
   if (bin === undefined) return { ok: false, reason: "set SUBETHA_ZKTLS_DELIVERY_BIN or SUBETHA_ZKTLS_LAB_DIR" };
   if (srs === undefined) return { ok: false, reason: "set SUBETHA_ZKTLS_SRS_DAT" };
   if (!existsSync(bin)) return { ok: false, reason: "the zkTLS lab binary was not found at the configured location" };
   if (!existsSync(srs)) return { ok: false, reason: "the SRS file was not found at the configured location" };
-  const pathEnv = env["PATH"] ?? "/usr/bin:/bin";
+  const pathEnv = envValue(env, "PATH") ?? "/usr/bin:/bin";
   return {
     ok: true,
     lab: {

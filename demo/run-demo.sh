@@ -40,11 +40,10 @@ export DELEGATE_HANDOFF_DIR="$run/handoff"
 
 requester() { npx tsx agents/requester/src/cli.ts "$@"; }
 # The worker gets ONLY the lab variables: no Router credentials, no funding key.
+# shellcheck source=demo/worker-env.sh
+. "$here/worker-env.sh"
 worker() {
-  env -i PATH="$PATH" HOME="$HOME" \
-    SUBETHA_ZKTLS_DELIVERY_BIN="${SUBETHA_ZKTLS_DELIVERY_BIN:-}" SUBETHA_ZKTLS_LAB_DIR="${SUBETHA_ZKTLS_LAB_DIR:-}" SUBETHA_ZKTLS_SRS_DAT="$SUBETHA_ZKTLS_SRS_DAT" \
-    DELEGATE_WORKER_HOME="$DELEGATE_WORKER_HOME" DELEGATE_HANDOFF_DIR="$DELEGATE_HANDOFF_DIR" \
-    npx tsx agents/worker/src/cli.ts "$@"
+  env -i "${worker_env[@]}" npx tsx agents/worker/src/cli.ts "$@"
 }
 step() { printf '\n=== %s ===\n' "$1" >&2; }
 
