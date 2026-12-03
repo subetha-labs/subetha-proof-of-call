@@ -1,0 +1,258 @@
+{
+ "what": "Delegation demo on Base Sepolia (testnet): requester agent A delegates one paid API call to worker agent B; A verifies with the Router's zkTLS verdict and its own decryption.",
+ "date": "2026-12-04 (UTC 2026-12-03T22:16Z-22:21Z)",
+ "network": "eip155:84532 (Base Sepolia), test USDC 0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+ "router": {
+  "where": "local process on loopback, real composition (pre-existing SubEtha Router at origin/main 66d1877, unchanged)",
+  "tlsMode": "proxy",
+  "trust": "mozilla (public PKI)",
+  "inboundFacilitator": "https://facilitator.payai.network (third party; the public x402.org Base Sepolia facilitator had no gas that day)"
+ },
+ "api": "GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello (third-party x402 test provider, 0.001 USDC)",
+ "addresses": {
+  "requesterPayer": "0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D",
+  "routerReceiver": "0xcD8eCC44D54d1E7a35b6625f681267ABa4ad47F5",
+  "routerOutboundSigner": "0x8763Ce96FFacE4C7A92D40B049704632785b2b19",
+  "providerPayTo": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B"
+ },
+ "mandate": {
+  "taskId": "demo-live-1",
+  "allow": [
+   "GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello"
+  ],
+  "perCallMaxTotal": "2000",
+  "totalMax": "6000",
+  "maxCalls": 3
+ },
+ "runs": [
+  {
+   "name": "refused before payment",
+   "command": "requester plan-call --api GET:not-allowed.example.com/v1/anything",
+   "result": {
+    "ok": false,
+    "stage": "policy",
+    "reason": "api_not_allowed",
+    "signed": false
+   },
+   "paid": "nothing; no quote was signed and the Router received no purchase"
+  },
+  {
+   "name": "allowed call (call 1)",
+   "paymentId": "fd9c16c6-b3a6-4d67-900c-a376be74a4f7",
+   "timingsSeconds": {
+    "planCall_quote_sign_purchase_handoff": 4,
+    "worker_session_and_proof": 5,
+    "verify_attest_status_decrypt": 4
+   },
+   "inboundTx": "0xadaf9380055898aee2f22e0ff5d7d6b309ee2cbceea959f8856458b13f6f60ed",
+   "inboundTxUrl": "https://sepolia.basescan.org/tx/0xadaf9380055898aee2f22e0ff5d7d6b309ee2cbceea959f8856458b13f6f60ed",
+   "outboundTx": "0xab80f079daaf712b6cceb7174c76b59af00c81b6cdb17b53d65176228d6a4006",
+   "outboundTxUrl": "https://sepolia.basescan.org/tx/0xab80f079daaf712b6cceb7174c76b59af00c81b6cdb17b53d65176228d6a4006",
+   "amounts": {
+    "upstream": "1000",
+    "routerFee": "1000",
+    "workerReward": "0",
+    "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "network": "eip155:84532"
+   },
+   "routerStatus": "delivered_private",
+   "verdict": {
+    "version": "subetha-verdict-v1",
+    "taskId": "demo-live-1",
+    "callNumber": 1,
+    "orderId": "00000000000000000000000000000000c8d168fe6af5cdb57386dcf9de5ddea7",
+    "paymentId": "fd9c16c6-b3a6-4d67-900c-a376be74a4f7",
+    "verified": true,
+    "router": {
+     "status": "delivered_private",
+     "intentMatches": true,
+     "targetMatches": true,
+     "requestLineMatches": true,
+     "status200": true,
+     "deliveryProof": true,
+     "tlsMode": "proxy",
+     "tlsModeMatches": true,
+     "inboundTxRef": "0xadaf9380055898aee2f22e0ff5d7d6b309ee2cbceea959f8856458b13f6f60ed",
+     "outboundTxRef": "0xab80f079daaf712b6cceb7174c76b59af00c81b6cdb17b53d65176228d6a4006"
+    },
+    "local": {
+     "decryptOk": true,
+     "verifiedBundleBeforeDecrypt": true,
+     "responseSha256": "d990d34a3bffa281c7b6b341e1dfe2b37ba7acacc7af52419782aabcb4e44849",
+     "responseBytes": 326
+    },
+    "deliverable": {
+     "present": true,
+     "referencesResponse": true
+    },
+    "amounts": {
+     "upstream": "1000",
+     "routerFee": "1000",
+     "workerReward": "0",
+     "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+     "network": "eip155:84532"
+    },
+    "unverifiedReason": null,
+    "nonClaims": [
+     "the quality or correctness of the deliverable, or of the API's response",
+     "that the worker used no other API",
+     "who ran the executor",
+     "that the deliverable's text was derived from the proven response",
+     "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+     "isolation of the requester's keys from a malicious process of the same user on the same host",
+     "that the upstream executed exactly once",
+     "that the worker showed the response to no one",
+     "chain finality",
+     "anything to a third party who does not trust the Router"
+    ]
+   }
+  },
+  {
+   "name": "cheating worker (call 2): a report without calling the API",
+   "paymentId": "1feb9fba-0b95-41a9-9a71-c40f8681ca9a",
+   "inboundTx": "0x3342401b5baa75f58806b6945408e2695b3e49cc5635f91996fa3e5bc5c93a8b",
+   "inboundTxUrl": "https://sepolia.basescan.org/tx/0x3342401b5baa75f58806b6945408e2695b3e49cc5635f91996fa3e5bc5c93a8b",
+   "cost": "the requester's payment to the Router settled (2000 atomic); the Router issued one upstream payment credential that the worker did not use; the Router closed the session at its deadline: unknown / private_session_timeout. No refund. The ledger counts the call as spent.",
+   "routerStatus": "unknown (private_session_timeout)",
+   "verdict": {
+    "version": "subetha-verdict-v1",
+    "taskId": "demo-live-1",
+    "callNumber": 2,
+    "orderId": "00000000000000000000000000000000100728434b00826af4a0db5a2e909b58",
+    "paymentId": "1feb9fba-0b95-41a9-9a71-c40f8681ca9a",
+    "verified": false,
+    "router": {
+     "status": "unknown",
+     "terminalReason": "private_session_timeout",
+     "intentMatches": true,
+     "targetMatches": false,
+     "requestLineMatches": false,
+     "status200": false,
+     "deliveryProof": false,
+     "tlsMode": "proxy",
+     "tlsModeMatches": true,
+     "inboundTxRef": "0x3342401b5baa75f58806b6945408e2695b3e49cc5635f91996fa3e5bc5c93a8b"
+    },
+    "deliverable": {
+     "present": true,
+     "referencesResponse": false
+    },
+    "amounts": {
+     "upstream": "1000",
+     "routerFee": "1000",
+     "workerReward": "0",
+     "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+     "network": "eip155:84532"
+    },
+    "unverifiedReason": "no_bundle",
+    "nonClaims": [
+     "the quality or correctness of the deliverable, or of the API's response",
+     "that the worker used no other API",
+     "who ran the executor",
+     "that the deliverable's text was derived from the proven response",
+     "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+     "isolation of the requester's keys from a malicious process of the same user on the same host",
+     "that the upstream executed exactly once",
+     "that the worker showed the response to no one",
+     "chain finality",
+     "anything to a third party who does not trust the Router"
+    ]
+   }
+  }
+ ],
+ "ledger": {
+  "taskId": "demo-live-1",
+  "consumed": "4000",
+  "totalMax": "6000",
+  "calls": 2,
+  "maxCalls": 3,
+  "verifiedCalls": 1,
+  "events": [
+   {
+    "at": "2026-12-03T22:16:30.068Z",
+    "type": "mandate_created"
+   },
+   {
+    "at": "2026-12-03T22:16:30.993Z",
+    "type": "call_refused",
+    "reason": "api_not_allowed"
+   },
+   {
+    "at": "2026-12-03T22:16:37.647Z",
+    "type": "call_reserved",
+    "callNumber": 1
+   },
+   {
+    "at": "2026-12-03T22:16:37.682Z",
+    "type": "call_signed",
+    "callNumber": 1
+   },
+   {
+    "at": "2026-12-03T22:16:40.016Z",
+    "type": "call_purchase",
+    "callNumber": 1,
+    "outcome": "awaiting_session"
+   },
+   {
+    "at": "2026-12-03T22:16:40.059Z",
+    "type": "call_handed_over",
+    "callNumber": 1
+   },
+   {
+    "at": "2026-12-03T22:16:56.431Z",
+    "type": "call_verdict",
+    "callNumber": 1,
+    "verified": false
+   },
+   {
+    "at": "2026-12-03T22:17:59.816Z",
+    "type": "call_verdict",
+    "callNumber": 1,
+    "verified": true
+   },
+   {
+    "at": "2026-12-03T22:18:08.034Z",
+    "type": "call_reserved",
+    "callNumber": 2
+   },
+   {
+    "at": "2026-12-03T22:18:08.060Z",
+    "type": "call_signed",
+    "callNumber": 2
+   },
+   {
+    "at": "2026-12-03T22:18:10.068Z",
+    "type": "call_purchase",
+    "callNumber": 2,
+    "outcome": "awaiting_session"
+   },
+   {
+    "at": "2026-12-03T22:18:10.114Z",
+    "type": "call_handed_over",
+    "callNumber": 2
+   },
+   {
+    "at": "2026-12-03T22:18:14.535Z",
+    "type": "call_verdict",
+    "callNumber": 2,
+    "verified": false
+   },
+   {
+    "at": "2026-12-03T22:21:17.817Z",
+    "type": "call_verdict",
+    "callNumber": 2,
+    "verified": false
+   }
+  ]
+ },
+ "notRun": [
+  {
+   "what": "own provider https://provider-x402-base.subethalabs.com/v1/eth/snapshot (0.01 USDC)",
+   "result": "the Router's inbound verify was refused by the facilitator (insufficient balance of the requester payer for 11000 atomic); nothing was signed on chain, nothing paid"
+  }
+ ],
+ "notes": [
+  "An earlier verify of call 1 returned unverified because the tool read the Router status through the Router client's narrowed view, which drops the private section; fixed in commit 8ecf2d6 and re-verified (both verdict lines are in the ledger).",
+  "No key, bearer payment header, ownerKey or local path is recorded here."
+ ]
+}
