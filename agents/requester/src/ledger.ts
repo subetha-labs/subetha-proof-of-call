@@ -1,4 +1,7 @@
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+import { fsHooks, writeAll } from "../../../packages/runtime/src/fsutil.js";
 
 import type { LedgerSummary } from "./policy.js";
 
@@ -51,16 +54,22 @@ export function readLedger(file: string): LedgerLine[] {
   return out;
 }
 
-/** Appends one event and fsyncs. Throws if the write cannot be made durable: the caller must then stop. */
+/**
+ * Appends one event durably: the whole line is written (short writes are continued), the file is fsynced, and when
+ * this append created the ledger file its directory is fsynced too, so the first reservation of a new home survives
+ * a crash. Throws if any of that fails: the caller must then stop (nothing is signed after a failed append).
+ */
 export function appendLedger(file: string, event: LedgerEvent, now: () => number = Date.now): void {
-  const line = `${JSON.stringify({ ...event, at: new Date(now()).toISOString() })}\n`;
+  const line = Buffer.from(`${JSON.stringify({ ...event, at: new Date(now()).toISOString() })}\n`, "utf8");
+  const created = !existsSync(file);
   const fd = openSync(file, "a", 0o600);
   try {
-    writeSync(fd, line);
+    writeAll(fd, line);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
+  if (created) fsHooks.fsyncDir(path.dirname(file));
 }
 
 /** Budget view: consumed = sum of reserved totals; calls = number of reservations. Reservations are never returned. */

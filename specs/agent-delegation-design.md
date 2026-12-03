@@ -110,6 +110,8 @@ There is **no status field**: A's verdict takes no statement from B (R AC-D5). `
 
 ### 3.6 A's ledger (`ledger.jsonl`, append-only, each line fsynced before the next step)
 
+Durability: an append writes the whole line (short writes are continued; a write that makes no progress is an error), fsyncs the file, and fsyncs the directory when the append created the file. Private files are written as temp file → complete write → fsync → rename → fsync of the parent directory. Any failure throws and the caller stops; nothing is signed after a failed append. This relies on the operating system honouring `fsync`; it was tested with simulated short and failing writes, not with a power cut.
+
 Events: `mandate_created`, `call_reserved {callNumber, orderId, intentSha256, quoteId, paymentId, total, upstream, routerFee}`, `call_refused {callNumber?, reason}` (before a reservation; consumes nothing), `call_signed`, `call_purchase {outcome, reason?}`, `call_handed_over`, `call_verdict {verified, unverifiedReason?, routerStatus?}`.
 
 Budget: `consumed = Σ total of call_reserved`; `calls = count of call_reserved`. A reservation is written **before** signing and is never removed (R §6). `callNumber` is `calls + 1` at reservation time; an `order_id` appears in at most one `call_reserved`, and at most one `call_verdict` with `verified: true` exists per `orderId` (R AC-D4).
