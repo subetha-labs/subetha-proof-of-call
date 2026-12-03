@@ -337,6 +337,18 @@ describe("the verdict does not depend on what the worker says", () => {
     expect(verified.ok && verified.verdict.unverifiedReason).toBe("not_delivered:attesting");
   });
 
+  it("a delivered status without the Router's receipt digest is unverified", async () => {
+    router.receiptRecorded = false;
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const verified = await verify(1);
+    expect(verified.ok && verified.verdict.verified).toBe(false);
+    expect(verified.ok && verified.verdict.unverifiedReason).toBe("router_check_failed:receiptRecorded");
+    expect(verified.ok && verified.verdict.router?.receiptRecorded).toBe(false);
+  });
+
   it("a session that never completed is unverified without blaming the worker", async () => {
     await plan();
     await doWork(1);

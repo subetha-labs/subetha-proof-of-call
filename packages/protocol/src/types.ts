@@ -88,6 +88,11 @@ export interface RouterChecks {
   readonly targetMatches: boolean;
   readonly requestLineMatches: boolean;
   readonly status200: boolean;
+  /**
+   * The Router recorded the digest of the Provider's receipt header for this purchase (`private.outbound.receiptSha256`,
+   * 64 hex). The Router's status exposes that digest, not the header's name or value.
+   */
+  readonly receiptRecorded: boolean;
   readonly deliveryProof: boolean;
   readonly tlsMode: TlsMode | "unknown";
   readonly tlsModeMatches: boolean;
@@ -136,6 +141,7 @@ export const NON_CLAIMS: readonly string[] = Object.freeze([
   "isolation of the requester's keys from a malicious process of the same user on the same host",
   "that the upstream executed exactly once",
   "that the worker showed the response to no one",
+  "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
   "chain finality",
   "anything to a third party who does not trust the Router",
 ]);

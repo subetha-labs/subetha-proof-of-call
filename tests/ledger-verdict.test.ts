@@ -94,6 +94,7 @@ function projection(edit: (p: Record<string, any>) => void = () => undefined): R
     private: {
       intentSha256: "ab".repeat(32),
       verifier: { trust: "mozilla-webpki-roots", externalGate: true, serverName: "api.example.com", target: { host: "api.example.com", port: 443, path: "/v1/price" }, requestLine: "GET /v1/price HTTP/1.1", statusLine: "HTTP/1.1 200 OK" },
+      outbound: { issued: true, receiptSha256: "9c".repeat(32) },
       proof: { delivery: true, requestBinding: false, onChainFinality: "not_checked" },
       tls: { mode: "proxy", disclosures: {} },
     },
@@ -112,6 +113,11 @@ describe("verdict", () => {
     expect(verdict.deliverable).toEqual({ present: true, referencesResponse: true });
     expect(verdict.amounts).toEqual(expectation.amounts);
     expect(verdict.nonClaims.length).toBeGreaterThan(5);
+  });
+
+  it("reports the receipt check among the Router checks", () => {
+    expect(routerChecksOf(projection(), expectation).receiptRecorded).toBe(true);
+    expect(routerChecksOf(projection((p) => { p.private.outbound = { issued: true }; }), expectation).receiptRecorded).toBe(false);
   });
 
   it("is not verified on the Router's word alone (no local decryption)", () => {
@@ -133,6 +139,11 @@ describe("verdict", () => {
     ["server name mismatch", (p) => { p.private.verifier.serverName = "mismatch"; }, "router_check_failed:targetMatches"],
     ["another path in the request line", (p) => { p.private.verifier.requestLine = "GET /v1/other HTTP/1.1"; }, "router_check_failed:requestLineMatches"],
     ["non-200", (p) => { p.private.verifier.statusLine = "non_200"; }, "router_check_failed:status200"],
+    ["no receipt digest recorded by the Router", (p) => { delete p.private.outbound.receiptSha256; }, "router_check_failed:receiptRecorded"],
+    ["no outbound section", (p) => { delete p.private.outbound; }, "router_check_failed:receiptRecorded"],
+    ["a receipt digest that is not a sha256", (p) => { p.private.outbound.receiptSha256 = "yes"; }, "router_check_failed:receiptRecorded"],
+    ["an empty receipt digest", (p) => { p.private.outbound.receiptSha256 = ""; }, "router_check_failed:receiptRecorded"],
+    ["a receipt flag instead of a digest", (p) => { p.private.outbound.receiptSha256 = true; }, "router_check_failed:receiptRecorded"],
     ["no delivery proof", (p) => { delete p.private.proof; }, "router_check_failed:deliveryProof"],
     ["MPC purchase when proxy was approved", (p) => { delete p.private.tls; }, "router_check_failed:tlsModeMatches"],
     ["still attesting", (p) => { p.status = "attesting"; }, "not_delivered:attesting"],

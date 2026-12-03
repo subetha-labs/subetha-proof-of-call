@@ -75,6 +75,8 @@ export interface FakeRouter extends RouterPort {
   /** What attest does to the purchase. */
   attestResult: "delivered_private" | "unknown" | "refuse";
   tls: "proxy" | "mpc";
+  /** Whether the status of a delivered purchase carries the receipt digest (the real Router always records one). */
+  receiptRecorded: boolean;
   /** Test hook: change the quote before it is returned (an inconsistent or tampered quote). */
   tamperQuote?: (quote: Record<string, any>) => void;
   /** The offers `signInbound` was asked to sign. */
@@ -90,6 +92,7 @@ export function fakeRouter(now: () => number): FakeRouter {
     purchaseOutcome: "awaiting_session",
     attestResult: "delivered_private",
     tls: "proxy",
+    receiptRecorded: true,
     signedOffers: [],
     now,
     envelopeBytes(order, outbound, inbound) {
@@ -176,6 +179,7 @@ export function fakeRouter(now: () => number): FakeRouter {
           private: {
             intentSha256: entry.intentSha256,
             ...(entry.status === "awaiting_session" || entry.status === "awaiting_payment" ? {} : { verifier: { serverName: entry.host, target: { host: entry.host, port: 443, path: entry.path }, requestLine: `GET ${entry.path} HTTP/1.1`, statusLine: "HTTP/1.1 200 OK" } }),
+            outbound: { issued: entry.status !== "awaiting_payment", ...(delivered && router.receiptRecorded ? { receiptSha256: createHash("sha256").update("receipt").digest("hex") } : {}) },
             ...(delivered ? { proof: { delivery: true, requestBinding: false, onChainFinality: "not_checked" } } : {}),
             ...(router.tls === "proxy" ? { tls: { mode: "proxy" } } : {}),
           },

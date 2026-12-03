@@ -98,13 +98,15 @@ There is **no status field**: A's verdict takes no statement from B (R AC-D5). `
 { "version": "subetha-verdict-v1", "taskId": "…", "callNumber": 1, "orderId": "<64 hex>", "paymentId": "…",
   "verified": true,
   "router": { "status": "delivered_private", "intentMatches": true, "targetMatches": true, "requestLineMatches": true,
-              "status200": true, "deliveryProof": true, "tlsMode": "proxy" },
+              "status200": true, "receiptRecorded": true, "deliveryProof": true, "tlsMode": "proxy" },
   "local": { "decryptOk": true, "verifiedBundleBeforeDecrypt": true, "responseSha256": "<hex>", "responseBytes": 326 },
   "deliverable": { "present": true, "referencesResponse": true },
   "amounts": { "upstream": "10000", "routerFee": "1000", "workerReward": "0", "asset": "0x…", "network": "eip155:84532" },
   "unverifiedReason": null,
   "nonClaims": ["…"] }
 ```
+
+`router.receiptRecorded` is the receipt check of R FR-D6 in the form the Router's status allows: `private.outbound.receiptSha256` is present and is 64 lowercase hex. The Router reaches `delivered_private` only after its attest found a receipt header in the proven response and checked it against the issued credential, and it keeps and exposes only that header's **digest** — not its name or value (the raw header is Provider-written text). A's check is therefore "the Router recorded a receipt digest", not "A saw the receipt header"; the verdict's `nonClaims` say so.
 
 `verified` is true only if every `router.*` check and `local.decryptOk` and `local.verifiedBundleBeforeDecrypt` hold. `deliverable.referencesResponse` is reported separately: it is not part of "the API was called".
 
@@ -188,7 +190,7 @@ Every row of R §6 maps to: budget stays consumed once `call_reserved` exists; n
 
 ## 9. What this design does not do
 
-No change to the Router or the lab binary; no remote B; no POST; no Router-signed receipt; no payment of B; no isolation between A and B beyond separate processes and directories (R SR-D2).
+No check by A of the receipt header's name or content (the Router's status exposes only its digest; §3.5). No change to the Router or the lab binary; no remote B; no POST; no Router-signed receipt; no payment of B; no isolation between A and B beyond separate processes and directories (R SR-D2).
 
 ## Notes from the first live run (2026-12-04)
 

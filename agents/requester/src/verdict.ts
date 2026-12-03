@@ -35,6 +35,8 @@ export function routerChecksOf(projection: unknown, expect: Pick<Expectation, "i
   const verifier = isRecord(priv["verifier"]) ? priv["verifier"] : {};
   const target = isRecord(verifier["target"]) ? verifier["target"] : {};
   const proof = isRecord(priv["proof"]) ? priv["proof"] : {};
+  const outbound = isRecord(priv["outbound"]) ? priv["outbound"] : {};
+  const receiptSha256 = outbound["receiptSha256"];
   const source = isRecord(record["source"]) ? record["source"] : {};
   const destination = isRecord(record["destination"]) ? record["destination"] : {};
   const tls = priv["tls"];
@@ -46,6 +48,9 @@ export function routerChecksOf(projection: unknown, expect: Pick<Expectation, "i
     targetMatches: target["host"] === expect.host && target["port"] === 443 && target["path"] === expect.path && verifier["serverName"] === expect.host,
     requestLineMatches: verifier["requestLine"] === `GET ${expect.path} HTTP/1.1`,
     status200: verifier["statusLine"] === "HTTP/1.1 200 OK",
+    // FR-D6 "a receipt header": the Router keeps only the digest of the receipt header it checked, and that is the
+    // one receipt field its status exposes. Present and well-formed, or the check fails.
+    receiptRecorded: typeof receiptSha256 === "string" && /^[0-9a-f]{64}$/.test(receiptSha256),
     deliveryProof: proof["delivery"] === true,
     tlsMode,
     tlsModeMatches: tlsMode === expect.tlsMode,
@@ -57,7 +62,7 @@ export function routerChecksOf(projection: unknown, expect: Pick<Expectation, "i
 /** The first failed Router check, or undefined. */
 export function failedRouterCheck(checks: RouterChecks): string | undefined {
   if (checks.status !== "delivered_private") return `not_delivered:${checks.status}${checks.terminalReason === undefined ? "" : `:${checks.terminalReason}`}`;
-  for (const key of ["intentMatches", "targetMatches", "requestLineMatches", "status200", "deliveryProof", "tlsModeMatches"] as const) {
+  for (const key of ["intentMatches", "targetMatches", "requestLineMatches", "status200", "receiptRecorded", "deliveryProof", "tlsModeMatches"] as const) {
     if (!checks[key]) return `router_check_failed:${key}`;
   }
   return undefined;
