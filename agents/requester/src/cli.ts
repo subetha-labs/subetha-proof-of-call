@@ -1,0 +1,158 @@
+/**
+ * Requester agent (A) command line.
+ *
+ *   mandate    create the delegation terms (allowed API, caps, expiry) in A's private home
+ *   task       write the task envelope for the worker into the hand-off directory
+ *   plan-call  quote, check the mandate, pay the Router and hand one API call to the worker
+ *   verify     attest, read the Router's verdict, decrypt locally and decide
+ *   ledger     print the budget summary
+ *
+ * Secrets come from the environment only and are never printed (see router.ts for the variable names).
+ */
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { MANDATE_VERSION, parseMandate, TASK_VERSION, type Trust } from "../../../packages/protocol/src/index.js";
+import { privateDir, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
+import { labFromEnv } from "../../../packages/runtime/src/lab.js";
+import { appendLedger, readLedger, summarize } from "./ledger.js";
+import { loadMandate, planCall } from "./plan-call.js";
+import { routerFromEnv } from "./router.js";
+import { verifyCall } from "./verify.js";
+
+function argOf(args: readonly string[], name: string): string | undefined {
+  const index = args.indexOf(`--${name}`);
+  return index === -1 ? undefined : args[index + 1];
+}
+function need(args: readonly string[], name: string): string {
+  const value = argOf(args, name);
+  if (value === undefined || value.startsWith("--")) {
+    process.stderr.write(`requester: missing --${name}\n`);
+    process.exit(2);
+  }
+  return value;
+}
+function out(value: unknown): void {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+}
+const log = (line: string): void => void process.stderr.write(`${line}\n`);
+
+/** `GET:host/path` -> target. */
+function targetOf(text: string): { method: string; host: string; path: string } {
+  const match = /^([A-Z]+):([^/]+)(\/.*)$/.exec(text);
+  if (match === null) {
+    process.stderr.write("requester: --api must look like GET:api.example.com/v1/price\n");
+    process.exit(2);
+  }
+  return { method: match[1]!, host: match[2]!, path: match[3]! };
+}
+
+async function main(): Promise<void> {
+  const [command, ...args] = process.argv.slice(2);
+  const env = process.env;
+  const home = path.resolve(argOf(args, "home") ?? env["DELEGATE_REQUESTER_HOME"] ?? "requester-home");
+  const handoffDir = path.resolve(argOf(args, "handoff") ?? env["DELEGATE_HANDOFF_DIR"] ?? "handoff");
+
+  if (command === "mandate") {
+    if (existsSync(path.join(home, "mandate.json"))) {
+      process.stderr.write("requester: this home already has a mandate; use a new --home for a new task\n");
+      process.exit(1);
+    }
+    const target = targetOf(need(args, "api"));
+    const now = Date.now();
+    const doc = {
+      version: MANDATE_VERSION,
+      taskId: need(args, "task"),
+      worker: need(args, "worker"),
+      profileId: need(args, "profile"),
+      inbound: { network: need(args, "inbound-network"), asset: need(args, "inbound-asset") },
+      allow: [{ method: target.method, host: target.host, path: target.path, upstream: { protocol: "x402", network: need(args, "upstream-network"), asset: need(args, "upstream-asset"), payTo: need(args, "upstream-pay-to"), maxAmount: need(args, "upstream-max") } }],
+      perCallMaxTotal: need(args, "per-call-max"),
+      totalMax: need(args, "total-max"),
+      maxCalls: Number(need(args, "max-calls")),
+      acceptTlsModes: (argOf(args, "tls-modes") ?? "proxy").split(","),
+      createdAtMs: now,
+      expiresAtMs: now + Number(need(args, "ttl-seconds")) * 1000,
+    };
+    const parsed = parseMandate(doc);
+    if (!parsed.ok) {
+      process.stderr.write(`requester: invalid mandate: ${parsed.reason}\n`);
+      process.exit(1);
+    }
+    privateDir(home);
+    writePrivateJson(path.join(home, "mandate.json"), parsed.value);
+    appendLedger(path.join(home, "ledger.jsonl"), { type: "mandate_created", taskId: parsed.value.taskId });
+    out({ created: true, taskId: parsed.value.taskId, allow: parsed.value.allow.map((entry) => `${entry.method} https://${entry.host}${entry.path}`), perCallMaxTotal: parsed.value.perCallMaxTotal, totalMax: parsed.value.totalMax, maxCalls: parsed.value.maxCalls, expiresAt: new Date(parsed.value.expiresAtMs).toISOString() });
+    return;
+  }
+
+  if (command === "task") {
+    const mandate = loadMandate(home);
+    if (mandate === undefined) {
+      process.stderr.write("requester: no valid mandate in this home\n");
+      process.exit(1);
+    }
+    const api = mandate.allow[0]!;
+    privateDir(handoffDir);
+    const task = { version: TASK_VERSION, taskId: mandate.taskId, instruction: need(args, "instruction"), api: { method: api.method, host: api.host, port: 443, path: api.path } };
+    writePrivateJson(path.join(handoffDir, "task.json"), task);
+    out({ written: path.join(handoffDir, "task.json"), task });
+    return;
+  }
+
+  if (command === "ledger") {
+    const mandate = loadMandate(home);
+    const lines = readLedger(path.join(home, "ledger.jsonl"));
+    const summary = summarize(lines);
+    out({ taskId: mandate?.taskId, consumed: summary.consumed.toString(), totalMax: mandate?.totalMax, calls: summary.calls, maxCalls: mandate?.maxCalls, verifiedCalls: summary.verifiedOrderIds.size, events: lines.map((line) => ({ at: line.at, type: line.type, ...("callNumber" in line ? { callNumber: line.callNumber } : {}), ...("reason" in line && line.reason !== undefined ? { reason: line.reason } : {}), ...("outcome" in line ? { outcome: line.outcome } : {}), ...("verified" in line ? { verified: line.verified } : {}) })) });
+    return;
+  }
+
+  if (command === "plan-call" || command === "verify") {
+    const lab = labFromEnv(env);
+    if (!lab.ok) {
+      process.stderr.write(`requester: ${lab.reason}\n`);
+      process.exit(1);
+    }
+    const router = await routerFromEnv(env);
+    if (!router.ok) {
+      process.stderr.write(`requester: ${router.reason}\n`);
+      process.exit(1);
+    }
+    if (command === "plan-call") {
+      const mandate = loadMandate(home);
+      const target = argOf(args, "api") === undefined ? (mandate === undefined ? undefined : { method: mandate.allow[0]!.method, host: mandate.allow[0]!.host, path: mandate.allow[0]!.path }) : targetOf(need(args, "api"));
+      if (target === undefined) {
+        process.stderr.write("requester: no valid mandate in this home\n");
+        process.exit(1);
+      }
+      const trust = (argOf(args, "trust") ?? "mozilla") as Trust;
+      if (trust !== "mozilla" && trust !== "lab-fixture-ca") {
+        process.stderr.write("requester: --trust must be mozilla or lab-fixture-ca\n");
+        process.exit(2);
+      }
+      const result = await planCall({ router: router.router, lab: lab.lab, log }, { home, handoffDir, target, trust });
+      // The console shows no bearer, no ownerKey and no key: only identifiers, amounts and deadlines.
+      out(result.ok ? { handedOver: true, callNumber: result.callNumber, paymentId: result.paymentId, handoff: result.handoffCallDir, amounts: result.call.amounts, tls: result.call.tls, deadlines: result.call.deadlines } : result);
+      if (!result.ok) process.exit(1);
+      return;
+    }
+    const callNumber = Number(need(args, "call"));
+    const result = await verifyCall({ router: router.router, lab: lab.lab, log }, { home, handoffDir, callNumber });
+    out(result.ok ? { verdict: result.verdict, file: result.verdictFile } : result);
+    if (!result.ok || !result.verdict.verified) process.exit(1);
+    return;
+  }
+
+  process.stderr.write("usage: requester <mandate|task|plan-call|verify|ledger> [--home DIR] [--handoff DIR] …\n");
+  process.exit(2);
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error: unknown) => {
+    // Error text can carry URLs or key material from dependencies: print a fixed line only.
+    process.stderr.write(`requester: failed (${error instanceof Error ? error.name : "error"})\n`);
+    process.exit(1);
+  });
+}
