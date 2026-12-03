@@ -1,0 +1,113 @@
+# ETHGlobal Agentic Markets — rules, deadline, checklist, disclosure
+
+Rules below were read on the official pages on 2026-12-04 (JST). Where a point could not be confirmed it
+is marked **unverified**. If a page and this file disagree, the page wins.
+
+## Deadline
+
+- **Submission: Sunday, December 6th 2026, 12:00 pm EST** = 17:00 UTC = Monday December 7th 02:00 JST.
+  Late submissions are not accepted. Source: <https://ethglobal.com/events/agenticmarkets/info/details>,
+  <https://ethglobal.com/events/agenticmarkets/info/start>
+- Hacking started 2026-12-03 17:00 UTC (**unverified** on the pages read today; taken from the event schedule).
+
+## What must be submitted
+
+Source: <https://ethglobal.com/events/agenticmarkets/info/details>
+
+- Through the Hacker Dashboard: project title, description, link to the repository.
+- A **demo video of 2 to 4 minutes** (uploads outside that range are rejected), at least 720p, not sped up,
+  **no text-to-speech or AI voice-over**, not recorded on a phone, no music-with-captions instead of talking.
+- Up to **3 partner prizes** (several tracks of one partner count as one). For each: how the partner's
+  technology was used, plus feedback.
+- Choice between "Finalist and Partner Prizes" (live session: 4 minutes demo + 3 minutes Q&A) and
+  "Partner Prizes Only".
+- The repository must be public and remain public; version control must show progress (large single
+  commits or missing history can disqualify). Source: project page rules and the details page.
+
+## Tracks and pre-existing work
+
+Sources: <https://ethglobal.com/rules> ("Rules on Pre-existing Work"), the details page, the start page.
+
+- **Classic ("From Scratch")**: all project work starts after kick-off; prior project-specific code,
+  designs or assets are not allowed, except public libraries and starter kits. Using pre-existing
+  project-specific work outside an approved Continuity track makes a submission ineligible for partner
+  prizes and the Finalist category.
+- **Continuity ("Extend Open Source" / "Ship a Feature")**: building on an existing codebase is allowed.
+  The submission must clearly document what existed before and must include substantive new features
+  built during the event. All new parts must remain open source. Eligibility for specific partner prizes
+  "may vary — check the event and partner rules".
+- In all cases pre-existing work must be disclosed in writing to the ETHGlobal team and in the submission
+  (repo history, video, description). Undisclosed pre-existing work can lead to disqualification.
+- "You will only be eligible for the prizes from the track you select" (dashboard text). Which prizes
+  belong to which track is **unverified**.
+
+**This project builds on existing work, so it belongs on the Continuity track.**
+
+## AI tools
+
+Source: the details page, "Use of AI Tools".
+
+- Allowed, with attribution: document where and how AI tools were used (which parts, files, assets).
+- AI should assist, not create the entire project.
+- Spec-driven development is permitted, and then **all spec files, prompts and planning artifacts must be
+  in the submission repository**. They go under `specs/`.
+
+## Judging criteria
+
+Technicality, Originality, Practicality, Usability (UI/UX/DX), WOW factor. Source: the details page.
+
+## Teams
+
+Up to 5 people; solo is allowed. Source: the start page.
+
+## Partner prizes (read today: ParticleCS, Tachi; the others from the prizes index only)
+
+Index: <https://ethglobal.com/events/agenticmarkets/prizes> — Finalist (top 10 teams), Hedera $15,000,
+Uniswap Foundation $5,000, ENS $5,000, Tachi $1,750, ParticleCS $1,750.
+
+| Partner | Prize | Fit with this project | Needs |
+|---|---|---|---|
+| ParticleCS (Bloxchain Protocol) | Best Governed Agentic App, $1,750 | Close: "who may act, which contracts and actions are allowed" is the budget-delegation half of this project | Latest `@bloxchain/contracts` + `@bloxchain/sdk` on a supported network, one governed Account, public repo with setup/architecture/tx links, video showing one allowed and one rejected action on-chain, root `FEEDBACK.md` + their feedback form |
+| Tachi | Best Agentic App on Bitcoin, $1,750 | Their first example is x402 agent-to-agent payments with spending limits and receipts | A contract deployed with Tachi on Bitcoin Signet and a working end-to-end flow there |
+| ENS | AI agents with ENS, $5,000 | Possible for agent identity; not core | **Unverified today**: details not re-read |
+| Hedera, Uniswap Foundation | — | Not a natural fit | **Unverified today** |
+
+Whether Continuity-track projects are eligible for each partner prize is **unverified**.
+
+## Submission checklist
+
+- [ ] Track selected on the dashboard (Continuity)
+- [ ] Pre-existing work disclosed in writing to ETHGlobal and in the description
+- [ ] This repository public, with commit history across the event
+- [ ] Router changes made during the event public (branch or pull request linked below)
+- [ ] `specs/` contains the requirements, design, tasks, prompts and review records
+- [ ] `docs/AI-USAGE.md` complete
+- [ ] README: run instructions that work, transaction links in `evidence/`
+- [ ] Demo video, 2–4 minutes, human voice, ≥ 720p
+- [ ] Up to 3 partner prizes chosen, with the per-partner write-up and any required `FEEDBACK.md`
+- [ ] Submitted before 2026-12-06 17:00 UTC
+
+## Pre-existing work disclosure (draft — fill in the commit references before submitting)
+
+This project extends existing open-source work by the same author.
+
+**Existed before the hackathon (not built during the event):**
+
+- **SubEtha Router** — a service that lets an agent pay for an API with the payment rail it holds while the
+  provider receives the rail it accepts (x402 and MPP, several testnets), including its static routes,
+  dynamic upstream URLs, the standard x402 entry for zUSDC, and the zkTLS "private purchase" in which the
+  Router issues a payment credential and verifies the TLS session without seeing the request or response.
+  Repository: `subetha-labs/subetha-router`, everything up to commit `<last commit before 2026-12-03 17:00 UTC>`.
+- **zkTLS lab binary** (`subetha-zktls-router`) — the TLSNotary-based prover/verifier and circuits the
+  Router's private purchase uses.
+- **SubEtha protocol** — the Coordinator, the settle facilitator and zUSDC on testnets.
+
+**Built during the hackathon:**
+
+- In the Router repository, branch `task/credential-handover` (commits from `<first>` to `<last>`): a new
+  entry where a standard x402 client pays the Router in USDC or zUSDC and receives an upstream payment
+  credential instead of the upstream response, with its requirements, design, tasks and tests.
+- In this repository: the agent-to-agent delegation flow (task, allowed APIs, budget, evidence check),
+  the demo, and the documentation.
+
+Judges should evaluate only the second list.

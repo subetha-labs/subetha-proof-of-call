@@ -1,0 +1,28 @@
+# dependencies and build output
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+
+# secrets and local configuration — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.keystore
+secret.json
+**/keys/
+**/wallets/
+
+# runtime state produced by the Router, the agents and the demo
+runtime/
+journal/
+*.ndjson
+*.log
+.claude_workflow/local/
+
+# OS and editor
+.DS_Store
+.idea/
+.vscode/
