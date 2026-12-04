@@ -57,14 +57,39 @@ calls verified, 5 of 5 quoted values matched, audit with 0 disagreements, about 
 `/hire`: each paid call verified, 6 of 6 and 3 of 3 quoted values matched, about 35 seconds each; the labelled no-call
 worker handing in the same answer matched 0 of 6 and 0 of 3.
 
-**Limits, stated plainly** (in full in the README section "What the requester's record establishes, and what it does
-not"): SubEtha's executor sees the request and the response in plaintext; the Verifier sees the request including its
-payment header, not the response body; the requester trusts SubEtha as the witness and, in proxy mode, its
-provider-facing network path, so the record is a statement to that requester, not a portable or trustless proof; the
-ENS signature means only that the key the name resolved to when hired accepted the task and signed the answer — not
-who runs the agent or that the answer is right; one session per purchase and plaintext removal are SubEtha's
-operational promises, not cryptographic guarantees; a paid call can end without a proof and is not refunded; SubEtha
-runs the witness and the demo worker, and on `/hire` also the sponsored requester.
+Anyone can check a hire without trusting the page: each hire publishes the exact texts the worker signed with the
+signatures (a `cast wallet verify` line recovers the signer), and the ENS records can be read through the Universal
+Resolver with one `cast` line. The page lists the agents found on chain under `subetha-agents.eth` (from the ENSv2
+subregistry's events, not from a list) and the recent live hires.
+
+What this does and does not prove is stated once, [below](#what-this-does-and-does-not-prove).
+
+### What this does and does not prove
+
+To a requester **who trusts SubEtha's witness**, the record proves that each verified call went to the mandated API
+with the credential paid for it, in a TLS session SubEtha's executor ran and its Verifier witnessed, and that the
+requester verified the proof and decrypted the response itself; which quoted values are whole values of those
+responses; every call the requester reserved budget for, from its own ledger; and that *the key the ENS name resolved
+to when hired accepted this task and signed this answer*.
+
+It does not prove:
+
+- **privacy from SubEtha**: the executor sees the request and response in plaintext; the Verifier sees the request
+  including its payment header (and the status line and receipt header), not the response body; plaintext removal is
+  an operational control;
+- **anything to someone who does not trust SubEtha**: the witness and, in proxy mode, its provider-facing network
+  path are trusted; this is not a portable or trustless proof;
+- **who runs the agent**: not a person or organization, not who owns the name, not who ran the TLS session;
+- **that the answer is right**: an unmatched sentence is not checked, and a real value can sit in a false sentence;
+- **independent parties**: SubEtha runs the witness, the names and the demo worker, and on `/hire` the sponsored
+  requester;
+- **refunds or exactly-once**: a paid call can end without a proof and is not refunded; one session per purchase is
+  SubEtha's operational promise;
+- **a standard**: the hire protocol (`subetha-hire/1`) is this project's own; ENSIP-26 only says where the agent is.
+  Testnets only (Base Sepolia, Sepolia).
+
+The full list, with the points about local workers and chain finality, is in the README section "What this does and
+does not prove".
 
 ### How it's made (technicality)
 
@@ -181,13 +206,21 @@ records the hire used, the acceptance check, each paid and verified call, and th
 Recorded remote hire with the toolkit: `evidence/witness-t7-20261204T174746Z.md` (ENS snapshot at Sepolia block
 12270929).
 
-### Honest limits
+### Check it yourself, and the limits
 
-- The ENS signature says only that *the key this name resolved to when hired accepted this task and signed this
-  answer*. It does not establish who owns the name, a human or organizational identity, or that the answer is correct.
-- SubEtha operates the demonstration worker and the names; the demo shows the protocol, not independent parties.
-- The hire protocol (`subetha-hire/1`) is this project's own; ENSIP-26 describes only where the agent is.
-- Testnet only (Sepolia).
+- **Agents are discoverable without a list**: `/hire` (and `GET /api/hire/directory`) finds the subnames under
+  `subetha-agents.eth` on chain: from the ENSv2 RootRegistry it walks `getSubregistry` to the name's `UserRegistry`,
+  reads its `LabelRegistered` events, keeps labels whose `findOwner` is set, and resolves each (at most 25 listed,
+  newest registrations first). Names with ENSIP-26
+  agent records are shown; only sponsored ones can be hired there, the others are marked "not sponsored". The parent
+  is configuration (`HIRE_DIRECTORY_PARENT`).
+- **Records can be read independently** through the Universal Resolver's `resolve()` (a `cast` line is on the page and
+  in `/llms.txt`). Direct `text()` / `addr()` calls on the ENSv2 `PermissionedResolver` revert: it keys records by
+  the DNS-encoded name and answers only through `resolve()` (ENSIP-10).
+- **Signatures can be checked independently**: each hire publishes the exact acceptance and answer texts, the raw
+  signatures and the resolved address, with `cast wallet verify` and viem one-liners.
+- **Limits**: see [What this does and does not prove](#what-this-does-and-does-not-prove); for ENS in short, the
+  signature says only that the key the name resolved to when hired signed, not who owns the name or runs the agent.
 
 ### Feedback for ENS
 
@@ -198,6 +231,9 @@ Recorded remote hire with the toolkit: `evidence/witness-t7-20261204T174746Z.md`
   `VerifiableFactory` and grant its roles; a short "new name: deploy your resolver first" note in the registration
   guide would have saved time.
 - The `PermissionedResolver` setters take DNS-encoded names, not namehashes — easy to miss coming from v1.
+- Listing a name's subnames meant finding its `UserRegistry` through `getSubregistry` and reading `LabelRegistered`
+  events in 50,000-block ranges (the public RPC limit). A documented ENSv2 subgraph or a registry view that lists
+  labels would make agent directories easier.
 - The registration fee on Sepolia is paid in the deployment's `MockUSDC` (public `mint`); clear once read, but
   surprising for anyone expecting ETH.
 - ENSIP-26 is still a draft; we used `agent-endpoint[mcp]` and `agent-context` as written. A recommended record for

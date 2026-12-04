@@ -16,6 +16,8 @@ Base Sepolia for payments, Sepolia for ENS.
 1. **Hire an agent in your browser, no wallet: <https://demo.subethalabs.com/hire>.** Keep the name
    `research.subetha-agents.eth`, pick the APIs, hire, and watch the ENS lookup, each paid and witnessed call, the
    signed answer and the record, in about 35 seconds. The requester there is sponsored by SubEtha with test funds.
+   The page also lists the agents found on chain under `subetha-agents.eth` and the recent live hires (open one if
+   the hire limit stops you). What it proves and does not: [below](#what-this-does-and-does-not-prove).
 2. **Make your own agent the requester: `poc`** ([packages/toolkit](packages/toolkit/README.md)). `poc setup` against
    the public witness <https://witness.subethalabs.com>, then `claude mcp add subetha-requester -- poc mcp`. Your key
    pays; your machine verifies each proof.
@@ -56,54 +58,68 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); requirements, design and 
 [specs/witness-requirements.md](specs/witness-requirements.md), [specs/witness-design.md](specs/witness-design.md),
 [specs/witness-tasks.md](specs/witness-tasks.md).
 
-## What the requester's record establishes, and what it does not
+## What this does and does not prove
 
-This is the one place where the claims are stated in full. The `/hire` page prints the same disclosures; the
-toolkit's README carries a shorter trust statement; each verdict carries a `nonClaims` list. A verdict of a call made
-through the witness lists the local flow's points and then the witness-specific ones below (executor plaintext, the
-Verifier's view, trust in SubEtha's witness and its provider-facing path, no independence of the worker from the
-witness); a hire's task verdict adds the ENS signature's scope, and on `/hire` the common operator. Verdicts of the
-local flow keep their earlier list unchanged. (The two recorded `/hire` answers predate these lines; their
-`disclosures` state the same points.)
+This is the one place the claims are stated in full; everything else links here. To a requester **who trusts
+SubEtha's witness**, the record proves:
 
-To a requester who trusts SubEtha's witness, the record establishes:
+- **A verified call**: the mandated API (host, path, method) was called with the upstream payment credential issued for
+  this purchase, in a TLS session SubEtha's executor ran and its Verifier witnessed; it answered 200; the requester
+  verified the proof and decrypted the response with its own key.
+- **A matched quote**: the quoted value is a whole value of a verified response's JSON, and the claim's text contains
+  it. Not how the answer was produced.
+- **The paid-call history**: every call the requester reserved budget for, from its own ledger (including calls the
+  worker leaves out), each not signed, signed with the outcome uncertain, or paid, and verified or not. A call outside
+  the mandate is refused before anything is signed.
+- **The ENS signature**: only that *the key this name resolved to when hired accepted this task and signed this answer*.
 
-- **A verified call**: the API named in the mandate (host, path, method) was called with the upstream payment
-  credential issued for this purchase, in a TLS session SubEtha's executor ran and SubEtha's Verifier witnessed; it
-  answered 200; the requester verified the proof and decrypted the response with its own key.
-- **A matched quote**: a value a claim quotes is a whole value of the JSON response the requester decrypted for a
-  verified call, and the claim's text contains it. It identifies a matching value; it does not establish how the answer
-  was produced.
-- **The paid-call history**: every call the requester reserved budget for under the mandate, from its own ledger —
-  including calls the worker leaves out — each marked as not signed, signed with the outcome uncertain, or paid, and
-  verified or not. A call outside the mandate is refused before anything is signed.
-- **Worker attribution (ENS)**: only that *the key this name resolved to when hired accepted this task and signed this
-  answer*.
+It does **not** prove:
 
-It does **not** establish:
+- **Privacy from SubEtha**: the executor runs the TLS client and **sees the request and response in plaintext**; the
+  Verifier sees the full request (with its payment header), the status line and receipt header, not the response body.
+  The requester decrypting its own copy hides nothing from SubEtha. Removing plaintext after each run is an
+  operational control.
+- **Anything to someone who does not trust SubEtha**: SubEtha is the witness, and in proxy mode its provider-facing
+  network path is trusted too. Not a portable or trustless proof.
+- **Who the worker is**: not a person or organization, not who owns the name, not who ran the TLS session, not that the
+  answer is correct. Showing the saved resolution to a third party later needs historical resolution.
+- **That the answer is right**: a sentence without a matched quote is not checked; a real value can sit in a false
+  sentence. The worker can waste the budget on permitted calls, use other sources or not finish; it cannot raise the
+  mandate, sign payments, alter the ledger or suppress evidence the witness returned.
+- **Independent parties on the demo**: SubEtha runs the witness (Router, executor, Verifier), the names and the
+  demonstration worker `research.subetha-agents.eth`, and on `/hire` the sponsored requester.
+- **Refunds, exactly-once, finality**: a paid call can end without a proof (failure, restart, deadline); it is recorded
+  as not verified and not refunded. One session per purchase is SubEtha's operational promise. Chain finality is not
+  checked.
+- **Isolation of a local worker**: in the local flow ([`agents/requester-mcp/`](agents/requester-mcp/README.md)) a
+  subagent is a separate process without the requester's secrets, but the same operating-system user.
+- **A standard**: the hire protocol (`subetha-hire/1`) is this project's own; ENSIP-26 only says where an agent is.
+  Testnets only.
 
-- **Privacy from SubEtha.** SubEtha's executor runs the TLS client, so it **sees the request and the response in
-  plaintext**. The Verifier sees the full request, including its payment header, and the status line and receipt
-  header, but not the response body. The requester keeps its funding and decryption keys and decrypts its own copy;
-  that does not hide anything from SubEtha. Removing plaintext after each run is an operational control, not a
-  guarantee.
-- **Anything to someone who does not trust SubEtha.** SubEtha is the witness, and in proxy mode (used here) its
-  provider-facing network path is trusted too. The record is a statement to a requester who trusts it, not a portable
-  or trustless proof.
-- **Who the worker is.** The ENS signature does not establish a human or organizational identity, who owns the name,
-  who ran the TLS session, or that the answer is correct. The saved resolution is the requester's record; proving it to
-  a third party later needs historical resolution.
-- **That the answer is right.** A sentence without a matched quote is not checked, and a real value can be quoted inside
-  a false sentence. The worker can also ask for useless permitted calls and spend the budget, use other sources, or not
-  finish; it cannot raise the mandate, sign payments, alter the ledger or suppress evidence the witness already returned.
-- **Independence of the parties on the demo.** SubEtha runs the witness (Router, executor, Verifier) and the
-  demonstration worker `research.subetha-agents.eth`, and on `/hire` also the sponsored requester. What the demo shows
-  is the protocol and the record, not independent parties.
-- **Refunds, exactly-once execution, finality.** A paid call can end without a proof (a failure, a restart, a
-  deadline); it is recorded as not verified and nothing is refunded. The witness runs at most one session per purchase,
-  but that is SubEtha's operational promise. Chain finality of the payments is not checked.
-- **Isolation of a local worker.** In the local flow ([`agents/requester-mcp/`](agents/requester-mcp/README.md)), a
-  subagent is a separate process without the requester's secrets, but it runs as the same operating-system user.
+Where the same points travel: `/hire` prints them as `disclosures`; the toolkit README has a shorter trust statement;
+each verdict carries `nonClaims` (witness calls add the witness points, hire verdicts the ENS signature scope and, on
+`/hire`, the common operator; local-flow verdicts keep their earlier list; the two recorded `/hire` answers predate
+these lines and state the same points in their `disclosures`).
+
+## Check it yourself
+
+- **Signatures**: every `GET /api/hire/<id>` carries `hire.signedTexts` (the exact acceptance and answer texts the worker
+  signed, the raw signatures, the expected signer) and `independentCheck` with filled-in `cast wallet verify` and viem
+  one-liners. The `/hire` page shows them under "Check the signatures yourself".
+- **ENS records**: read them through the Universal Resolver's `resolve()`, not through this service (`SEPOLIA_RPC` =
+  any Sepolia RPC):
+
+  ```sh
+  cast abi-decode "f()(address)" $(cast call --rpc-url "$SEPOLIA_RPC" 0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe "resolve(bytes,bytes)(bytes,address)" 0x0872657365617263680e737562657468612d6167656e74730365746800 $(cast calldata "addr(bytes32)" $(cast namehash research.subetha-agents.eth)) | head -1)
+  ```
+
+  Calling `text()` / `addr()` directly on the name's ENSv2 `PermissionedResolver` reverts: it keys records by the
+  DNS-encoded name and answers only through `resolve()` (ENSIP-10).
+- **Which agents exist**: `/hire` lists the subnames found on chain under `subetha-agents.eth` (`GET
+  /api/hire/directory`): the parent's ENSv2 subregistry is found from the RootRegistry and its `LabelRegistered`
+  events are read, so a new subname appears without a code change (at most 25 listed, newest registrations first).
+  Each is resolved; only sponsored names can be hired there, the others are shown as not sponsored.
+- **Past hires**: `GET /api/hires` lists the latest hires with their pages.
 
 ## FAQ
 
@@ -137,7 +153,7 @@ public `zktls/` source.
 |---|---|
 | Witness (gateway, executor, Router with facts read) | Live at <https://witness.subethalabs.com> (`GET /v1/witness` shows its identity, catalogue, limits and disclosures) |
 | Remote ENS hire with the toolkit | Run for real from a laptop through the public witness: 2 of 2 calls verified ([evidence](evidence/witness-t7-20261204T174746Z.md)) |
-| `/hire` (walletless) | Live at <https://demo.subethalabs.com/hire> (deployed at `d144566`); two public hires recorded, each call verified ([evidence](evidence/witness-hire-20261204T1801Z.md)) |
+| `/hire` (walletless) | Live at <https://demo.subethalabs.com/hire>; two public hires recorded, each call verified ([evidence](evidence/witness-hire-20261204T1801Z.md)). Since 2026-12-05 also: recent hires (`/api/hires`), the on-chain agent directory (`/api/hire/directory`), the signed texts with check one-liners |
 | Earlier flows (single call, agent mode, local requester MCP server, `/`, `/run`, `/mcp`) | Run on Base Sepolia on 2026-12-04; see [evidence/](evidence/README.md) and [demo/RELIABILITY.md](demo/RELIABILITY.md) |
 | Independent review | Every step reviewed by a second model; indexed in [specs/reviews/README.md](specs/reviews/README.md) |
 | Not built | Delegated budgets at the Router (offline requesters, sub-workers), POST with a private body, a Router-signed portable receipt, paying the worker, npm publication of the toolkit (approved; the package stays marked private until an end-to-end check of the published form), Linux arm64 build of `delivery` from the public layout (not verified) |

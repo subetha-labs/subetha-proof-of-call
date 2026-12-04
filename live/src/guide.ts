@@ -71,6 +71,11 @@ export interface HireGuide {
   readonly maxCalls: number;
   readonly totalMaxAtomic: string;
   readonly noCallName?: string;
+  /** The parent name of the on-chain agent directory, when it is on. */
+  readonly directoryParent?: string;
+  /** `cast` and viem one-liners that read the default name's address record through the Universal Resolver. */
+  readonly ensAddressCommand: string;
+  readonly ensViemCommand: string;
 }
 
 export function hireGuideText(origin: string, hire: HireGuide): string {
@@ -97,6 +102,34 @@ every paid call executed and witnessed by SubEtha's witness. You need no wallet.
       the worker's text (untrusted) and whether its signature is by the address record. "hire.claims": each quote
       matched or not. "hire.spending": from the requester's own ledger.
       "contrast": the same task given to ${hire.noCallName === undefined ? "a local labelled no-call worker (no ENS name, no signature; it hands in the hired worker's answer and claims without any paid call)" : `the labelled no-call worker ${hire.noCallName}, which answers from memory and never asks for a paid call`}.
+  curl -s ${origin}/api/hires
+      the latest hires (newest first, at most 10; public fields only) with their pages. Nothing to start: open
+      one to see a finished record. A refused start (429 rate limited, 503 busy) also names one in "watch".
+${
+  hire.directoryParent === undefined
+    ? ""
+    : `  curl -s ${origin}/api/hire/directory
+      the agents found on chain under ${hire.directoryParent} (no hard-coded list: the parent's ENSv2 subregistry
+      and its LabelRegistered events), each resolved: whether it has ENSIP-26 agent records and whether it is
+      sponsored here (only sponsored names can be hired; the others are shown as not sponsored).
+`
+}
+Check a hire's signatures without trusting this service. "hire.signedTexts" has the exact EIP-191 texts the
+worker signed (acceptance, answer), the raw signatures and the expected signer (the ENS address record):
+
+  curl -s ${origin}/api/hire/<id> > hire.json
+  cast wallet verify --address "$(jq -r '.hire.signedTexts.signer' hire.json)" "$(jq -r '.hire.signedTexts.acceptance.text' hire.json)" "$(jq -r '.hire.signedTexts.acceptance.signature' hire.json)"
+  cast wallet verify --address "$(jq -r '.hire.signedTexts.signer' hire.json)" "$(jq -r '.hire.signedTexts.answer.text' hire.json)" "$(jq -r '.hire.signedTexts.answer.signature' hire.json)"
+
+Then read the name's address record yourself, through the ENS Universal Resolver's resolve() (SEPOLIA_RPC = any
+Sepolia JSON-RPC URL; the name ${hire.defaultName} as an example):
+
+  ${hire.ensAddressCommand}
+
+or with viem (npm i viem): ${hire.ensViemCommand}
+Calling text() or addr() directly on the name's resolver (an ENSv2 PermissionedResolver) reverts: it keys records
+by the DNS-encoded name and answers only through resolve() (ENSIP-10). Every /api/hire/<id> answer carries these
+commands, filled in, under "independentCheck".
 
 What /hire does not say: SubEtha's executor sees the request and response in plaintext; the Verifier sees the full
 GET request (with its payment header) but not the response body; SubEtha operates the requester, the witness and
@@ -330,8 +363,11 @@ export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number, agentTas
               { method: "GET", path: "/api/hire", answer: "names, sponsor allowlist, paid APIs of the witness catalogue, fixed caps, disclosures" },
               { method: "POST", path: "/api/hire/resolve", body: { name: "<ENS name>" }, answer: "the ENS records read at one pinned block, explorer links, whether the name is sponsored (the endpoint is not contacted)" },
               { method: "POST", path: "/api/hire", body: { name: "<sponsored ENS name>", apis: `[up to ${hire.maxApis} api ids]` }, answer: "202 with the hire id; spends team test funds; one hire at a time; 403 not_sponsored for other names" },
-              { method: "GET", path: "/api/hire/{id}", answer: "the hire from the requester's records: steps, calls (policy, paid, witnessed, verified), signed answer, quotes matched, spending, the no-call contrast, disclosures" },
+              { method: "GET", path: "/api/hire/{id}", answer: "the hire from the requester's records: steps, calls (policy, paid, witnessed, verified), signed answer, quotes matched, spending, the no-call contrast, disclosures; hire.signedTexts (exact signed texts, signatures, expected signer) and independentCheck (cast / viem one-liners)" },
+              { method: "GET", path: "/api/hires", answer: "the latest hires, newest first (at most 10), public fields only, with their pages" },
+              ...(hire.directoryParent === undefined ? [] : [{ method: "GET", path: "/api/hire/directory", answer: `the agents found on chain under ${hire.directoryParent} (ENSv2 subregistry events), each resolved: agent records, sponsored or not` }]),
             ],
+            readEnsYourself: { cast: hire.ensAddressCommand, viem: hire.ensViemCommand },
             caps: { maxApis: hire.maxApis, maxCalls: hire.maxCalls, totalMaxAtomic: hire.totalMaxAtomic },
             noCallContrast: hire.noCallName === undefined ? "a local labelled no-call worker (no ENS name, no signature) handing in the hired worker's answer without any paid call" : `the labelled no-call worker ${hire.noCallName}`,
           },

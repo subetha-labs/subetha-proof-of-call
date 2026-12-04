@@ -39,6 +39,116 @@
     node.hidden = false;
     node.textContent = (body && body.detail ? body.detail : "Something went wrong.") + (body && body.error ? " (" + body.error + ")" : "") + (body && body.retryAfterSeconds ? " Try again in " + body.retryAfterSeconds + " s." : "");
   }
+  // Links to this site's own hire pages only (shape checked again here).
+  var HIRE_PAGE = /^\/hire\/[0-9a-f]{24}$/;
+  var hireLink = function (href, text) {
+    if (typeof href !== "string" || !HIRE_PAGE.test(href)) return null;
+    var a = el("a", null, text);
+    a.href = href;
+    return a;
+  };
+  function cmd(text) { return el("pre", "cmd", text); }
+
+  // ------------------------------------------------------------------ recent hires and the directory
+  function showWatch(body) {
+    var node = $("hire-watch");
+    node.textContent = "";
+    var watch = body && body.watch;
+    var a = watch && watch.links ? hireLink(watch.links.page, watch.state === "running" ? "Watch the hire running now (" + watch.name + ")" : "Watch the last live hire (" + watch.name + ", " + watch.createdAt + ")") : null;
+    node.hidden = !a;
+    if (a) { node.appendChild(a); node.appendChild(document.createTextNode(" — the same record a new hire would give you.")); }
+  }
+  function loadRecent() {
+    send("GET", "/api/hires").then(function (answer) {
+      if (answer.status !== 200 || !answer.body || !Array.isArray(answer.body.hires)) return;
+      var list = $("recent");
+      list.textContent = "";
+      answer.body.hires.forEach(function (entry) {
+        var li = el("li");
+        var r = entry.result;
+        li.appendChild(badge(entry.state === "running" ? "running" : r && r.verifiedCalls > 0 ? "pass" : "none"));
+        var a = hireLink(entry.links && entry.links.page, entry.name);
+        if (a) li.appendChild(a); else li.appendChild(el("span", null, entry.name));
+        li.appendChild(el("small", "meta", " · " + entry.createdAt + " · " + (entry.apis || []).join(", ") + (r ? " · " + r.verifiedCalls + " verified call(s), " + r.matchedQuotes + " of " + r.claims + " quotes matched" + (r.answerSigned ? ", answer signed by the name's key" : "") + (r.interrupted ? ", interrupted" : "") : " · " + (entry.phase || "running"))));
+        list.appendChild(li);
+      });
+      $("recent-box").hidden = answer.body.hires.length === 0;
+    }, function () { /* the list is optional */ });
+  }
+  function loadDirectory() {
+    if (!info || !info.directory || !info.directory.enabled) return;
+    $("directory-parent").textContent = info.directory.parent;
+    $("directory-box").hidden = false;
+    $("directory-meta").textContent = "Reading the chain…";
+    send("GET", "/api/hire/directory").then(function (answer) {
+      var body = answer.body || {};
+      $("directory-how").textContent = body.how || "";
+      var list = $("directory");
+      list.textContent = "";
+      (body.names || []).forEach(function (entry) {
+        var li = el("li");
+        li.appendChild(badge(entry.status === "sponsored" ? "pass" : "none"));
+        li.appendChild(el("code", null, entry.name));
+        li.appendChild(el("small", "meta", entry.status === "sponsored" ? " · has agent records · sponsored: can be hired here" : entry.status === "not_sponsored" ? " · has agent records · not sponsored: shown, not hired with team funds" : " · no agent records (" + (entry.reason || "not an agent") + ")"));
+        var ens = link(entry.links && entry.links.ensApp, "ENS app");
+        if (ens) { li.appendChild(document.createTextNode(" ")); li.appendChild(ens); }
+        if (entry.agent) {
+          var use = el("button", "linklike", "Use this name");
+          use.type = "button";
+          use.addEventListener("click", function () { $("name").value = entry.name; $("name").focus(); });
+          li.appendChild(document.createTextNode(" "));
+          li.appendChild(use);
+          var facts = el("div", "meta");
+          facts.appendChild(el("span", null, "address record "));
+          facts.appendChild(el("code", null, entry.address));
+          facts.appendChild(el("span", null, " · agent-context: "));
+          facts.appendChild(untrusted(entry.agentContext ? entry.agentContext.text : ""));
+          li.appendChild(facts);
+        }
+        if (entry.checkIt) {
+          var details = el("details");
+          details.appendChild(el("summary", null, "Read these records yourself"));
+          details.appendChild(el("p", "meta", entry.checkIt.note));
+          details.appendChild(cmd(entry.checkIt.cast.address));
+          details.appendChild(cmd(entry.checkIt.cast.agentContext));
+          details.appendChild(cmd(entry.checkIt.cast.agentEndpointMcp));
+          details.appendChild(cmd(entry.checkIt.viem));
+          li.appendChild(details);
+        }
+        list.appendChild(li);
+      });
+      var skipped = body.skipped || {};
+      $("directory-meta").textContent = body.available === false
+        ? "The directory could not be read right now (" + (body.reason || "unavailable") + ")."
+        : "Subregistry " + (body.subregistry || "") + ", events read from block " + body.scannedFromBlock + " through " + body.scannedThroughBlock + (body.complete ? "" : " (older blocks still being read)") + ". Not listed: " + (skipped.invalidLabels || 0) + " label(s) this page does not accept, " + (skipped.notRegistered || 0) + " no longer registered, " + (skipped.beyondLimit || 0) + " beyond the list's limit" + (skipped.notYetChecked ? ", " + skipped.notYetChecked + " not checked yet" : "") + ".";
+    }, function () { $("directory-meta").textContent = "The directory could not be read right now."; });
+  }
+
+  function renderCheck(view) {
+    var signed = view.hire && view.hire.signedTexts;
+    var check = view.independentCheck || {};
+    var box = $("check");
+    box.textContent = "";
+    $("check-box").hidden = !signed;
+    if (!signed) return;
+    $("check-what").textContent = check.what || "";
+    var facts = el("dl", "facts");
+    fact(facts, "Expected signer (the ENS address record)", el("code", null, signed.signer), [el("span", "meta", "read at block " + signed.ensBlock)]);
+    ["acceptance", "answer"].forEach(function (key) {
+      var entry = signed[key];
+      if (!entry) return;
+      fact(facts, "Exact " + key + " text signed (EIP-191)", entry.text === null ? el("span", null, entry.detail || "not available") : cmd(entry.text));
+      fact(facts, key + " signature", el("code", null, entry.signature), [el("span", "meta", entry.validByRequester ? "the requester found it valid" : "the requester found it NOT valid")]);
+    });
+    box.appendChild(facts);
+    if (check.cast) { box.appendChild(el("p", "meta", "With cast and jq:")); box.appendChild(cmd(check.cast.join("\n"))); }
+    if (check.viem) { box.appendChild(el("p", "meta", "With viem (npm i viem):")); box.appendChild(cmd(check.viem)); }
+    if (check.answerText) box.appendChild(el("p", "meta", check.answerText));
+    if (check.ens) {
+      box.appendChild(el("p", "meta", "Then read the address record yourself. " + check.ens.note));
+      box.appendChild(cmd(check.ens.cast.address));
+    }
+  }
 
   var info = null;
   var resolvedName = null;
@@ -143,7 +253,8 @@
     $("hire").disabled = true;
     send("POST", "/api/hire", { name: resolvedName, apis: apis }).then(function (answer) {
       $("hire").disabled = false;
-      if (answer.status !== 202) { showError($("hire-error"), answer.body); return; }
+      if (answer.status !== 202) { showError($("hire-error"), answer.body); showWatch(answer.body); return; }
+      $("hire-watch").hidden = true;
       history.pushState(null, "", "/hire/" + answer.body.id);
       follow(answer.body.id);
     }, function () {
@@ -239,6 +350,7 @@
         if (answer.status !== 200) { $("run-meta").textContent = "This hire could not be read (" + (answer.body.error || answer.status) + ")."; return; }
         render(answer.body);
         if (answer.body.state !== "done") timer = setTimeout(tick, 2000);
+        else loadRecent();
       }, function () { timer = setTimeout(tick, 5000); });
     };
     tick();
@@ -279,6 +391,7 @@
       answerCard($("compare-hired"), "Hired agent", view.name + (hiredSummary ? " · " + hiredSummary.paidCalls + " Router-confirmed paid call(s) under the mandate" : ""), view.hire || {});
       answerCard($("compare-nocall"), contrast.kind === "ens" && contrast.worker ? "No-call worker · " + contrast.worker.ensName : "No-call worker", contrast.label, contrast);
     }
+    renderCheck(view);
     var links = $("run-links");
     links.textContent = "As JSON: ";
     var a = el("a", null, "/api/hire/" + view.id);
@@ -292,6 +405,8 @@
   send("GET", "/api/hire").then(function (answer) {
     if (answer.status !== 200) { $("status").className = "status no"; $("status").textContent = "/hire is not available on this service."; return; }
     renderInfo(answer.body);
+    loadDirectory();
+    loadRecent();
     var match = /^\/hire\/([0-9a-f]{24})$/.exec(location.pathname);
     if (match) follow(match[1]);
   }, function () { $("status").className = "status no"; $("status").textContent = "The service could not be reached."; });
