@@ -208,7 +208,11 @@ export function createLiveServer(deps: ServerDeps): Server {
       if (page !== undefined) return send(response, 200, page.type, page.body);
       if (route === "/healthz") return json(response, 200, { ok: true });
       if (route === "/robots.txt") return send(response, 200, "text/plain; charset=utf-8", "User-agent: *\nDisallow: /api/start\n");
-      if (route === "/llms.txt") return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config));
+      if (route === "/llms.txt") {
+        // Without a configured public origin, the commands in the guide use the host the reader asked for (shape-checked).
+        const host = request.headers.host ?? "";
+        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, /^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : undefined));
+      }
       if (route === "/api") return json(response, 200, apiDoc(config));
       if (route === "/api/status") return json(response, 200, service.status());
       if (route === "/api/runs") return json(response, 200, { runs: service.list(30).map(summaryOf) });

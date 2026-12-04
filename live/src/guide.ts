@@ -14,8 +14,12 @@ function base(config: LiveConfig): string {
   return config.publicOrigin === "" ? "" : config.publicOrigin;
 }
 
-export function llmsTxt(config: LiveConfig): string {
-  const origin = base(config) === "" ? "<this site>" : base(config);
+/**
+ * `requestOrigin` is used only when no public origin is configured: the address the reader used to reach this
+ * service (taken from the request by the server after checking its shape), so the commands can be copied as they are.
+ */
+export function llmsTxt(config: LiveConfig, requestOrigin?: string): string {
+  const origin = base(config) !== "" ? base(config) : requestOrigin ?? "<this site>";
   const apis = config.apis.map((api) => `- ${api.key}: GET https://${api.host}${api.path} (${api.label}; mandate cap ${api.perCallMax} in the smallest unit of test USDC, 6 decimals)`).join("\n");
   return `# SubEtha Proof of Call: live demo
 

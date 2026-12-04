@@ -73,7 +73,8 @@ describe("pages and guides", () => {
     expect((await get("/app.js")).headers.get("content-type")).toContain("javascript");
     expect((await get("/style.css")).headers.get("content-type")).toContain("text/css");
     const guide = await (await get("/llms.txt")).text();
-    expect(guide).toContain("/api/start?scenario=verified&api=eth-snapshot&confirm=yes");
+    expect(guide).toContain(`curl -s '${base}/api/start?scenario=verified&api=eth-snapshot&confirm=yes'`);
+    expect(llmsTxt(testConfig(root))).toContain("curl -s '<this site>/api/start?");
     expect(guide).toContain("GET https://api.example.com/v1/price");
     const doc = (await (await get("/api")).json()) as { scenarios: Record<string, string>; apis: { key: string }[]; whatVerifiedMeans: string };
     expect(Object.keys(doc.scenarios)).toEqual(["refused", "verified", "skipped-api"]);
