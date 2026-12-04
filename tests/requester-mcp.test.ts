@@ -927,7 +927,7 @@ describe("as MCP tools", () => {
       const reply = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text: string }[] };
       return { isError: reply.isError === true, body: JSON.parse(reply.content[0]!.text) as Record<string, unknown> };
     };
-    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(["audit_task", "create_mandate", "get_result", "hire_subagent", "hire_worker", "list_providers", "task_status", "work_order"]);
+    expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(["audit_task", "create_mandate", "get_result", "hire_subagent", "hire_worker", "list_providers", "resolve_worker", "task_status", "work_order"]);
     expect(((await call("list_providers")).body["providers"] as unknown[]).length).toBe(3);
     expect(await call("create_mandate", { ...TERMS, totalMax: "999999" })).toMatchObject({ isError: true, body: { error: "over_ceiling" } });
     const mandateId = String((await call("create_mandate", TERMS)).body["mandateId"]);

@@ -26,7 +26,9 @@ import * as z from "zod/v4";
 import { labFromEnv } from "../../../packages/runtime/src/lab.js";
 import { partiesFromEnv } from "../../requester/src/report.js";
 import { payerAddressFromEnv, routerFromEnv } from "../../requester/src/router.js";
+import { ensResolutionFromEnv, type EnsResolutionPort } from "../../requester/src/hire-ens.js";
 import { ceilingFromEnv, HireBudget, type OpenResult } from "./budget.js";
+import { registerResolveWorker } from "./ens-tools.js";
 import { RequesterCore, WORKER_KINDS, type Result } from "./core.js";
 import { startWorkerProcess, tsxLoaderUrl, workerSpecOf } from "./workers.js";
 
@@ -39,8 +41,9 @@ function textOf(result: Result<unknown>): { content: { type: "text"; text: strin
   return { content: [{ type: "text", text: JSON.stringify(result.ok ? result.value : { error: result.error, detail: result.detail }, null, 2) }], ...(result.ok ? {} : { isError: true }) };
 }
 
-export function serverFor(core: RequesterCore): McpServer {
+export function serverFor(core: RequesterCore, ens: { readonly resolve?: EnsResolutionPort } = {}): McpServer {
   const server = new McpServer({ name: "subetha-proof-of-call-requester", version: "0.1.0" }, { instructions: INSTRUCTIONS });
+  registerResolveWorker(server, ens.resolve);
   server.registerTool("list_providers", { title: "List the paid APIs", description: "The paid APIs this requester's SubEtha Router can reach (id, what it returns, price per call), and this requester's spending ceilings. Costs nothing.", inputSchema: {} }, async () => textOf(core.listProviders()));
   server.registerTool(
     "create_mandate",
@@ -160,7 +163,11 @@ async function main(): Promise<void> {
     secrets,
     parties,
   });
-  const server = serverFor(core);
+  // ENS_RPC_URL is optional here (resolve_worker answers ens_not_configured without it); a set but invalid value
+  // refuses to start.
+  const ens = env["ENS_RPC_URL"] === undefined || env["ENS_RPC_URL"] === "" ? undefined : ensResolutionFromEnv(env);
+  if (ens !== undefined && !ens.ok) return die(ens.reason);
+  const server = serverFor(core, ens === undefined ? {} : { resolve: ens.resolve });
   const transport = new StdioServerTransport();
   // When the client goes away or the process is told to stop: stop the running worker and everything it started,
   // give the data directory back, then exit. Bounded, so a stuck cleanup cannot keep the process for ever.

@@ -2,13 +2,12 @@ import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 
-import { recoverMessageAddress } from "viem";
-
+import { pinnedFetch, type PinnedFetchOptions, type PinnedHost } from "../../../packages/identity/src/safe-fetch.js";
+import { verifyAcceptance, verifyAnswer } from "../../../packages/identity/src/sign.js";
 import {
   acceptanceText,
   AGENT_ANSWER_VERSION,
   answerSha256,
-  answerTextFor,
   claimsSha256,
   ENS_CHAIN_ID,
   HIRE_PROTOCOL,
@@ -73,8 +72,11 @@ export interface HireDeps {
   readonly lab: Lab;
   readonly transport: RequesterTransport;
   readonly worker: WorkerClient;
-  /** EIP-191 signer check (lane W's `sign` module may replace it). Default: viem's recovery. */
-  readonly verifySignature?: (text: string, signature: string, address: string) => Promise<boolean>;
+  /**
+   * The signature checks (7.1, 7.2): lane W's `verifyAcceptance` / `verifyAnswer`, which rebuild the texts from R's
+   * own values and require the RESOLVED address as signer. Replaceable only to observe them in tests.
+   */
+  readonly signatures?: { readonly acceptance: typeof verifyAcceptance; readonly answer: typeof verifyAnswer };
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly randomBytes?: (size: number) => Uint8Array;
@@ -134,14 +136,6 @@ function reasonCode(reason: string): string {
   return cleaned === "" ? "unknown" : cleaned;
 }
 
-async function viemVerify(text: string, signature: string, address: string): Promise<boolean> {
-  try {
-    return (await recoverMessageAddress({ message: text, signature: signature as `0x${string}` })) === address;
-  } catch {
-    return false;
-  }
-}
-
 export function hireFile(home: string): string {
   return path.join(home, HIRE_FILE);
 }
@@ -181,7 +175,7 @@ export class Hire {
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #random: (size: number) => Uint8Array;
   readonly #log: (line: string) => void;
-  readonly #verify: (text: string, signature: string, address: string) => Promise<boolean>;
+  readonly #signatures: { readonly acceptance: typeof verifyAcceptance; readonly answer: typeof verifyAnswer };
   #record!: HireRecord;
   #input!: HireInput;
 
@@ -192,7 +186,7 @@ export class Hire {
     this.#sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     this.#random = deps.randomBytes ?? ((size: number) => nodeRandomBytes(size));
     this.#log = deps.log ?? (() => undefined);
-    this.#verify = deps.verifySignature ?? viemVerify;
+    this.#signatures = deps.signatures ?? { acceptance: verifyAcceptance, answer: verifyAnswer };
   }
 
   #save(): void {
@@ -286,11 +280,14 @@ export class Hire {
       }
       const parsed = parseAcceptTaskOutput(output);
       const text = acceptanceText(this.#input.hire, this.#input.task);
-      // An acceptance received after its binding expired authenticates nothing (K-3): nothing is planned or paid.
-      // (Only a newly received acceptance is judged here; a persisted valid one keeps paid calls recoverable.)
-      const fresh = this.#now() < this.#input.hire.expiresAtMs;
-      const valid = fresh && parsed.ok && parsed.value.accepted && (await this.#verify(text, parsed.value.signature, worker.address));
-      this.#record = { ...this.#record, acceptance: { text, signature: parsed.ok && parsed.value.accepted ? parsed.value.signature : "", valid } };
+      // 7.1 / K-3: the text is rebuilt from R's own binding and task, the signer must be the address resolved from
+      // ENS (recorded in the hire record), and an acceptance received after its binding expired authenticates
+      // nothing: nothing is planned or paid. (Only a newly received acceptance is judged here; a persisted valid one
+      // keeps paid calls recoverable.)
+      const signature = parsed.ok && parsed.value.accepted ? parsed.value.signature : "";
+      const check = parsed.ok && parsed.value.accepted ? await this.#signatures.acceptance(this.#input.hire, this.#input.task, signature, worker.address, this.#now()) : undefined;
+      const valid = check?.valid === true && check.text === text;
+      this.#record = { ...this.#record, acceptance: { text, signature, valid } };
       this.#save();
     }
     if (!this.#record.acceptance!.valid) return this.#end("worker_not_authenticated");
@@ -509,8 +506,9 @@ export class Hire {
           if (item.text === undefined || item.textSha256 !== sha256Hex(item.text)) consistent = false;
           return suppliedEntryOf({ taskId: result.taskId, taskSecret: "", seq: item.seq, outcome: item.outcome as SupplyResultInput["outcome"], ...(item.callNumber === undefined ? {} : { callNumber: item.callNumber }), ...(item.text === undefined ? {} : { text: item.text, textSha256: sha256Hex(item.text) }) });
         });
-        const text = answerTextFor(acceptanceText(this.#input.hire, this.#input.task), result, supplied);
-        valid = consistent && (await this.#verify(text, result.signature, worker.address));
+        // 7.2 / K-6: rebuilt over the acceptance text R verified, R's own transcript, and the resolved address.
+        const check = await this.#signatures.answer(acceptanceText(this.#input.hire, this.#input.task), result, supplied, worker.address);
+        valid = consistent && check.valid;
         if (!consistent) reason = "supplied_results_differ";
         else if (!valid) reason = "answer_signature_invalid";
       } catch {
@@ -566,14 +564,19 @@ export async function hireWorker(deps: HireDeps, options: HireOptions): Promise<
 /**
  * The worker service's MCP tools over Streamable HTTP (lane W, `agents/worker-service/src/mcp.ts`): results are JSON
  * in `content[0].text`; errors are `{ error }` with `isError` and are returned as data (the orchestrator reads the
- * code). `fetchImpl` is where the pinned transport goes (`pinnedFetch(pin)` from `packages/identity/src/safe-fetch.ts`),
- * so every request of the hire uses the address recorded in the hire record.
+ * code). The MCP SDK transport's `fetch` is lane W's pinned transport (`pinnedFetch(pin)` from
+ * `packages/identity/src/safe-fetch.ts`): initialization and every later exchange connect only to the pinned address
+ * recorded in the hire record (no re-resolution, no redirects, bounded bodies, TLS validated for the hostname).
+ * `fetchOptions` is the pinned transport's options (tests only: a loopback port and a throwaway trust anchor).
  */
-export async function mcpWorkerClient(endpoint: string, fetchImpl: (url: string | URL, init?: RequestInit) => Promise<Response>): Promise<WorkerClient & { close(): Promise<void> }> {
+export async function mcpWorkerClient(endpoint: string, pin: PinnedHost, fetchOptions: PinnedFetchOptions = {}): Promise<WorkerClient & { close(): Promise<void> }> {
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const url = new URL(endpoint);
+  // The pinned transport refuses any other port than its allowed one (443 unless a test sets it).
+  if (fetchOptions.port !== undefined && fetchOptions.port !== 443) url.port = String(fetchOptions.port);
   const client = new Client({ name: "subetha-proof-of-call-requester", version: "0.1.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), { fetch: fetchImpl as typeof fetch }));
+  await client.connect(new StreamableHTTPClientTransport(url, { fetch: pinnedFetch(pin, fetchOptions) as typeof fetch }));
   const call = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
     const result = (await client.callTool({ name, arguments: args })) as { content?: { type: string; text?: string }[] };
     const text = result.content?.[0]?.type === "text" ? result.content[0].text : undefined;

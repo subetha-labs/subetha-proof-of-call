@@ -1,0 +1,31 @@
+/**
+ * Witness design 6.4: `resolve_worker`, read-only. Shows the snapshot of an ENS-named worker (section 8) without
+ * writing anything or contacting the worker. Needs `ENS_RPC_URL` (and optionally `ENS_UNIVERSAL_RESOLVER`).
+ */
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import * as z from "zod/v4";
+
+import { resolveWorkerView, type EnsResolutionPort } from "../../requester/src/hire-ens.js";
+
+type Answer = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string; readonly detail: string };
+
+function textOf(result: Answer): { content: { type: "text"; text: string }[]; isError?: boolean } {
+  return { content: [{ type: "text", text: JSON.stringify(result.ok ? result.value : { error: result.error, detail: result.detail }, null, 2) }], ...(result.ok ? {} : { isError: true }) };
+}
+
+export function registerResolveWorker(server: McpServer, resolve: EnsResolutionPort | undefined): void {
+  server.registerTool(
+    "resolve_worker",
+    {
+      title: "Look up a worker by ENS name",
+      description:
+        "Read-only: resolves an ENS name on Sepolia at one pinned block (CCIP-Read off) and shows the snapshot a hire would record: name, chain, signing address, block number and hash, the worker's MCP endpoint and its agent-context text (untrusted). Writes nothing, contacts no worker, costs nothing.",
+      inputSchema: { name: z.string().min(3).max(255).describe("The worker's ENS name, e.g. research.subetha-agents.eth.") },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ name }) => {
+      if (resolve === undefined) return textOf({ ok: false, error: "ens_not_configured", detail: "Set ENS_RPC_URL (a Sepolia https RPC) to resolve ENS names." });
+      return textOf(await resolveWorkerView(resolve, name));
+    },
+  );
+}
