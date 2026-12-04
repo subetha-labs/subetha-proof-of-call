@@ -4,7 +4,7 @@ The lines of [../VIDEO-SCRIPT-agent-mode.draft.md](../VIDEO-SCRIPT-agent-mode.dr
 
 Status: the direction is approved by the owner. Lines R1–R4 hold against rehearsal take 2 and are checked again against the recorded take before the voice is recorded. Do not record the voice before the script is marked final.
 
-323 words. At about 1.95 words per second this is close to 2 minutes 45 seconds of speech.
+339 words. At about 1.95 words per second this is close to 2 minutes 55 seconds of speech.
 
 ---
 
@@ -34,9 +34,9 @@ Status: the direction is approved by the owner. Lines R1–R4 hold against rehea
 
 ## R3 — the result and the record
 
-> Back come two things: the subagent's answer, which my agent treats as untrusted, and the requester's own record. Two paid calls, both verified. Every quoted value matched. 0.022 spent of 0.03.
+> Back come two things: the subagent's answer, which my agent treats as untrusted, and the requester's own record. Two paid calls, both verified. Every quoted value matches a verified response. 0.022 spent of 0.03.
 
-*返ってくるのは 2 つです。サブエージェントの答え（私の Agent はこれを信頼できないものとして扱います）と、requester 自身の記録です。有料の呼び出しは 2 回、どちらも検証済み。引用された値はすべて一致。0.03 のうち 0.022 を使いました。*
+*返ってくるのは 2 つです。サブエージェントの答え（私の Agent はこれを信頼できないものとして扱います）と、requester 自身の記録です。有料の呼び出しは 2 回、どちらも検証済み。引用された値は、どれも検証済みの応答と一致。0.03 のうち 0.022 を使いました。*
 
 ## R4 — a subagent that does not call
 
@@ -46,15 +46,15 @@ Status: the direction is approved by the owner. Lines R1–R4 hold against rehea
 
 ## S6 — a quoted value
 
-> This quoted value is a whole value of that verified response. The comparison the agent makes with it is still its own reasoning.
+> This quoted value matches a whole value in the verified response. It doesn't tell you how the agent reasoned.
 
-*この引用された値は、検証済みの応答にある値そのものです。その値を使って Agent が行う比較は、あくまで Agent 自身の推論です。*
+*この引用された値は、検証済みの応答の中の値まるごとと一致します。Agent がどう推論したかは、これでは分かりません。*
 
 ## S9 — what is checked, and what is not
 
-> This checks calls and quoted values, not whether an answer is true, and the requester trusts the Router as its witness.
+> This checks calls and quoted values, not whether an answer is true. The requester trusts the Router as its witness, and these runs use proxy mode, which also trusts the network path from the Router to the provider.
 
-*これが確かめるのは、呼び出しと引用された値です。答えが正しいかどうかではありません。そして requester は、Router を立会人として信頼します。*
+*これが確かめるのは、呼び出しと引用された値です。答えが正しいかどうかではありません。requester は Router を立会人として信頼します。また、今回の実行は proxy 方式なので、Router から Provider までの通信路も信頼しています。*
 
 ## S10 — what existed, what was built
 
