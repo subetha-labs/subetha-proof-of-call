@@ -31,7 +31,52 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** A one-line report from the response the worker saw. Generic; uses a price field when the response has one. */
+/** How many values of a JSON response the report quotes, and how long a key and a value may be. */
+const REPORT_MAX_FIELDS = 5;
+const REPORT_MAX_KEY = 24;
+const REPORT_MAX_VALUE = 32;
+const REPORT_KEY = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
+function quotableKey(key: string): boolean {
+  return key.length <= REPORT_MAX_KEY && REPORT_KEY.test(key);
+}
+
+/** A number, or a short string of printable ASCII, exactly as the response has it; `undefined` for anything else. */
+function quotableValue(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "string" && value.length > 0 && value.length <= REPORT_MAX_VALUE && /^[\x20-\x7e]+$/.test(value) && value.trim() === value) return value;
+  return undefined;
+}
+
+/**
+ * The numbers and short strings of a JSON response as `key = value` pairs, in the response's own order: the
+ * top-level ones, and those one level down (`change24h.percent = -1.44`). Anything deeper, arrays, long strings and
+ * other types are left out. The response is untrusted (it comes from the API): only keys made of plain identifier
+ * characters are quoted, a string value only if it is short and printable ASCII (so no control character, newline
+ * or terminal escape sequence can reach a terminal or a report), and nothing is computed or reformatted.
+ */
+export function quotedFieldsOf(data: Readonly<Record<string, unknown>>): string[] {
+  const fields: string[] = [];
+  const add = (name: string, value: unknown): void => {
+    const shown = quotableValue(value);
+    if (shown !== undefined && fields.length < REPORT_MAX_FIELDS) fields.push(`${name} = ${shown}`);
+  };
+  for (const [key, value] of Object.entries(data)) {
+    if (fields.length >= REPORT_MAX_FIELDS) break;
+    if (!quotableKey(key)) continue;
+    if (isRecord(value)) {
+      for (const [inner, innerValue] of Object.entries(value)) if (quotableKey(inner)) add(`${key}.${inner}`, innerValue);
+    } else {
+      add(key, value);
+    }
+  }
+  return fields;
+}
+
+/**
+ * A one-line report from the response the worker saw. When the response is a JSON object with top-level numbers or
+ * short strings it quotes a few of them as they are; otherwise it only says what kind of answer came back.
+ */
 export function reportOf(instruction: string, host: string, apiPath: string, response: Uint8Array): string {
   const text = Buffer.from(response).toString("utf8");
   let detail = `${response.length} bytes`;
@@ -39,8 +84,12 @@ export function reportOf(instruction: string, host: string, apiPath: string, res
     const parsed = JSON.parse(text) as unknown;
     const data = isRecord(parsed) && isRecord(parsed["data"]) ? parsed["data"] : parsed;
     if (isRecord(data)) {
-      const priceKey = Object.keys(data).find((key) => /price/i.test(key) && (typeof data[key] === "string" || typeof data[key] === "number"));
-      detail = priceKey === undefined ? `JSON object with keys ${Object.keys(data).slice(0, 6).join(", ")}` : `${priceKey} = ${String(data[priceKey])}`;
+      const fields = quotedFieldsOf(data);
+      // Nothing quotable at the top level (nested or long values): name the keys only, and only plain ones.
+      const keys = Object.keys(data).filter(quotableKey).slice(0, 6);
+      detail = fields.length > 0 ? fields.join(", ") : keys.length > 0 ? `JSON object with keys ${keys.join(", ")}` : "a JSON object";
+    } else {
+      detail = Array.isArray(parsed) ? `a JSON array of ${parsed.length} items` : "a JSON value";
     }
   } catch {
     detail = `${response.length} bytes (not JSON)`;
