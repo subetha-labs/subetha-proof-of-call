@@ -29,6 +29,7 @@ The Router's credential-handover entry was specified and built in the Router rep
 | `router-credential-handover/credential-handover-acceptance.md` | How to try the entry locally, the buyer's response table, the recipient rule, and the record of the testnet USDC purchase |
 | `router-credential-handover/reviews/ch-impl-review1(-prompt).md` | Implementation review 1 (config, store, vault, adapters, rail) |
 | `router-credential-handover/reviews/ch-impl-review2(-prompt).md` | Implementation review 2 (core, HTTP, composition, wire tests): REVISE with three findings; two applied, one declined with the reason recorded in the tasks document |
+| `router-credential-handover/reviews/ch-impl-review3(-prompt).md` | Narrow re-review of the fixes for review 2: REVISE with two should-fix findings on the promotion cap counter; both applied (not re-reviewed) |
 | `router-credential-handover/reviews/impl-brief.md` | The brief given to the implementation agents |
 
 Local absolute paths in these copies were replaced by `<router-repo>` or `<local-path>`; nothing else was edited.

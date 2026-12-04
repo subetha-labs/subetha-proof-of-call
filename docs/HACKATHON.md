@@ -112,12 +112,12 @@ This project extends existing open-source work by the same author.
 **Built during the hackathon:**
 
 - In the Router repository, branch `task/credential-handover`, based on `5b0aef4`; its first commit is
-  `bac1314` (2026-12-03 19:41 UTC, after hacking started). Head commit `265d312` when this section was
+  `bac1314` (2026-12-03 19:41 UTC, after hacking started). Head commit `ed3136c` (pull request subetha-labs/subetha-router#232, open, not merged) when this section was
   last updated (2026-12-04); the branch may advance until submission and is not merged.
   What it adds: a new
   entry where a standard x402 client pays the Router in USDC or zUSDC and receives an upstream payment
   credential instead of the upstream response, with its requirements, design, tasks and tests.
-  Status: implemented and independently reviewed (two review rounds on the code, findings applied; records in
+  Status: implemented and independently reviewed (three review rounds on the code, findings applied except one declined with its reason, and the last small fix not re-reviewed; records in
   `specs/router-credential-handover/reviews/`). Run on Base Sepolia with USDC and the unmodified
   `@x402/fetch` client (`evidence/testnet-20261204-handover.json`); the zUSDC path is covered by wire
   tests with a synthetic Coordinator and has not been run on testnet. It is a separate entry from the
