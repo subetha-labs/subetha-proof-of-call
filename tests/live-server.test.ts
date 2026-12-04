@@ -5,16 +5,17 @@
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { apisOf, ConfigError, configOf } from "../live/src/config.js";
+import { apisOf, ConfigError, configOf, shutdownLimitMs } from "../live/src/config.js";
 import { llmsTxt } from "../live/src/guide.js";
 import { forbiddenValuesOf, outputGuard } from "../live/src/guard.js";
-import { clientAddressOf, createLiveServer, MAX_CONNECTIONS, MAX_STREAMS_PER_ADDRESS } from "../live/src/server.js";
+import { initializeBudget } from "../live/src/limits.js";
+import { clientAddressOf, createLiveServer, MAX_CONNECTIONS, MAX_REQUESTS_PER_ADDRESS, MAX_STREAMS_PER_ADDRESS } from "../live/src/server.js";
 import { LiveService } from "../live/src/service.js";
 import { cliSteps, nodeExec, type Exec, type RunDirs } from "../live/src/steps.js";
 import { CANARY } from "./fakes.js";
@@ -45,14 +46,18 @@ async function finished(id: string): Promise<any> {
 
 beforeEach(() => {
   root = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-live-http-"));
+  initializeBudget(root, Date.UTC(2026, 11, 4, 12, 0, 5));
   clock = { ms: Date.UTC(2026, 11, 4, 12, 0, 5) };
 });
 afterEach(async () => {
   await live?.idle();
-  await new Promise<void>((resolve) => {
-    server.closeAllConnections();
-    server.close(() => resolve());
-  });
+  // Tests that start no server (the step runner, the configuration) leave nothing to close.
+  if (server?.listening === true) {
+    await new Promise<void>((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    });
+  }
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -100,9 +105,17 @@ describe("pages and guides", () => {
       expect(text).not.toContain("the API was never paid");
     }
     // The page names every payment status and words the missing outbound transaction as "not recorded".
-    for (const phrase of ["settlement_confirmed", "unknown: the run broke before this could be established", "signed by the requester; no settlement transaction is recorded", "not recorded: the Router reports no payment to the API"]) expect(script).toContain(phrase);
+    // A missing transaction is worded as missing knowledge, never as a statement about what the Router or the API did.
+    for (const text of [script, guide, page, JSON.stringify(await (await get("/api")).json())]) {
+      expect(text).not.toMatch(/Router (reports|records|recorded) no payment/);
+    }
+    for (const phrase of ["settlement_confirmed", "unknown: the run broke before this could be established", "No transaction reference was obtained; settlement status unknown", "No transaction reference was obtained; payment status unknown"]) expect(script).toContain(phrase);
+    // What the page says about the requester's payment in a not-verified run depends on result.payment.
+    for (const phrase of ["The requester signed no payment.", "The requester signed a payment for the Router (no transaction reference was obtained for it)", "The requester's payment to the Router was settled, but nothing shows", "Whether the requester's payment went through could not be established"]) expect(script).toContain(phrase);
+    expect(script).not.toContain("The requester's payment went to the Router, but nothing shows");
     for (const status of ["none", "signed", "settlement_confirmed", "unknown"]) expect(guide).toMatch(new RegExp(`^  ${status}\\s`, "m"));
-    expect(guide).toContain("the Router records no payment to the API");
+    expect(guide.replace(/\s+/g, " ")).toContain("no transaction reference for a payment to the API was obtained: that payment's status is unknown");
+    expect(guide).toContain("It is not a statement that no payment was");
   });
 
   it("the guide uses the public origin when one is configured, and never a secret", () => {
@@ -165,7 +178,7 @@ describe("running a scenario over HTTP", () => {
     expect(fake.trace.names).toEqual([]);
     expect(fake.router.counts).toEqual({ quote: 0, sign: 0, purchase: 0, attest: 0, record: 0, status: 0 });
     expect(((await (await get("/api/status")).json()) as { remainingTodayAtomic: string }).remainingTodayAtomic).toBe(before.remainingTodayAtomic);
-    expect(existsSync(path.join(root, "budget.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(root, "budget.json"), "utf8"))).toMatchObject({ spentToday: "0", spentLifetime: "0", reservations: {} });
     // HEAD on an event stream opens nothing.
     const started = await post(JSON.stringify({ scenario: "refused", askHost: "api.example.org", askPath: "/v1/price" }));
     expect(started.status).toBe(202);
@@ -276,6 +289,57 @@ describe("request limits and unknown addresses", () => {
   });
 });
 
+describe("one address cannot fill the service with slow or unfinished requests", () => {
+  /** Opens a connection and sends the head of a POST with a body that never arrives in full. */
+  function slowPost(port: number): Promise<{ readonly socket: Socket; readonly answer: Promise<string> }> {
+    return new Promise((resolve) => {
+      const socket = connect(port, "127.0.0.1", () => {
+        socket.write("POST /api/runs HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{\"scen");
+        let data = "";
+        const answer = new Promise<string>((done) => {
+          socket.on("data", (chunk) => (data += chunk.toString("utf8")));
+          socket.on("close", () => done(data));
+          socket.on("error", () => done(data));
+        });
+        resolve({ socket, answer });
+      });
+    });
+  }
+
+  it("a body that trickles in is cut off after a short deadline with 408, long before the general request timeout", async () => {
+    await boot();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const config = testConfig(root);
+    server = createLiveServer({ config, service: live, guard: outputGuard([]), publicDir, bodyDeadlineMs: 300 });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const started = Date.now();
+    const { answer } = await slowPost(port);
+    const text = await answer;
+    expect(text).toContain("HTTP/1.1 408");
+    expect(text).toContain("body_too_slow");
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(fake.trace.names).toEqual([]);
+  });
+
+  it("only a few requests of one address may be in progress at once; the next one is answered 429 at once and other addresses are not affected", async () => {
+    await boot({ trustProxy: true });
+    const port = (server.address() as AddressInfo).port;
+    const held = [];
+    for (let index = 0; index < MAX_REQUESTS_PER_ADDRESS; index += 1) held.push(await slowPost(port));
+    // The next request from the same (loopback) address is refused before its body is waited for.
+    const refused = await slowPost(port);
+    const text = await refused.answer;
+    expect(text).toContain("HTTP/1.1 429");
+    expect(text).toContain("too_many_requests");
+    // Another address, as the proxy would report it, is served.
+    expect((await get("/api/status", { "x-forwarded-for": "198.51.100.77" })).status).toBe(200);
+    for (const { socket } of held) socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await get("/api/status")).status).toBe(200);
+  });
+});
+
 describe("the output guard", () => {
   it("withholds a response that contains a forbidden value instead of sending it", async () => {
     await boot({}, ["refused before any payment"]);
@@ -348,6 +412,52 @@ describe("the real steps: what each process is given", () => {
     expect(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0)).toThrow();
   });
 
+  it("in an ordinary step, and in a timeout the supervisor handles itself, the service signals no process group", async () => {
+    const signalled: string[] = [];
+    const spy = (pgid: number, signal: NodeJS.Signals): void => {
+      signalled.push(signal);
+      process.kill(-pgid, signal);
+    };
+    const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
+    expect((await nodeExec(process.execPath, ["-e", "console.log('{}')"], { cwd: root, env, timeoutMs: 10_000, signalGroup: spy })).code).toBe(0);
+    expect((await nodeExec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: root, env, timeoutMs: 300, killGraceMs: 200, signalGroup: spy })).code).toBe(124);
+    // Nothing was sent from here: the group's own leader stopped it, and after its exit nobody signals its id.
+    expect(signalled).toEqual([]);
+  });
+
+  it("a supervisor that does not stop is killed by the backstop while it is still there; if even that cannot be confirmed, the step ends and the caller is told", async () => {
+    const pidFile = path.join(root, "stuck.pid");
+    // Stands in for a supervisor that never finishes its cleanup.
+    const stuck = path.join(root, "stuck-supervisor.mjs");
+    writeFileSync(stuck, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`);
+    const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
+    let failures = 0;
+    // 1. The backstop works: SIGKILL to the group, the supervisor is gone, no failure is reported.
+    const started = Date.now();
+    const killed = await nodeExec("unused", [], { cwd: root, env, timeoutMs: 200, killGraceMs: 100, cleanupLimitMs: 2000, supervisor: stuck, onCleanupFailure: () => void (failures += 1) });
+    expect(killed).toEqual({ code: 1, stdout: "" });
+    expect(failures).toBe(0);
+    expect(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0)).toThrow();
+    // 2. The signal has no effect (as with processes this service cannot stop): the wait is bounded, the step
+    //    ends as failed, and the caller is told so that it can stop the service.
+    const unstoppable = await nodeExec("unused", [], { cwd: root, env, timeoutMs: 200, killGraceMs: 100, cleanupLimitMs: 300, supervisor: stuck, signalGroup: () => undefined, onCleanupFailure: () => void (failures += 1) });
+    expect(unstoppable).toEqual({ code: 124, stdout: "" });
+    expect(failures).toBe(1);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    // The stand-in is still alive (that is the point); the test removes it by its exact id.
+    const left = Number(readFileSync(pidFile, "utf8"));
+    expect(() => process.kill(left, 0)).not.toThrow();
+    process.kill(left, "SIGKILL");
+  });
+
+  it("the step runner passes the cleanup-failure callback to every tool it starts", async () => {
+    const seen: boolean[] = [];
+    const steps = cliSteps({ repoRoot: "/repo", env, timeoutMs: 1000, onCleanupFailure: () => undefined, exec: async (_file, _args, options) => (seen.push(typeof options.onCleanupFailure === "function"), { code: 0, stdout: "{}" }) });
+    await steps.ledger(dirs);
+    await steps.work(dirs, 1, false);
+    expect(seen).toEqual([true, true]);
+  });
+
   it("a tool's exit status and output are reported as they are, and a missing program is a failed step", async () => {
     const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
     expect(await nodeExec(process.execPath, ["-e", "console.log('{\"a\":1}'); process.exit(3)"], { cwd: root, env, timeoutMs: 10_000 })).toEqual({ code: 3, stdout: '{"a":1}\n' });
@@ -372,6 +482,14 @@ describe("configuration", () => {
     // Behind a proxy the service must not also be reachable directly.
     expect(() => configOf({ LIVE_TRUST_PROXY: "1", LIVE_HOST: "0.0.0.0" }, "/repo")).toThrow(ConfigError);
     expect(configOf({ LIVE_TRUST_PROXY: "1" }, "/repo")).toMatchObject({ trustProxy: true, host: "127.0.0.1" });
+    // The pacing notes are the service's own file under its data directory; the launcher's variable does not move it.
+    expect(configOf({ LIVE_DATA_DIR: "/data", DEMO_USAGE_FILE: "/shared/router-usage.log" }, "/repo").usageFile).toBe("/data/router-usage.log");
+    expect(configOf({ LIVE_USAGE_FILE: "/own/usage.log" }, "/repo").usageFile).toBe("/own/usage.log");
+    expect(configOf({}, "/repo").ambiguousLimit).toBe(3);
+    expect(configOf({ LIVE_AMBIGUOUS_LIMIT: "0" }, "/repo").ambiguousLimit).toBe(1);
+    // The stop deadline covers the steps a run can still have in front of it once it may have paid.
+    expect(shutdownLimitMs({ stepTimeoutMs: 150_000 })).toBe(5 * 160_000 + 10_000);
+    expect(shutdownLimitMs(configOf({ LIVE_STEP_TIMEOUT_SECONDS: "60" }, "/repo"))).toBe(360_000);
   });
 
   it("offers exactly two APIs, each with a cap that covers its price", () => {

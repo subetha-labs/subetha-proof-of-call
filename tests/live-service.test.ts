@@ -8,10 +8,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { outputGuard } from "../live/src/guard.js";
-import { Budget, RateLimiter, type BudgetState } from "../live/src/limits.js";
+import { Budget, initializeBudget, RateLimiter, type BudgetState } from "../live/src/limits.js";
 import type { RunRecord } from "../live/src/model.js";
 import { reportLineOf, sensitiveValuesOf } from "../live/src/runner.js";
-import { LiveService, type ServiceDeps } from "../live/src/service.js";
+import { LiveService, resumePaidRuns, type ServiceDeps } from "../live/src/service.js";
 import type { Steps } from "../live/src/steps.js";
 import { CANARY } from "./fakes.js";
 import { doubles, testConfig, type Clock, type Doubles } from "./live-doubles.js";
@@ -65,6 +65,8 @@ beforeEach(() => {
   // 12:00:05 UTC on a fixed day: well inside a clock minute.
   clock = { ms: Date.UTC(2026, 11, 4, 12, 0, 5) };
   fake = doubles(clock);
+  // A new deployment: the budget file is created once, explicitly. Without it paid runs are off.
+  expect(initializeBudget(root, clock.ms)).toEqual({ ok: true });
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -698,6 +700,357 @@ describe("nothing forbidden is stored: the guard runs before a record is written
     expect(guard.clean('a"b<c& d-secret')).toBe(true);
     guard.add("short");
     expect(guard.clean("short")).toBe(true);
+  });
+});
+
+describe("the budget file is never guessed, repaired or replaced", () => {
+  const file = (): string => path.join(root, "budget.json");
+  const caps = { daily: 100n, lifetime: 1000n };
+
+  it("a file with one invalid part is not used at all: nothing is loaded from it, nothing is resolved, and it is never rewritten", () => {
+    // A valid reservation followed by an invalid one, with a large lifetime spend: none of it may be half-loaded.
+    const broken = JSON.stringify({ day: "2026-12-04", spentToday: "0", spentLifetime: "900", reservations: { aaaaaaaaaaaa: "10", bbbbbbbbbbbb: "bad" } });
+    writeFileSync(file(), broken);
+    const budget = new Budget(file(), caps, clock.ms);
+    expect(budget.trouble(clock.ms)).toBe("unreadable");
+    expect(budget.unresolved()).toEqual([]);
+    expect(budget.check(1n, clock.ms)).toEqual({ ok: false, reason: "budget_unavailable" });
+    expect(budget.reserve("cccccccccccc", 1n, clock.ms)).toEqual({ ok: false, reason: "budget_unavailable" });
+    budget.settle("aaaaaaaaaaaa", 10n, clock.ms);
+    budget.settle("cccccccccccc", 5n, clock.ms);
+    expect(readFileSync(file(), "utf8")).toBe(broken);
+    // Other ways of being invalid.
+    for (const bad of ["", "[]", JSON.stringify({ day: "2026-12-04", spentToday: "5", spentLifetime: "1" }), JSON.stringify({ day: "yesterday", spentToday: "0", spentLifetime: "0" }), JSON.stringify({ day: "2026-12-04", spentToday: "0", spentLifetime: "0", reservations: [] }), JSON.stringify({ day: "2026-12-04", spentToday: "-1", spentLifetime: "0" })]) {
+      writeFileSync(file(), bad);
+      expect(new Budget(file(), caps, clock.ms).trouble(clock.ms), bad).toBe("unreadable");
+      expect(readFileSync(file(), "utf8")).toBe(bad);
+    }
+  });
+
+  it("the service starts with such a file, leaves it and the old private files exactly as they are, says so once, and keeps paid runs off", async () => {
+    const broken = JSON.stringify({ day: "2026-12-04", spentToday: "0", spentLifetime: "900", reservations: { aaaaaaaaaaaa: "10", bbbbbbbbbbbb: "bad" } });
+    writeFileSync(file(), broken);
+    writeFileSync(path.join(root, "old-work-marker"), "x");
+    const lines: string[] = [];
+    // Left by an earlier process.
+    const earlier = service({}, [], {});
+    void earlier;
+    const workFile = path.join(root, "work", "aaaaaaaaaaaa");
+    writeFileSync(workFile, "private");
+    writeFileSync(path.join(root, "recovery", "aaaaaaaaaaaa.json"), JSON.stringify({ id: "aaaaaaaaaaaa", cap: "10", paidStepBegun: true, at: "" }));
+    const live = service({}, [], { log: (line) => lines.push(line) });
+    expect(readFileSync(file(), "utf8")).toBe(broken);
+    expect(existsSync(workFile)).toBe(true);
+    expect(existsSync(path.join(root, "recovery", "aaaaaaaaaaaa.json"))).toBe(true);
+    expect(lines.filter((line) => line.includes("budget file is not valid"))).toHaveLength(1);
+    expect(live.create({ scenario: "verified" }, "198.51.100.7")).toMatchObject({ ok: false, status: 503, error: "budget_unavailable" });
+    expect(live.status()).toMatchObject({ paidRunsPossible: false, paidRunsOff: "budget_unavailable", remainingTodayAtomic: "0" });
+    expect((await run(live, { scenario: "refused" })).result?.outcome).toBe("refused_before_payment");
+    expect(readFileSync(file(), "utf8")).toBe(broken);
+    expect(fake.trace.names).not.toContain("plan");
+  });
+
+  it("a missing budget file does not mean 'nothing spent': ordinary startup keeps paid runs off and creates nothing", async () => {
+    // An established deployment: one paid run happened, then the file was lost.
+    await run(service(), { scenario: "verified" });
+    rmSync(file());
+    const lines: string[] = [];
+    const live = service({}, [], { log: (line) => lines.push(line) });
+    expect(lines.filter((line) => line.includes("there is no budget file"))).toHaveLength(1);
+    expect(live.create({ scenario: "verified" }, "198.51.100.7")).toMatchObject({ ok: false, status: 503, error: "budget_unavailable" });
+    expect((await run(live, { scenario: "refused" })).result?.outcome).toBe("refused_before_payment");
+    expect(existsSync(file())).toBe(false);
+    // The explicit initialisation refuses too: the data directory has been used, so the file was lost, not never there.
+    expect(initializeBudget(root, clock.ms)).toEqual({ ok: false, reason: "data_directory_in_use" });
+    expect(existsSync(file())).toBe(false);
+  });
+
+  it("initialisation happens once, on an unused data directory only", () => {
+    expect(initializeBudget(root, clock.ms)).toEqual({ ok: false, reason: "budget_exists" });
+    const fresh = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-live-fresh-"));
+    try {
+      expect(new Budget(path.join(fresh, "budget.json"), caps, clock.ms).trouble(clock.ms)).toBe("missing");
+      expect(initializeBudget(fresh, clock.ms)).toEqual({ ok: true });
+      expect(JSON.parse(readFileSync(path.join(fresh, "budget.json"), "utf8"))).toEqual({ day: "2026-12-04", spentToday: "0", spentLifetime: "0", reservations: {} });
+      expect(new Budget(path.join(fresh, "budget.json"), caps, clock.ms).check(1n, clock.ms)).toEqual({ ok: true });
+      expect(initializeBudget(fresh, clock.ms)).toEqual({ ok: false, reason: "budget_exists" });
+      expect(initializeBudget(path.join(fresh, "nested", "new"), clock.ms, () => {
+        throw new Error("disk full");
+      })).toEqual({ ok: false, reason: "write_failed" });
+    } finally {
+      rmSync(fresh, { recursive: true, force: true });
+    }
+  });
+
+  it("moving the clock back does not hand the day's allowance out again, in a running process or across a restart", () => {
+    const day = 86_400_000;
+    const budget = new Budget(file(), caps, clock.ms);
+    expect(budget.reserve("aaaaaaaaaaaa", 100n, clock.ms).ok).toBe(true);
+    budget.settle("aaaaaaaaaaaa", 100n, clock.ms);
+    expect(budget.check(1n, clock.ms)).toEqual({ ok: false, reason: "budget_exhausted_today" });
+    // Yesterday: refused outright, and looking does not reset anything.
+    expect(budget.check(1n, clock.ms - day)).toEqual({ ok: false, reason: "budget_unavailable" });
+    expect(budget.trouble(clock.ms - day)).toBe("clock_behind");
+    expect(budget.view(clock.ms - day)).toMatchObject({ paidRunsPossible: false, remainingToday: "0" });
+    // Back to today: still used up.
+    expect(budget.check(1n, clock.ms)).toEqual({ ok: false, reason: "budget_exhausted_today" });
+    expect(budget.view(clock.ms).remainingToday).toBe("0");
+    expect(budgetFile()).toMatchObject({ day: "2026-12-04", spentToday: "100", spentLifetime: "100" });
+    // A restart with the clock set back, then forward again.
+    const restarted = new Budget(file(), caps, clock.ms - day);
+    expect(restarted.trouble(clock.ms - day)).toBe("clock_behind");
+    expect(restarted.reserve("bbbbbbbbbbbb", 1n, clock.ms - day)).toEqual({ ok: false, reason: "budget_unavailable" });
+    expect(restarted.check(1n, clock.ms)).toEqual({ ok: false, reason: "budget_exhausted_today" });
+    expect(budgetFile()).toMatchObject({ day: "2026-12-04", spentToday: "100" });
+    // The next real day opens the allowance, and the mark moves forward only.
+    expect(restarted.reserve("cccccccccccc", 60n, clock.ms + day).ok).toBe(true);
+    expect(budgetFile()).toMatchObject({ day: "2026-12-05", spentToday: "0", spentLifetime: "100" });
+    expect(restarted.check(1n, clock.ms)).toEqual({ ok: false, reason: "budget_unavailable" });
+  });
+
+  it("the service refuses paid runs while its clock is behind the budget's day", () => {
+    const live = service({}, [], { now: () => clock.ms - 86_400_000 });
+    expect(live.create({ scenario: "verified" }, "198.51.100.7")).toMatchObject({ ok: false, status: 503, error: "budget_unavailable" });
+    expect(live.create({ scenario: "refused" }, "198.51.100.7").ok).toBe(true);
+  });
+});
+
+describe("the last point at which a run can be cancelled is immediately before its paid step", () => {
+  it("a stop while the run is still preparing (mandate, task) cancels it at the gate: the paid step is never started", async () => {
+    const hold = gate();
+    const steps: Steps = {
+      ...fake.steps,
+      task: async (dirs, instruction) => {
+        await hold.wait;
+        return fake.steps.task(dirs, instruction);
+      },
+    };
+    const live = service({}, [], { steps });
+    const created = live.create({ scenario: "verified" }, "198.51.100.7");
+    if (!created.ok) throw new Error("not accepted");
+    await stepReached(live, created.record.id, "task", "running");
+    expect(JSON.parse(readFileSync(path.join(root, "recovery", `${created.record.id}.json`), "utf8"))).toMatchObject({ paidStepBegun: false, cap: "12000" });
+    live.stop();
+    hold.open();
+    await live.idle();
+    const record = live.get(created.record.id)!.record;
+    expect(record.result).toMatchObject({ outcome: "failed", reason: "service_stopping", paid: false, payment: "none" });
+    expect(record.steps.find((step) => step.key === "plan")?.state).toBe("skipped");
+    expect(fake.trace.names).not.toContain("plan");
+    expect(fake.router.counts).toMatchObject({ quote: 0, sign: 0 });
+    expect(budgetFile()).toMatchObject({ spentToday: "0", reservations: {} });
+    expect(usage()).toBe("");
+    expect(existsSync(path.join(root, "recovery", `${created.record.id}.json`))).toBe(false);
+    // Cancelled before paying: it says nothing about the health of the paid path.
+    expect(existsSync(path.join(root, "paid-admission.json"))).toBe(false);
+  });
+
+  it("the paid step begins only after 'it has begun' is on disk; if that cannot be written, nothing is signed", async () => {
+    const seen: string[] = [];
+    const steps: Steps = {
+      ...fake.steps,
+      planCall: async (dirs, trust, target, options) => {
+        // At the moment the paid step starts, the recovery state already says so.
+        seen.push(readFileSync(path.join(root, "recovery", readdirSync(path.join(root, "recovery"))[0]!), "utf8"));
+        return fake.steps.planCall(dirs, trust, target, options);
+      },
+    };
+    await run(service({}, [], { steps }), { scenario: "verified" });
+    expect(JSON.parse(seen[0]!)).toMatchObject({ paidStepBegun: true });
+
+    let writes = 0;
+    const live = service({}, [], {
+      writeRecovery: (target, state) => {
+        writes += 1;
+        if (state.paidStepBegun) throw new Error("disk full");
+        writeFileSync(target, JSON.stringify(state));
+      },
+    });
+    const before = fake.router.counts.sign;
+    const record = await run(live, { scenario: "verified" });
+    expect(writes).toBe(2);
+    expect(record.result).toMatchObject({ outcome: "failed", reason: "recovery_state_not_writable", payment: "none" });
+    expect(fake.router.counts.sign).toBe(before);
+    expect(live.status().remainingTodayAtomic).toBe("589000");
+  });
+
+  it("a run is not accepted when its recovery state cannot be written at all, and its reservation is released", () => {
+    const live = service({}, [], {
+      writeRecovery: () => {
+        throw new Error("disk full");
+      },
+    });
+    expect(live.create({ scenario: "verified" }, "198.51.100.7")).toMatchObject({ ok: false, status: 503, error: "budget_unavailable" });
+    expect(budgetFile().reservations).toEqual({});
+    expect(live.create({ scenario: "refused" }, "198.51.100.7").ok).toBe(true);
+  });
+});
+
+describe("what is stored and served is a clean projection; the run itself goes on", () => {
+  it("a record whose visitor text is forbidden is stored without that text, from its first write to its last", async () => {
+    // The typed path happens to equal a forbidden value (as a local path prefix would).
+    const live = service({}, [], { guard: outputGuard(["/v1/secret-prefix"]) });
+    const created = live.create({ scenario: "refused", askHost: "api.example.org", askPath: "/v1/secret-prefix" }, "198.51.100.7");
+    if (!created.ok) throw new Error("not accepted");
+    const stored = (): string => readFileSync(path.join(root, "runs", created.record.id, "record.json"), "utf8");
+    const seen: RunRecord[] = [];
+    live.subscribe(created.record.id, (record) => seen.push(record));
+    // Already the first stored copy and the answer to the caller are projections.
+    expect(stored()).not.toContain("secret-prefix");
+    expect(created.record).toMatchObject({ withheld: true, state: "queued" });
+    expect(created.record.askedApi).toBeUndefined();
+    await live.idle();
+    expect(stored()).not.toContain("secret-prefix");
+    expect(JSON.stringify(seen)).not.toContain("secret-prefix");
+    // The projection follows the run's real progress; it is not marked done early.
+    expect(seen.map((record) => record.state)).toContain("running");
+    expect(seen.every((record) => record.withheld === true)).toBe(true);
+    const shown = live.get(created.record.id)!.record;
+    expect(shown).toMatchObject({ state: "done", withheld: true, result: { outcome: "failed", reason: "withheld_by_output_guard", paid: false, payment: "none" } });
+    expect(shown.steps.map((step) => [step.key, step.state, step.note])).toEqual([["mandate", "done", undefined], ["task", "done", undefined], ["ask", "done", undefined], ["summary", "done", undefined]]);
+    expect(live.report(created.record.id)).toBeUndefined();
+    expect(JSON.stringify(live.list(10))).not.toContain("secret-prefix");
+    // The run itself was carried out as asked: the refusal step ran with the typed API.
+    expect(fake.trace.names).toContain("plan-offline");
+  });
+
+  it("a paid run whose record is withheld is still executed, settled and counted exactly as any other", async () => {
+    const live = service({}, [], { guard: outputGuard(["priceUsdcPerWeth"]) });
+    const created = live.create({ scenario: "verified" }, "198.51.100.7");
+    if (!created.ok) throw new Error("not accepted");
+    const seen: RunRecord[] = [];
+    live.subscribe(created.record.id, (record) => seen.push(record));
+    await live.idle();
+    // Not withheld until the forbidden text appears, and then until the end.
+    expect(seen[0]!.withheld).toBeUndefined();
+    expect(seen.at(-1)).toMatchObject({ state: "done", withheld: true, result: { reason: "withheld_by_output_guard", paid: true, payment: "signed" } });
+    expect(fake.trace.names).toEqual(["mandate", "task", "plan", "work", "verify", "ledger", "report"]);
+    expect(budgetFile()).toMatchObject({ spentToday: "11000", reservations: {} });
+    expect(readdirSync(path.join(root, "runs", created.record.id))).toEqual(["record.json"]);
+    // A known payment status: not an ambiguous failure.
+    expect(existsSync(path.join(root, "evidence", created.record.id))).toBe(false);
+  });
+});
+
+describe("a report is written privately, checked, and only then published", () => {
+  it("while the run is in progress there is no report in the public directory, and the published one is the checked copy", async () => {
+    const duringReport: boolean[] = [];
+    const steps: Steps = {
+      ...fake.steps,
+      report: async (dirs, outFile) => {
+        // The tool is told to write into the run's private working directory.
+        expect(outFile.startsWith(path.join(root, "work"))).toBe(true);
+        const result = await fake.steps.report(dirs, outFile);
+        duringReport.push(readdirSync(path.join(root, "runs")).some((id) => existsSync(path.join(root, "runs", id, "report.html"))));
+        return result;
+      },
+    };
+    const live = service({}, [], { steps });
+    const record = await run(live, { scenario: "verified" });
+    expect(duringReport).toEqual([false]);
+    expect(record.result?.reportPath).toBe(`/runs/${record.id}/report`);
+    expect(live.report(record.id)).toContain("<!doctype html>");
+    expect(readdirSync(path.join(root, "runs", record.id)).sort()).toEqual(["record.json", "report.html"]);
+    expect(readdirSync(path.join(root, "work"))).toEqual([]);
+  });
+
+  it("a report that fails the check is never published, and the record names none", async () => {
+    const steps: Steps = {
+      ...fake.steps,
+      report: async (_dirs, outFile) => {
+        writeFileSync(outFile, "<!doctype html><p>leaked-credential-0123456789</p>");
+        return { ok: true };
+      },
+    };
+    const live = service({}, [], { steps, guard: outputGuard(["leaked-credential-0123456789"]) });
+    const record = await run(live, { scenario: "verified" });
+    expect(record.result?.outcome).toBe("verified");
+    expect(record.result?.reportPath).toBeUndefined();
+    expect(live.report(record.id)).toBeUndefined();
+    expect(readdirSync(path.join(root, "runs", record.id))).toEqual(["record.json"]);
+  });
+
+  it("a file that happens to lie in the public directory is not served unless the stored record names it", async () => {
+    const first = service();
+    const record = await run(first, { scenario: "verified" });
+    // As after a crash between writing the page and storing the record that names it.
+    const file = path.join(root, "runs", record.id, "record.json");
+    const saved = JSON.parse(readFileSync(file, "utf8")) as RunRecord;
+    const { reportPath: _dropped, ...rest } = saved.result!;
+    writeFileSync(file, JSON.stringify({ ...saved, result: rest }));
+    expect(existsSync(path.join(root, "runs", record.id, "report.html"))).toBe(true);
+    const restarted = service();
+    expect(restarted.report(record.id)).toBeUndefined();
+    expect(restarted.get(record.id)?.record.result?.outcome).toBe("verified");
+  });
+});
+
+describe("repeated runs whose payment status cannot be established pause paid runs", () => {
+  /** The paid plan-call runs to the end and its output is lost; the unpaid refusal step is left alone. */
+  const lostOutput = (): Steps => ({
+    ...fake.steps,
+    planCall: async (dirs, trust, target, options) => {
+      const result = await fake.steps.planCall(dirs, trust, target, options);
+      return options?.offline === true ? result : { ok: false };
+    },
+  });
+
+  it("after the configured number in a row, paid runs are refused until the operator resumes them; the evidence is kept privately", async () => {
+    const lines: string[] = [];
+    const live = service({ ambiguousLimit: 2 }, [], { steps: lostOutput(), log: (line) => lines.push(line) });
+    const first = await run(live, { scenario: "skipped-api" });
+    expect(first.result?.payment).toBe("unknown");
+    expect(live.create({ scenario: "refused" }, "198.51.100.7").ok).toBe(true);
+    await live.idle();
+    const second = await run(live, { scenario: "verified" });
+    expect(second.result?.payment).toBe("unknown");
+    // Paused: not refunded, not retried.
+    expect(live.create({ scenario: "verified" }, "198.51.100.7")).toMatchObject({ ok: false, status: 503, error: "paid_runs_paused" });
+    expect(live.status()).toMatchObject({ paidRunsPossible: false, paidRunsOff: "paid_runs_paused" });
+    expect(lines.filter((line) => line.includes("paid runs are paused"))).toHaveLength(1);
+    expect(budgetFile()).toMatchObject({ spentToday: "22000" });
+    expect((await run(live, { scenario: "refused" })).result?.outcome).toBe("refused_before_payment");
+    // What was kept for the operator: the requester's ledger and a note, in a private directory, not in the public one.
+    for (const record of [first, second]) {
+      expect(readdirSync(path.join(root, "evidence", record.id)).sort()).toEqual(["ledger.jsonl", "state.json"]);
+      expect(readFileSync(path.join(root, "evidence", record.id, "ledger.jsonl"), "utf8")).toContain("call_reserved");
+      expect(JSON.parse(readFileSync(path.join(root, "evidence", record.id, "state.json"), "utf8"))).toMatchObject({ id: record.id, reserved: "12000", countedAsSpent: "11000" });
+      expect(readdirSync(path.join(root, "runs", record.id))).not.toContain("ledger.jsonl");
+    }
+    // It survives a restart, and only the explicit command lifts it.
+    expect(service({ ambiguousLimit: 2 }).create({ scenario: "verified" }, "198.51.100.8")).toMatchObject({ ok: false, error: "paid_runs_paused" });
+    expect(resumePaidRuns(root)).toEqual({ ok: true });
+    const resumed = service({ ambiguousLimit: 2 });
+    expect((await run(resumed, { scenario: "verified" }, "198.51.100.9")).result?.outcome).toBe("verified");
+  });
+
+  it("a paid run with a known payment status ends the streak", async () => {
+    const flaky = lostOutput();
+    let lose = true;
+    const steps: Steps = { ...fake.steps, planCall: (dirs, trust, target, options) => (lose ? flaky.planCall(dirs, trust, target, options) : fake.steps.planCall(dirs, trust, target, options)) };
+    const live = service({ ambiguousLimit: 2 }, [], { steps });
+    expect((await run(live, { scenario: "verified" })).result?.payment).toBe("unknown");
+    lose = false;
+    expect((await run(live, { scenario: "verified" })).result?.outcome).toBe("verified");
+    lose = true;
+    expect((await run(live, { scenario: "verified" })).result?.payment).toBe("unknown");
+    expect(live.status().paidRunsPossible).toBe(true);
+    expect(JSON.parse(readFileSync(path.join(root, "paid-admission.json"), "utf8"))).toEqual({ consecutiveAmbiguous: 1, paused: false });
+  });
+
+  it("crashes count too, and an unreadable admission file means paused, not 'no failures yet'", async () => {
+    for (let round = 0; round < 2; round += 1) {
+      const steps: Steps = { ...fake.steps, work: () => new Promise(() => undefined) };
+      const live = service({ ambiguousLimit: 2 }, [], { steps });
+      const created = live.create({ scenario: "verified" }, `198.51.100.${round}`);
+      if (!created.ok) throw new Error(`round ${round}: ${created.error}`);
+      await stepReached(live, created.record.id, "work", "running");
+    }
+    const after = service({ ambiguousLimit: 2 });
+    expect(after.create({ scenario: "verified" }, "198.51.100.9")).toMatchObject({ ok: false, error: "paid_runs_paused" });
+    expect(readdirSync(path.join(root, "evidence"))).toHaveLength(2);
+    writeFileSync(path.join(root, "paid-admission.json"), "{broken");
+    expect(service().create({ scenario: "verified" }, "198.51.100.10")).toMatchObject({ ok: false, error: "paid_runs_paused" });
   });
 });
 

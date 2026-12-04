@@ -159,6 +159,7 @@ export function testConfig(dataDir: string, overrides: Partial<LiveConfig> = {})
     trust: "lab-fixture-ca",
     pacing: ROUTER_DEFAULT_PACING,
     usageFile: path.join(dataDir, "router-usage.log"),
+    ambiguousLimit: 3,
     stepTimeoutMs: 10_000,
     ...overrides,
   };
