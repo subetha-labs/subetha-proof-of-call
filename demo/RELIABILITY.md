@@ -11,8 +11,16 @@ check before a recording. Aggregate numbers are in `evidence/reliability-2026120
 | 5, 25 s apart | own Provider (`provider-x402-base.subethalabs.com/v1/eth/snapshot`), verified call only | 5 of 5 | 15.6 / 16.2 / 17.2 |
 | 2 | own Provider, default sequence (one of them right after a Router restart) | 2 of 2 | 19.1 and 22.1 |
 | 8, started back to back with no pause | third-party test API, default sequence | **0 of 8** | refused by the Router's limits, see below |
+| 10, one after another (launcher pacing only), **own facilitator** | own Provider, verified call only | **9 of 10** | 15.8 / 18.0 / 24.2 (the two slowest include a pacing wait) |
+| 1, **own facilitator** | own Provider, default sequence | 1 of 1 | 47.2, including pacing waits after the ten runs before it |
 
 Every successful run wrote its HTML report, and the report regenerates byte for byte from the run's files.
+
+The last two rows are the configuration used for the recording (the demo Router settling through SubEtha's own facilitator;
+`evidence/reliability-own-facilitator-20261204.json`). All 12 inbound settles through the own facilitator succeeded. The one
+failed run was the Provider: inside the zkTLS session it answered the paid request with a status other than 200, so the
+worker's session stopped (`executor_session_failed`) and the launcher exited 1 after 7.7 s. The requester had already paid
+the Router 11,000 atomic; nothing was paid upstream. See "Failure modes".
 
 Per scene, seconds (min / median / max over the 8 default runs; own Provider default sequence in brackets):
 
@@ -85,6 +93,7 @@ Each was provoked once. "Paid" means test USDC left the requester's account.
 
 | What goes wrong | What you see | Paid? | Recover |
 |---|---|---|---|
+| The Provider answers the paid request with a status other than 200 (seen once in the 11 paid calls to the own Provider in the own-facilitator batch of 2026-12-04) | scene 4 stops: `"stage": "session"`, `"reason": "executor_session_failed"`; the worker's `lab-session.log` says `status line not 'HTTP/1.1 200 OK'`; launcher exit 1 | Yes to the Router (the call's amount); nothing upstream | Wait 3 minutes, start a new take in a new run directory. The call cannot be resumed. If it repeats, record with the third-party test API |
 | Router not running, wrong URL | `preflight: NO-GO: Router: … does not answer` | no | start the Router, run again |
 | Inbound facilitator unreachable | scene 3 stops: `unknown:source_verify_unavailable`, `signed: true` | no (the Router settled nothing and wrote nothing); the run's ledger counts the amount as spent | run again when the facilitator answers; the preflight catches it when `DEMO_INBOUND_FACILITATOR_URL` is set |
 | API down, or its path wrong | `preflight: NO-GO: API: …`; without the preflight, scene 3: `quote_failed:offer_unavailable` | no | use the other API (below) |
@@ -132,3 +141,4 @@ Hosts that must be reachable: the Router, the API, the inbound facilitator, a Ba
 - The limits were read from the Router's defaults and from what it refused; another Router may be configured
   differently.
 - A facilitator that answers `/supported` but fails to settle was not provoked.
+- Why the own Provider answered one paid request with a status other than 200 was not found (the status was not captured). The failed call came 17 s after the previous one; whether closely spaced calls make it more likely is not known.

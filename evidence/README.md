@@ -91,6 +91,10 @@ Finality was not checked for any of these transactions.
 
 Aggregate result of the reliability test of the launcher (30 purchases, 141,000 atomic test USDC): 8 of 8 default runs with the third-party API and 7 of 7 runs with the own Provider passed when paced; 0 of 8 runs started back to back passed, because the Router allows 3 quotes a minute and 2 zkTLS sessions at a time. The launcher now waits instead. Failure modes and timings: [`demo/RELIABILITY.md`](../demo/RELIABILITY.md).
 
+## reliability-own-facilitator-20261204.json
+
+Aggregate result of repeated launcher runs in the configuration used for the recording (demo Router settling through SubEtha's own EVM facilitator, own Provider; 12 purchases, 132,000 atomic test USDC, 2026-12-04 06:30–06:34 UTC): 9 of 10 verified-call-only runs passed (15.8 / 18.0 / 24.2 s), and the default sequence passed once. All 12 inbound settles through the own facilitator succeeded. In the failed run the Provider answered the paid request with a status other than 200 inside the zkTLS session; the requester had paid the Router 11,000 atomic and nothing was paid upstream. Finality was not checked.
+
 ## testnet-own-facilitator-20261204T062552Z.json (and .html), and the two switch runs
 
 Base Sepolia, 2026-12-04 (UTC 06:25–06:28), after the demo Router's inbound facilitator was changed from the third-party `facilitator.payai.network` to SubEtha's own EVM facilitator (the one the hosted Router runs). The own provider `GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot`, 11,000 atomic per call.

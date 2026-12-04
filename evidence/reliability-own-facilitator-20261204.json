@@ -1,0 +1,55 @@
+{
+  "what": "Repeated launcher runs in the configuration used for the recording: the local demo Router settling inbound test USDC through SubEtha's own EVM facilitator, own Provider GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot",
+  "network": "eip155:84532",
+  "asset": "test USDC",
+  "at": "2026-12-04T06:30:32Z to 2026-12-04T06:34:18Z",
+  "purchases": 12,
+  "spentAtomic": "132000",
+  "verifiedCallOnly": {
+    "runs": 10,
+    "succeeded": 9,
+    "spacing": "started one after another; the launcher's own pacing waited where the Router's quote limit required it",
+    "totalSecondsOfSuccessfulRuns": { "min": 15.8, "median": 18.0, "max": 24.2 },
+    "note": "The two slowest runs (24.1 s and 24.2 s) include a pacing wait.",
+    "paymentIds": [
+      "fe25c3bd-12bc-478b-aa8b-66534e4d2e11",
+      "d9c834d4-02fe-44cb-99c1-674721a6e06f",
+      "6c256c42-dafa-4c57-a93d-ac9230f39aac",
+      "d2d00815-8dba-4b5e-bddf-408910409703",
+      "cd32f0ca-4d6c-4bc9-addb-71a9e8dfbb24",
+      "06f332c7-2941-4ded-b4a6-d1a54b150b21",
+      "fbefb3cd-1551-4dc3-8e58-df69a1358379",
+      "4679cc3a-f25c-4ade-aff7-d33887902997",
+      "f47d8547-29f5-4f8d-9e98-e79c471f6c11"
+    ]
+  },
+  "failedRun": {
+    "run": 5,
+    "paymentId": "8b8f7659-bf0c-43b3-a655-fe19c69444c3",
+    "launcher": { "exitCode": 1, "seconds": 7.7, "stoppedIn": "worker: zkTLS session", "reason": "executor_session_failed" },
+    "cause": "The Provider answered the paid request with a status other than 200 inside the zkTLS session (the lab binary reported: status line not 'HTTP/1.1 200 OK'). The status itself was not captured.",
+    "inboundSettled": true,
+    "inboundTx": "0xd450dc89da55b8235ce67abd98785715838b09d887c840967f61177143e28ff6",
+    "upstreamPaid": false,
+    "upstreamNote": "No transfer from the Router's sending address to the Provider appears for this purchase, so the Provider did not take the payment.",
+    "routerStatus": "unknown / private_session_timeout",
+    "fundsMoved": "The requester paid the Router 11000 atomic; nothing was paid upstream.",
+    "notTheFacilitator": "The inbound settle through the own facilitator succeeded in this run as in the others."
+  },
+  "defaultSequence": {
+    "runs": 1,
+    "succeeded": 1,
+    "seconds": 47.2,
+    "note": "Includes the launcher's pacing waits after the ten runs before it.",
+    "outcomes": ["refused before any payment: api_not_allowed", "verified: true", "verified: false (no_bundle)"],
+    "paymentIds": ["0181781a-70cd-4475-a5bb-fc0d6ddf48da", "031f4e37-a15c-4d7b-8b1d-ec6704771078"]
+  },
+  "inboundSettlesThroughOwnFacilitator": { "attempted": 12, "succeeded": 12 },
+  "facilitatorGas": {
+    "capWeiBaseSepolia": "10000000000000000",
+    "spentWeiAtItsLastStart": "10571662818459",
+    "readAt": "2026-12-04T05:03:05Z",
+    "note": "The facilitator logs its cumulative figure only when it starts; about 0.1% of the cap was used then. One settle costs about 5e11 wei."
+  },
+  "notChecked": ["finality", "the HTTP status the Provider returned in the failed run", "whether the Provider's failure depends on how closely calls follow each other"]
+}
