@@ -65,7 +65,42 @@ export interface HireConfig {
   readonly quotesPerMinute: number;
   readonly retain: number;
   readonly trust: "mozilla" | "lab-fixture-ca";
+  /** The nested option (variant D, specs/delegated-d.md DU-1). Absent: off (the default). */
+  readonly delegated?: DelegatedHireConfig;
 }
+
+/**
+ * The nested option of `/hire` (variant D): the sponsored requester hires a top worker in delegated mode; the worker may
+ * ask it to hire ONE sub-worker from `childNames`. The requester resolves the sub-worker by ENS, runs and pays its calls
+ * with its own key and checks every payment against the sub-worker's budget and the root's before signing.
+ */
+export interface DelegatedHireConfig {
+  /** Top workers that may be hired in nested mode (each on the sponsor allowlist). */
+  readonly rootNames: readonly string[];
+  /** Configured sub-worker names (`checkHire`'s allowed names). */
+  readonly childNames: readonly string[];
+  /** One sub-worker per hire. */
+  readonly maxChildren: 1;
+  /**
+   * The fixed sub-worker budget stated in the fixed instruction. The worker sizes the child budget it asks for; the
+   * requester enforces the root's caps on every ancestor before signing, and the page flags a child whose caps differ.
+   */
+  readonly childBudget: { readonly maxCalls: number; readonly totalMaxAtomic: bigint; readonly perCallMaxAtomic: bigint };
+  readonly instruction: string;
+}
+
+/** The fixed task of a nested hire (built from configuration only; the visitor chooses no text the worker reads). */
+export function delegatedInstructionOf(childNames: readonly string[], childMaxCalls: number, childTotalAtomic: bigint): string {
+  const names = childNames.join(" or ");
+  return `Ask the requester to hire one sub-worker (${names}) for one of this task's paid APIs, with at most ${childMaxCalls} paid call${childMaxCalls === 1 ? "" : "s"} and a total budget of at most ${childTotalAtomic.toString()} in the asset's smallest unit. When it has answered, answer in two or three sentences and add one claim per value you state, quoting the value exactly as the sub-worker's call response gives it and citing that sub-worker's childTaskId and call number.`;
+}
+
+/** Shown wherever the nested option is shown, until the real nested run exists (the coordinator removes it). */
+export const DELEGATED_BEING_FINISHED = "Being finished: the nested option (variant D) is built and tested with doubles; the real nested run is not recorded yet.";
+
+/** What the nested option does, and does not, in one place (page, API, no-JavaScript view). */
+export const DELEGATED_HOW =
+  "Nested hire: the top worker may ask the requester to hire one sub-worker from the configured names. The requester resolves the sub-worker by ENS, runs and pays its calls with its own key, and checks every payment against the sub-worker's budget and the root's before signing. Nothing a worker holds can spend. One child level. A sub-worker's signed answer is attribution, not verification: only the calls the requester verified back a claim.";
 
 /** The fixed task the sponsored requester gives every hired worker. The visitor chooses no text the worker reads. */
 export const DEFAULT_INSTRUCTION =
@@ -120,6 +155,12 @@ function namesOf(env: Env, name: string): string[] | undefined {
  *   HIRE_RESOLVES_PER_HOUR            ENS look-ups everyone together may make an hour (default 600)
  *   HIRE_QUOTES_PER_MINUTE            quotes the sponsored requester asks the witness Router for (default 4)
  *   HIRE_RETAIN                       finished hires kept (default 50)
+ *   HIRE_DELEGATED_ENABLED=1          the nested option (variant D; default 0 = off)
+ *   HIRE_DELEGATED_NAMES              top workers hireable in nested mode (default: HIRE_DEFAULT_NAME; each sponsored)
+ *   HIRE_CHILD_NAMES                  comma-separated sub-worker names (required when nested is on)
+ *   HIRE_CHILD_MAX_CALLS              sub-worker calls the fixed instruction asks for (default 1; at most HIRE_MAX_CALLS)
+ *   HIRE_CHILD_TOTAL_MAX_ATOMIC       sub-worker total shown as the target (default HIRE_PER_CALL_MAX_ATOMIC; at most
+ *                                     HIRE_TOTAL_MAX_ATOMIC). Targets: the enforced limits are the root caps above.
  * The secret and access variables (`HIRE_ROUTER_*`, `HIRE_PAYER_PRIVATE_KEY`, `ENS_RPC_URL`) are read by
  * `hireRuntimeFromEnv`, never here.
  */
@@ -145,6 +186,7 @@ export function hireConfigOf(env: Env, live: { readonly publicOrigin: string; re
   // global hourly limit, the one-hire-at-a-time rule and the daily budget still bound what the page can spend.
   const perIpPerHour = intOf(env, "HIRE_PER_IP_PER_HOUR", 3, 1, 1000);
   const resolvesPerIpPerHour = intOf(env, "HIRE_RESOLVES_PER_IP_PER_HOUR", 30, 1, 100_000);
+  const delegated = delegatedConfigOf(env, { defaultName: normalized, sponsoredNames, maxCalls, perCallMaxAtomic, totalMaxAtomic });
   return {
     defaultName: normalized,
     sponsoredNames,
@@ -163,7 +205,25 @@ export function hireConfigOf(env: Env, live: { readonly publicOrigin: string; re
     quotesPerMinute: intOf(env, "HIRE_QUOTES_PER_MINUTE", 4, 1, 60),
     retain: intOf(env, "HIRE_RETAIN", 50, 1, 10_000),
     trust: live.trust,
+    ...(delegated === undefined ? {} : { delegated }),
   };
+}
+
+/** The nested option, or `undefined` when `HIRE_DELEGATED_ENABLED` is not `1` (off by default). */
+function delegatedConfigOf(env: Env, root: { readonly defaultName: string; readonly sponsoredNames: readonly string[]; readonly maxCalls: number; readonly perCallMaxAtomic: bigint; readonly totalMaxAtomic: bigint }): DelegatedHireConfig | undefined {
+  const flag = value(env, "HIRE_DELEGATED_ENABLED");
+  if (flag === undefined || flag === "0") return undefined;
+  if (flag !== "1") throw new ConfigError("HIRE_DELEGATED_ENABLED must be 0 or 1");
+  const rootNames = namesOf(env, "HIRE_DELEGATED_NAMES") ?? [root.defaultName];
+  if (!rootNames.every((name) => root.sponsoredNames.includes(name))) throw new ConfigError("HIRE_DELEGATED_NAMES must be on HIRE_SPONSORED_NAMES");
+  const childNames = namesOf(env, "HIRE_CHILD_NAMES") ?? [];
+  if (childNames.length === 0 || childNames.length > 8) throw new ConfigError("HIRE_DELEGATED_ENABLED=1 needs HIRE_CHILD_NAMES (one to eight normalized ENS names)");
+  if (childNames.some((name) => rootNames.includes(name))) throw new ConfigError("HIRE_CHILD_NAMES must not list a name of HIRE_DELEGATED_NAMES");
+  const maxCalls = intOf(env, "HIRE_CHILD_MAX_CALLS", 1, 1, root.maxCalls);
+  const totalMaxAtomic = atomicOf(env, "HIRE_CHILD_TOTAL_MAX_ATOMIC", root.perCallMaxAtomic.toString());
+  if (totalMaxAtomic > root.totalMaxAtomic) throw new ConfigError("HIRE_CHILD_TOTAL_MAX_ATOMIC must not exceed HIRE_TOTAL_MAX_ATOMIC");
+  const childBudget = { maxCalls, totalMaxAtomic, perCallMaxAtomic: totalMaxAtomic < root.perCallMaxAtomic ? totalMaxAtomic : root.perCallMaxAtomic };
+  return { rootNames, childNames, maxChildren: 1, childBudget, instruction: delegatedInstructionOf(childNames, maxCalls, totalMaxAtomic) };
 }
 
 /** Names (never values) of the variables `/hire` reads that must never appear in anything the service emits. */
@@ -295,8 +355,36 @@ export interface HireRequester {
   readonly connection?: WorkerConnection;
 }
 
+/** Everything one nested root hire needs: the same deps and options `hireEns` takes, plus the nested terms. */
+export interface DelegatedRunInput {
+  readonly deps: Parameters<typeof hireEns>[0];
+  readonly options: Parameters<typeof hireEns>[1];
+  /** The root's mandate (as written to `mandate.json`): the root terms are derived from it (`rootTermsOf`). */
+  readonly mandate: Mandate;
+  readonly childNames: readonly string[];
+  readonly maxChildren: number;
+  /** The execution transport of a child's own home (children run in `<root home>/children/<childTaskId>/`). */
+  readonly transportFor: (home: string) => RequesterTransport;
+  readonly requester: string;
+  readonly trust: "mozilla" | "lab-fixture-ca";
+}
+
+/**
+ * The requester side of a nested hire (lanes R1 and R2): ONE adapter, so `/hire` does not depend on how R1 and R2 are
+ * laid out. `run` is R1's `hireEns` with `delegation` (`rootTermsOf` + `BudgetTree.open` + `childPortsOf`); `verdict` is
+ * R2's `decideDelegatedTaskVerdict` over the root home (the task verdict with its `delegated` child section), read-only.
+ * Tests pass doubles; production uses `loadDelegatedRequester`.
+ */
+export interface DelegatedRequester {
+  run(input: DelegatedRunInput): Promise<{ readonly ok: true; readonly ended: string } | { readonly ok: false; readonly reason: string }>;
+  /** The delegated task verdict of the root home, or `undefined` when it cannot be decided (yet). Never writes. */
+  verdict(rootHome: string): unknown;
+}
+
 export interface HireDeskDeps {
   readonly config: HireConfig;
+  /** The nested option's requester side; absent: a nested hire is refused as `delegated_unavailable`. */
+  readonly delegatedRequester?: DelegatedRequester;
   readonly dataDir: string;
   readonly gate: HireGate;
   readonly resolve: EnsResolutionPort;
@@ -324,6 +412,8 @@ export interface RecentHire {
   readonly apis: readonly string[];
   readonly state: "running" | "done";
   readonly phase?: string;
+  /** A nested hire (variant D). */
+  readonly nested?: true;
   readonly result?: { readonly verifiedCalls: number; readonly paidCalls: number; readonly matchedQuotes: number; readonly claims: number; readonly answerSigned: boolean; readonly interrupted: boolean };
   readonly links: { readonly page: string; readonly api: string };
 }
@@ -341,6 +431,8 @@ interface JobMeta {
   readonly reserved: string;
   readonly contrast: "ens" | "local";
   readonly noCallName?: string;
+  /** A nested hire (variant D): the sub-worker names and count its terms allowed. No contrast is run for it. */
+  readonly delegated?: { readonly childNames: readonly string[]; readonly maxChildren: number };
 }
 
 interface PartOutcome {
@@ -424,7 +516,23 @@ export class HireDesk {
       rateLimits: { hires: this.#config.hires, resolves: this.#config.resolves },
       recentHires: "/api/hires",
       directory: this.#deps.directory === undefined ? { enabled: false } : { enabled: true, parent: this.#deps.directory.parent, api: "/api/hire/directory" },
+      ...(this.#config.delegated === undefined ? {} : { delegated: this.#delegatedInfo(this.#config.delegated) }),
       disclosures: HIRE_DISCLOSURES,
+    };
+  }
+
+  #delegatedInfo(option: DelegatedHireConfig): Record<string, unknown> {
+    return {
+      enabled: true,
+      available: this.#deps.delegatedRequester !== undefined,
+      rootNames: option.rootNames,
+      childNames: option.childNames,
+      maxChildren: option.maxChildren,
+      childBudget: { maxCalls: option.childBudget.maxCalls, totalMaxAtomic: option.childBudget.totalMaxAtomic.toString(), perCallMaxAtomic: option.childBudget.perCallMaxAtomic.toString() },
+      childBudgetNote: "The sub-worker budget the fixed task asks for: a target the worker sets in its hire request. The requester enforces this hire's caps (caps) on every payment of the worker and its sub-worker together, and the page flags a sub-worker whose caps exceed the target.",
+      instruction: option.instruction,
+      how: DELEGATED_HOW,
+      beingFinished: DELEGATED_BEING_FINISHED,
     };
   }
 
@@ -490,6 +598,15 @@ export class HireDesk {
     if (!Array.isArray(rawApis) || rawApis.length === 0 || rawApis.length > this.#config.maxApis || rawApis.some((entry) => typeof entry !== "string" || !API_ID.test(entry)) || new Set(rawApis).size !== rawApis.length) {
       return { ok: false, status: 400, error: "bad_apis", detail: `apis must list 1 to ${this.#config.maxApis} different API ids from GET /api/hire.` };
     }
+    // The nested option (variant D): explicit per hire, off unless configured; nothing is reserved for a refusal.
+    const rawDelegated = input["delegated"];
+    if (rawDelegated !== undefined && typeof rawDelegated !== "boolean") return { ok: false, status: 400, error: "bad_delegated", detail: "delegated must be true or false." };
+    const option = rawDelegated === true ? this.#config.delegated : undefined;
+    if (rawDelegated === true) {
+      if (option === undefined) return { ok: false, status: 400, error: "delegated_off", detail: "The nested option is not enabled on this service." };
+      if (!option.rootNames.includes(name)) return { ok: false, status: 403, error: "delegated_name_not_allowed", detail: `Nested hires start only with: ${option.rootNames.join(", ")}.` };
+      if (this.#deps.delegatedRequester === undefined) return { ok: false, status: 503, error: "delegated_unavailable", detail: "The nested option's requester code is not available on this service; nothing was started." };
+    }
     // Cheap refusals first (nothing fetched): busy, then the hire rate limit. Both are checked again after the
     // catalogue read, with no await between that re-check and the reservation (two POSTs at once: one wins).
     const refusal = this.#busyOrLimited(address);
@@ -503,11 +620,23 @@ export class HireDesk {
     const now = this.#now();
 
     const id = randomBytes(12).toString("hex");
-    const contrast = this.#config.noCallName === undefined ? "local" : "ens";
+    // A nested hire runs no contrast (its no-call copy would cite sub-worker calls it cannot have).
+    const contrast = this.#config.noCallName === undefined || option !== undefined ? "local" : "ens";
     // The whole cap of every hire that may run is held (the no-call worker's hire is a hire under the same mandate
-    // terms: it asks for no call, but a reservation never assumes what a worker will do).
+    // terms: it asks for no call, but a reservation never assumes what a worker will do). A nested hire holds the
+    // root's cap: the budget tree charges every sub-worker call to the root as well, so the root total bounds both.
     const reserved = this.#config.totalMaxAtomic * (contrast === "ens" ? 2n : 1n);
-    const meta: JobMeta = { version: "subetha-live-hire-v1", id, createdAt: new Date(now).toISOString(), name, apiIds: rawApis as string[], reserved: reserved.toString(), contrast, ...(this.#config.noCallName === undefined ? {} : { noCallName: this.#config.noCallName }) };
+    const meta: JobMeta = {
+      version: "subetha-live-hire-v1",
+      id,
+      createdAt: new Date(now).toISOString(),
+      name,
+      apiIds: rawApis as string[],
+      reserved: reserved.toString(),
+      contrast,
+      ...(contrast === "ens" && this.#config.noCallName !== undefined ? { noCallName: this.#config.noCallName } : {}),
+      ...(option === undefined ? {} : { delegated: { childNames: [...option.childNames], maxChildren: option.maxChildren } }),
+    };
     // The directory and its note exist before the reservation, so a restart can tell this reservation is a hire's.
     try {
       privateDir(this.#dir(id));
@@ -530,7 +659,7 @@ export class HireDesk {
       this.#running = undefined;
       this.#recentCache = undefined;
     });
-    return { ok: true, status: 202, body: { id, state: "running", links: { self: `/api/hire/${id}`, page: `/hire/${id}` }, next: `Read /api/hire/${id} until state is "done".` } };
+    return { ok: true, status: 202, body: { id, state: "running", ...(option === undefined ? {} : { mode: "nested" }), links: { self: `/api/hire/${id}`, page: `/hire/${id}` }, next: `Read /api/hire/${id} until state is "done".` } };
   }
 
   #busyOrLimited(address: string): DeskAnswer | undefined {
@@ -587,6 +716,7 @@ export class HireDesk {
         name: ENS_NAME.test(meta.name) ? meta.name : untrustedText(meta.name, 255),
         apis: meta.apiIds.filter((api) => typeof api === "string" && API_ID.test(api)).slice(0, 4),
         links: { page: `/hire/${meta.id}`, api: `/api/hire/${meta.id}` },
+        ...(meta.delegated === undefined ? {} : { nested: true as const }),
       };
       if (job !== undefined && job.phase !== "done") return { ...base, state: "running" as const, phase: job.phase };
       const view = readJson(path.join(this.#dir(meta.id), "view.json"), 2 * 1024 * 1024);
@@ -680,10 +810,18 @@ export class HireDesk {
       writePrivateJson(path.join(home, "mandate.json"), mandate.value);
       appendLedger(path.join(home, "ledger.jsonl"), { type: "mandate_created", taskId }, this.#now);
       const apis: HireApi[] = job.apis.map((api) => ({ id: api.id, description: api.description, target: { method: "GET", host: api.host, path: api.path } }));
-      const result = await hireEns(
-        { router: this.#gatedRouter(), lab: this.#deps.requester.lab, transport: this.#deps.requester.transportFor(home), resolve: this.#deps.resolve, connection, now: this.#now, sleep: this.#sleep, log: this.#log, commonOperator: true },
-        { home, handoffDir, trust: this.#config.trust, requester: this.#config.requesterId, name, resolved: resolved.worker, instruction: this.#config.instruction, apis, ...(this.#deps.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.#deps.idleTimeoutMs }) },
-      );
+      const delegated = part === "main" ? job.meta.delegated : undefined;
+      const instruction = delegated !== undefined && this.#config.delegated !== undefined ? this.#config.delegated.instruction : this.#config.instruction;
+      const deps: Parameters<typeof hireEns>[0] = { router: this.#gatedRouter(), lab: this.#deps.requester.lab, transport: this.#deps.requester.transportFor(home), resolve: this.#deps.resolve, connection, now: this.#now, sleep: this.#sleep, log: this.#log, commonOperator: true };
+      const options: Parameters<typeof hireEns>[1] = { home, handoffDir, trust: this.#config.trust, requester: this.#config.requesterId, name, resolved: resolved.worker, instruction, apis, ...(this.#deps.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.#deps.idleTimeoutMs }) };
+      let result: { readonly ok: true; readonly ended: string } | { readonly ok: false; readonly reason: string };
+      if (delegated !== undefined) {
+        const requester = this.#deps.delegatedRequester;
+        if (requester === undefined) return { error: "delegated_unavailable" };
+        result = await requester.run({ deps, options, mandate: mandate.value, childNames: delegated.childNames, maxChildren: delegated.maxChildren, transportFor: this.#deps.requester.transportFor, requester: this.#config.requesterId, trust: this.#config.trust });
+      } else {
+        result = await hireEns(deps, options);
+      }
       if (!result.ok) return { error: untrustedText(result.reason, 80) };
       return { ended: untrustedText(result.ended, 40) };
     } catch {
@@ -694,7 +832,7 @@ export class HireDesk {
   async #run(job: Job): Promise<void> {
     try {
       job.main = await this.#part(job, "main", job.meta.name);
-      if (job.meta.contrast === "ens" && job.meta.noCallName !== undefined && !this.#stopping) {
+      if (job.meta.contrast === "ens" && job.meta.noCallName !== undefined && job.meta.delegated === undefined && !this.#stopping) {
         job.phase = "contrast";
         job.contrast = await this.#part(job, "contrast", job.meta.noCallName);
       }
@@ -708,24 +846,7 @@ export class HireDesk {
   /** Settles the reservation to what the requester's ledgers say, and publishes the final view. */
   #close(meta: JobMeta, outcomes: { readonly main?: PartOutcome | undefined; readonly contrast?: PartOutcome | undefined }, interrupted = false): boolean {
     const held = BigInt(meta.reserved);
-    let spent = 0n;
-    let payment: "none" | "known" | "unknown" = "none";
-    for (const part of ["main", "contrast"] as const) {
-      const home = this.#home(meta.id, part);
-      let lines: LedgerLine[];
-      try {
-        lines = readLedger(path.join(home, "ledger.jsonl"));
-      } catch {
-        // A ledger that cannot be read: the whole reservation counts as spent, and the payment status is unknown.
-        spent = held;
-        payment = "unknown";
-        break;
-      }
-      spent += summarize(lines).consumed;
-      const ambiguity = paymentOf(lines);
-      if (ambiguity === "unknown" || (ambiguity === "known" && payment === "none")) payment = ambiguity;
-    }
-    if (spent > held) spent = held;
+    const { spent, payment } = this.#spentOf(meta.id, held);
     const view = this.#viewOf(meta, outcomes, "done", interrupted);
     const text = JSON.stringify(view);
     try {
@@ -798,21 +919,32 @@ export class HireDesk {
       this.#deps.gate.settleTask(id, held, "unknown");
       return;
     }
+    const { spent, payment } = this.#spentOf(id, held);
+    this.#deps.gate.settleTask(id, spent, payment);
+  }
+
+  /**
+   * What a hire committed, from the requester's own ledgers: each part's home and, for a nested hire, every sub-worker
+   * home under it (`children/<childTaskId>/ledger.jsonl`; a sub-worker's calls are in its own ledger). A ledger that
+   * cannot be read (or a children directory that cannot be listed) counts the whole reservation as spent, payment
+   * unknown. Never more than the reservation.
+   */
+  #spentOf(id: string, held: bigint): { readonly spent: bigint; readonly payment: "none" | "known" | "unknown" } {
     let spent = 0n;
     let payment: "none" | "known" | "unknown" = "none";
-    for (const part of ["main", "contrast"] as const) {
-      try {
-        const lines = readLedger(path.join(this.#home(id, part), "ledger.jsonl"));
-        spent += summarize(lines).consumed;
-        const each = paymentOf(lines);
-        if (each === "unknown" || (each === "known" && payment === "none")) payment = each;
-      } catch {
-        spent = held;
-        payment = "unknown";
-        break;
+    try {
+      for (const part of ["main", "contrast"] as const) {
+        for (const file of ledgerFilesOf(this.#home(id, part))) {
+          const lines = readLedger(file);
+          spent += summarize(lines).consumed;
+          const each = paymentOf(lines);
+          if (each === "unknown" || (each === "known" && payment === "none")) payment = each;
+        }
       }
+    } catch {
+      return { spent: held, payment: "unknown" };
     }
-    this.#deps.gate.settleTask(id, spent > held ? held : spent, payment);
+    return { spent: spent > held ? held : spent, payment };
   }
 
   /** `GET /api/hire/{id}`. */
@@ -848,9 +980,23 @@ export class HireDesk {
     // The main hire runs first; once the desk is past it (contrast, closing, done) it will not move any more.
     const mainMode: PartMode = state === "running" && phase === "main" ? "active" : "terminal";
     const contrastMode: PartMode = state !== "running" || phase === "closing" ? "terminal" : phase === "contrast" ? "active" : "waiting";
-    const main = partView(this.#home(meta.id, "main"), apis, this.#config.operatedNames, outcomes.main, mainMode);
+    let main = partView(this.#home(meta.id, "main"), apis, this.#config.operatedNames, outcomes.main, mainMode);
+    let delegated: Record<string, unknown> | undefined;
+    if (meta.delegated !== undefined) {
+      const rootHome = this.#home(meta.id, "main");
+      let verdict: unknown;
+      try {
+        verdict = existsSync(rootHome) ? this.#deps.delegatedRequester?.verdict(rootHome) : undefined;
+      } catch {
+        verdict = undefined;
+      }
+      main = withoutNestedAnswerText(withDelegatedClaims(main, verdict));
+      delegated = delegatedView({ rootHome, verdict, active: mainMode === "active", allowed: meta.delegated, ...(this.#config.delegated === undefined ? {} : { childBudget: this.#config.delegated.childBudget }), operated: this.#config.operatedNames });
+    }
     let contrast: Record<string, unknown>;
-    if (meta.contrast === "ens") {
+    if (meta.delegated !== undefined) {
+      contrast = { kind: "none", available: false, label: "No no-call contrast for a nested hire.", detail: "A nested hire runs no contrast: a no-call copy of the answer would cite sub-worker calls it never had." };
+    } else if (meta.contrast === "ens") {
       contrast = { kind: "ens", label: "Labelled no-call worker, found by its ENS name: it answers from memory and never asks for a paid call. Same task, same caps, same requester.", ...partView(this.#home(meta.id, "contrast"), apis, this.#config.operatedNames, outcomes.contrast, contrastMode) };
     } else {
       contrast = localContrast(this.#home(meta.id, "main"));
@@ -868,8 +1014,10 @@ export class HireDesk {
       }),
       caps: { maxCalls: this.#config.maxCalls, perCallMaxAtomic: this.#config.perCallMaxAtomic.toString(), totalMaxAtomic: this.#config.totalMaxAtomic.toString() },
       requester: { id: this.#config.requesterId, label: "Sponsored requester; team test funds", operatedBy: "SubEtha" },
-      instruction: this.#config.instruction,
+      instruction: meta.delegated !== undefined && this.#config.delegated !== undefined ? this.#config.delegated.instruction : this.#config.instruction,
+      ...(delegated === undefined ? {} : { mode: "nested" }),
       hire: main,
+      ...(delegated === undefined ? {} : { delegated }),
       contrast,
       disclosures: HIRE_DISCLOSURES,
       // Every /hire call runs through the witness, the worker is found by ENS, and SubEtha runs the requester too.
@@ -900,6 +1048,31 @@ export function independentCheckOf(requesterId: string, id: string, ensName: str
     answerText: "The answer text binds sha256 digests: of the acceptance text, of the worker's exact answer (hire.signedTexts.answer.answerSha256), of its claims (canonical JSON) and of the requester's supplied-results transcript. hire.answer.text is cleaned for display and may differ from the exact answer when it held control characters or was cut.",
     ...(ensName === undefined ? {} : { ens: independentEnsCommands(ensName) }),
   };
+}
+
+/** A sub-worker's task id (`childTaskIdOf`): the only names accepted under `<root home>/children/`. */
+const CHILD_TASK_ID = /^c-[0-9a-f]{32}$/;
+
+/** `<root home>/children/<childTaskId>`, or `undefined` for anything that is not a child task id (never a path). */
+export function childHomeIn(rootHome: string, childTaskId: unknown): string | undefined {
+  return typeof childTaskId === "string" && CHILD_TASK_ID.test(childTaskId) ? path.join(rootHome, "children", childTaskId) : undefined;
+}
+
+/**
+ * The ledgers of one requester home: its own and every sub-worker home's under `children/` (variant D). Throws when
+ * `children/` exists but cannot be listed, or holds an entry that is not a child task id (the caller then counts the
+ * whole reservation).
+ */
+export function ledgerFilesOf(home: string): string[] {
+  const files = [path.join(home, "ledger.jsonl")];
+  const children = path.join(home, "children");
+  if (!existsSync(children)) return files;
+  for (const entry of readdirSync(children).sort()) {
+    const child = childHomeIn(home, entry);
+    if (child === undefined) throw new Error("unexpected_child_entry");
+    files.push(path.join(child, "ledger.jsonl"));
+  }
+  return files;
 }
 
 function readMeta(file: string): JobMeta | undefined {
@@ -1135,6 +1308,199 @@ function callView(home: string, ledger: readonly LedgerLine[], callNumber: numbe
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// The nested hire (variant D): the tree, from the delegated task verdict and the requester's own child homes
+// ---------------------------------------------------------------------------------------------------------------
+
+const TASK_ID = /^(task-[0-9a-f]{24}|c-[0-9a-f]{32}|[A-Za-z0-9_-]{1,80})$/;
+const HOST = /^[A-Za-z0-9.-]{1,253}$/;
+const URL_PATH = /^\/[A-Za-z0-9._~\/-]{0,200}$/;
+
+const count = (item: unknown, max = 100_000): number => (typeof item === "number" && Number.isSafeInteger(item) && item >= 0 && item <= max ? item : 0);
+const digits = (item: unknown): string => (typeof item === "string" && DIGITS.test(item) ? item : "0");
+const codes = (items: unknown, max = 20): string[] => (Array.isArray(items) ? items.filter((item): item is string => typeof item === "string" && CODE.test(item)).slice(0, max) : []);
+
+function budgetView(item: unknown): Record<string, unknown> {
+  const b = isRecord(item) ? item : {};
+  return { totalAtomic: digits(b["total"]), perCallAtomic: digits(b["perCall"]), maxCalls: count(b["maxCalls"]), expiresAtMs: typeof b["expiresAtMs"] === "number" && Number.isSafeInteger(b["expiresAtMs"]) ? b["expiresAtMs"] : null };
+}
+
+/** One claim of a task verdict as shown (own call, or a sub-worker's call when it carries `childTaskId`). */
+function claimView(claim: Record<string, unknown>): Record<string, unknown> {
+  const child = typeof claim["childTaskId"] === "string" && CHILD_TASK_ID.test(claim["childTaskId"]) ? claim["childTaskId"] : null;
+  return {
+    text: untrustedText(claim["text"], 500),
+    callNumber: typeof claim["callNumber"] === "number" && Number.isSafeInteger(claim["callNumber"]) ? claim["callNumber"] : null,
+    quote: untrustedText(claim["quote"], 200),
+    status: str(claim["status"], CODE) ?? "unknown",
+    matched: claim["status"] === "backed",
+    source: child === null ? "own_call" : "sub_worker_call",
+    ...(child === null ? {} : { childTaskId: child }),
+  };
+}
+
+export interface DelegatedViewInput {
+  readonly rootHome: string;
+  /** R2's delegated task verdict (`decideDelegatedTaskVerdict`), as data: every field is checked here. */
+  readonly verdict: unknown;
+  /** Whether the root hire is still running (a child the journal shows running is then active). */
+  readonly active: boolean;
+  readonly allowed: { readonly childNames: readonly string[]; readonly maxChildren: number };
+  readonly childBudget?: DelegatedHireConfig["childBudget"];
+  readonly operated: readonly string[];
+}
+
+/**
+ * The nested part of a hire view: the budget tree (usage against caps per node), each sub-worker (its ENS snapshot from
+ * the requester's own hire record of it, the signature checks as attribution only, its calls step by step with tx
+ * links, its answer and claims as untrusted text), the refused hires, and what the delegated verdict found wrong.
+ * Rendered from the delegated verdict section and the child homes; nothing from a worker is trusted or made a link.
+ */
+export function delegatedView(input: DelegatedViewInput): Record<string, unknown> {
+  const base = {
+    how: DELEGATED_HOW,
+    beingFinished: DELEGATED_BEING_FINISHED,
+    allowed: {
+      childNames: input.allowed.childNames.filter((name) => ENS_NAME.test(name)),
+      maxChildren: input.allowed.maxChildren,
+      ...(input.childBudget === undefined ? {} : { childBudget: { maxCalls: input.childBudget.maxCalls, totalMaxAtomic: input.childBudget.totalMaxAtomic.toString(), perCallMaxAtomic: input.childBudget.perCallMaxAtomic.toString() } }),
+    },
+    attribution: "A sub-worker's signed answer is attribution, not verification: its signature says only that the key its ENS name resolved to when hired wrote that answer. Only calls the requester paid for and verified itself back a claim.",
+  };
+  const verdict = isRecord(input.verdict) ? input.verdict : undefined;
+  const section = isRecord(verdict?.["delegated"]) ? (verdict!["delegated"] as Record<string, unknown>) : undefined;
+  if (section === undefined) return { ...base, available: false, detail: "The requester has no delegated verdict for this hire yet (nothing has been hired under it, or its records cannot be read)." };
+  const treeRaw = isRecord(section["tree"]) ? section["tree"] : undefined;
+  const nodes = Array.isArray(treeRaw?.["nodes"]) ? (treeRaw!["nodes"] as unknown[]).filter(isRecord).slice(0, 8) : [];
+  const tree =
+    treeRaw === undefined
+      ? null
+      : {
+          nodes: nodes.map((node) => {
+            const used = isRecord(node["used"]) ? node["used"] : {};
+            const depth = count(node["depth"], 8);
+            return {
+              taskId: str(node["taskId"], TASK_ID) ?? "",
+              parentTaskId: str(node["parentTaskId"], TASK_ID) ?? null,
+              depth,
+              role: depth === 0 ? "root" : "sub_worker",
+              caps: budgetView(node["caps"]),
+              used: { consumedAtomic: digits(used["consumed"]), calls: count(used["calls"]), children: count(used["children"]) },
+            };
+          }),
+        };
+  const children = (Array.isArray(section["children"]) ? (section["children"] as unknown[]) : []).filter(isRecord).slice(0, 4).map((child) => childView(input, child));
+  const refusedHires = (Array.isArray(section["refusedHires"]) ? (section["refusedHires"] as unknown[]) : []).filter(isRecord).slice(0, 8).map((entry) => ({ parentTaskId: str(entry["parentTaskId"], TASK_ID) ?? "", seq: count(entry["seq"]), reason: str(entry["reason"], CODE) ?? "refused", note: "Refused before anything was resolved or signed for it." }));
+  const claims = (Array.isArray(verdict!["claims"]) ? (verdict!["claims"] as unknown[]) : []).filter(isRecord).slice(0, 20).map(claimView);
+  return {
+    ...base,
+    available: true,
+    rootTaskId: str(section["rootTaskId"], TASK_ID) ?? "",
+    tree,
+    children,
+    refusedHires,
+    problems: codes(section["problems"]),
+    citedSubWorkerCalls: { claims: claims.filter((claim) => claim["source"] === "sub_worker_call").length, matched: claims.filter((claim) => claim["source"] === "sub_worker_call" && claim["matched"] === true).length },
+  };
+}
+
+function childView(input: DelegatedViewInput, child: Record<string, unknown>): Record<string, unknown> {
+  const childTaskId = str(child["childTaskId"], CHILD_TASK_ID);
+  const home = childHomeIn(input.rootHome, childTaskId);
+  const status = child["status"] === "answered" || child["status"] === "no_answer" || child["status"] === "running" ? child["status"] : "unknown";
+  const mode: PartMode = status === "running" && input.active ? "active" : "terminal";
+  // The ENS snapshot the requester recorded when it hired the sub-worker (its own hire record of the child's home).
+  const record = home === undefined ? undefined : readHire(home);
+  const worker = isRecord(record?.worker) && record.worker.kind === "ens" ? record.worker : undefined;
+  let workerView: Record<string, unknown> | undefined;
+  try {
+    workerView = worker === undefined ? undefined : { ...snapshotView(worker, { pinnedAddress: worker.pinnedAddress }), operatedBySubEtha: input.operated.includes(worker.ensName) };
+  } catch {
+    workerView = undefined;
+  }
+  let ledger: LedgerLine[] = [];
+  try {
+    ledger = home === undefined ? [] : readLedger(path.join(home, "ledger.jsonl"));
+  } catch {
+    ledger = [];
+  }
+  const snapshot = isRecord(child["snapshot"]) ? child["snapshot"] : undefined;
+  const attribution = isRecord(child["attribution"]) ? child["attribution"] : {};
+  const answer = isRecord(child["answer"]) ? child["answer"] : {};
+  const summary = isRecord(child["summary"]) ? child["summary"] : {};
+  const budget = isRecord(child["budget"]) ? child["budget"] : {};
+  const used = isRecord(budget["used"]) ? budget["used"] : {};
+  const caps = budgetView(budget["caps"]);
+  const configured = input.childBudget;
+  const calls = (Array.isArray(child["calls"]) ? (child["calls"] as unknown[]) : []).filter(isRecord).slice(0, 8).map((call) => {
+    const callNumber = typeof call["callNumber"] === "number" && Number.isSafeInteger(call["callNumber"]) && call["callNumber"] > 0 ? call["callNumber"] : undefined;
+    const api = isRecord(call["api"]) ? call["api"] : {};
+    const host = str(api["host"], HOST);
+    const apiPath = str(api["path"], URL_PATH);
+    return {
+      callNumber: callNumber ?? null,
+      ...(host === undefined || apiPath === undefined ? {} : { url: `https://${host}${apiPath}` }),
+      ...(home === undefined || callNumber === undefined ? { verified: { state: call["verified"] === true ? "pass" : "fail" } } : callView(home, ledger, callNumber, mode)),
+    };
+  });
+  const ensName = typeof child["ensName"] === "string" && ENS_NAME.test(child["ensName"]) ? child["ensName"] : untrustedText(child["ensName"], 255);
+  return {
+    childTaskId: childTaskId ?? "",
+    parentTaskId: str(child["parentTaskId"], TASK_ID) ?? "",
+    parentSeq: count(child["parentSeq"]),
+    ensName,
+    status,
+    reason: str(child["reason"], CODE) ?? null,
+    ...(workerView === undefined ? {} : { worker: workerView }),
+    snapshot:
+      snapshot === undefined
+        ? null
+        : { address: str(snapshot["address"], ADDRESS) ?? null, block: str(snapshot["block"], BLOCK) ?? null, blockHash: str(snapshot["blockHash"], HASH) ?? null, links: ensLinks({ ensName, address: snapshot["address"], blockNumber: snapshot["block"] }) },
+    attribution: { acceptanceValid: attribution["acceptanceValid"] === true, answerSignatureValid: attribution["answerSignatureValid"] === true, meaning: "Attribution only: the signature says which key wrote this, not that it is true." },
+    answer: answer["present"] === true ? { present: true, untrusted: true, text: untrustedText(answer["text"], 4000, true) } : { present: false },
+    claims: (Array.isArray(child["claims"]) ? (child["claims"] as unknown[]) : []).filter(isRecord).slice(0, 20).map(claimView),
+    calls,
+    summary: { reservedCalls: count(summary["paidCalls"]), verifiedCalls: count(summary["verifiedCalls"]), committedAtomic: digits(summary["consumed"]) },
+    budget: {
+      caps,
+      used: { consumedAtomic: digits(used["consumed"]), calls: count(used["calls"]) },
+      ...(configured === undefined ? {} : { withinConfigured: caps["maxCalls"] as number <= configured.maxCalls && BigInt(caps["totalAtomic"] as string) <= configured.totalMaxAtomic && BigInt(caps["perCallAtomic"] as string) <= configured.perCallMaxAtomic }),
+    },
+    problems: codes(child["problems"]),
+  };
+}
+
+/**
+ * In a nested hire the worker signs the 7.2 text over the DELEGATED claims and supplied digests (child-result rows
+ * included), which `signedTextsOf` does not rebuild: the answer text is withheld rather than shown as something the
+ * worker did not sign. The signature and the requester's own check of it stay; the acceptance text is unchanged.
+ */
+export function withoutNestedAnswerText(part: Record<string, unknown>): Record<string, unknown> {
+  const signed = isRecord(part["signedTexts"]) ? part["signedTexts"] : undefined;
+  const answer = isRecord(signed?.["answer"]) ? (signed!["answer"] as Record<string, unknown>) : undefined;
+  if (signed === undefined || answer === undefined) return part;
+  return {
+    ...part,
+    signedTexts: {
+      ...signed,
+      answer: { text: null, signature: answer["signature"], validByRequester: answer["validByRequester"], detail: "Nested hire: the signed answer text covers the sub-worker results the requester supplied (delegated digests); this page does not rebuild it yet. The requester checked the signature against those digests." },
+    },
+  };
+}
+
+/** The root's claims and quote counts from the delegated verdict (a claim citing a sub-worker call is checked there). */
+function withDelegatedClaims(part: Record<string, unknown>, verdict: unknown): Record<string, unknown> {
+  if (!isRecord(verdict) || !Array.isArray(verdict["claims"])) return part;
+  const claims = (verdict["claims"] as unknown[]).filter(isRecord).slice(0, 20).map(claimView);
+  const summary = isRecord(verdict["summary"]) ? verdict["summary"] : {};
+  const previous = isRecord(part["summary"]) ? part["summary"] : {};
+  return {
+    ...part,
+    claims,
+    summary: { ...previous, claims: count(summary["claims"]), matchedQuotes: count(summary["backedClaims"]), quotes: untrustedText(summary["quotes"], 30), uncheckedSentences: count(summary["uncheckedSentences"]) },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The no-JavaScript rendering
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1192,12 +1558,51 @@ export function hireNoscript(view: unknown): string {
   if (summary !== undefined) row("Quotes and calls", `${escapeHtml(summary["matchedQuotes"])} of ${escapeHtml(summary["claims"])} quotes matched (${escapeHtml(summary["quotes"])}); calls: ${escapeHtml(summary["reservedCalls"])} reserved, ${escapeHtml(summary["paidCalls"])} paid as the Router confirmed, ${escapeHtml(summary["verifiedCalls"])} verified`);
   const spending = isRecord(part["spending"]) ? part["spending"] : undefined;
   if (spending?.["committedAtomic"] !== undefined) row("Committed against the cap (requester's ledger)", `${escapeHtml(spending["committedAtomic"])} smallest units of test USDC. ${escapeHtml(SPENDING_NOTE)}`);
+  if (isRecord(v["delegated"])) delegatedNoscriptRows(v["delegated"], row);
   const contrast = isRecord(v["contrast"]) ? v["contrast"] : {};
   const contrastSummary = isRecord(contrast["summary"]) ? contrast["summary"] : undefined;
   const contrastAnswer = isRecord(contrast["answer"]) ? contrast["answer"] : undefined;
   row("No-call contrast", `${escapeHtml(contrast["label"])}${contrastAnswer?.["present"] === true ? ` Its answer (untrusted text): ${escapeHtml(contrastAnswer["text"])}` : ""}${contrastSummary === undefined ? "" : ` Quotes matched: ${escapeHtml(contrastSummary["matchedQuotes"])} of ${escapeHtml(contrastSummary["claims"])}; calls reserved: ${escapeHtml(contrastSummary["reservedCalls"])}.`}`);
   row("As JSON", `<a href="/api/hire/${escapeHtml(isHireId(String(v["id"])) ? v["id"] : "")}">/api/hire/${escapeHtml(isHireId(String(v["id"])) ? v["id"] : "")}</a>`);
   return `<noscript><section class="panel"><h2>Hire ${escapeHtml(v["id"])}</h2><p>This page updates itself with JavaScript. Without it, this is the hire as the service has it right now (reload to see it change):</p><ul>${rows.join("")}</ul></section></noscript>`;
+}
+
+/** The nested part of a hire as escaped rows (the budget tree, each sub-worker and its calls, refused hires). */
+function delegatedNoscriptRows(d: Record<string, unknown>, row: (label: string, html: string) => void): void {
+  row("Nested hire (variant D)", `${escapeHtml(d["how"])} <em>${escapeHtml(d["beingFinished"])}</em>`);
+  if (d["available"] !== true) {
+    row("Sub-workers", escapeHtml(d["detail"]));
+    return;
+  }
+  const tree = isRecord(d["tree"]) && Array.isArray(d["tree"]["nodes"]) ? (d["tree"]["nodes"] as unknown[]).filter(isRecord) : [];
+  for (const node of tree) {
+    const caps = isRecord(node["caps"]) ? node["caps"] : {};
+    const used = isRecord(node["used"]) ? node["used"] : {};
+    // Labels are plain text (`row` escapes them); values are escaped here.
+    row(`Budget of the ${node["role"] === "root" ? "root" : "sub-worker"} ${String(node["taskId"] ?? "")}`, `used ${escapeHtml(used["consumedAtomic"])} of ${escapeHtml(caps["totalAtomic"])} smallest units, ${escapeHtml(used["calls"])} of ${escapeHtml(caps["maxCalls"])} calls, per call at most ${escapeHtml(caps["perCallAtomic"])}`);
+  }
+  const children = Array.isArray(d["children"]) ? (d["children"] as unknown[]).filter(isRecord) : [];
+  for (const child of children) {
+    const snapshot = isRecord(child["snapshot"]) ? child["snapshot"] : {};
+    const links = isRecord(snapshot["links"]) ? snapshot["links"] : {};
+    const attribution = isRecord(child["attribution"]) ? child["attribution"] : {};
+    row(
+      `Sub-worker ${String(child["ensName"] ?? "")} (hire seq ${String(child["parentSeq"] ?? "")})`,
+      `task <code>${escapeHtml(child["childTaskId"])}</code>, ${escapeHtml(child["status"])}${child["reason"] === null || child["reason"] === undefined ? "" : ` (${escapeHtml(child["reason"])})`}; address record <code>${escapeHtml(snapshot["address"])}</code> at block ${escapeHtml(snapshot["block"])} ${safeLink(links["address"], "Etherscan")} ${safeLink(links["block"], "block")}; acceptance signature ${attribution["acceptanceValid"] === true ? "valid" : "not valid"}, answer signature ${attribution["answerSignatureValid"] === true ? "valid" : "not valid"} (attribution only)`,
+    );
+    const calls = Array.isArray(child["calls"]) ? (child["calls"] as unknown[]).filter(isRecord) : [];
+    for (const call of calls) {
+      const paid = isRecord(call["paid"]) ? call["paid"] : {};
+      const stateOf = (key: string): string => escapeHtml(isRecord(call[key]) ? (call[key] as Record<string, unknown>)["state"] : "");
+      row(`Sub-worker call ${String(call["callNumber"] ?? "")}`, `paid ${stateOf("paid")}, witnessed ${stateOf("witnessed")}, verified ${stateOf("verified")} ${safeLink(paid["inboundTx"], "requester → Router tx")} ${safeLink(paid["outboundTx"], "Router credential → API tx")}`);
+    }
+    const answer = isRecord(child["answer"]) ? child["answer"] : {};
+    if (answer["present"] === true) row("Sub-worker's answer (untrusted text)", escapeHtml(answer["text"]));
+  }
+  const refused = Array.isArray(d["refusedHires"]) ? (d["refusedHires"] as unknown[]).filter(isRecord) : [];
+  for (const entry of refused) row(`Refused hire (seq ${String(entry["seq"] ?? "")})`, escapeHtml(entry["reason"]));
+  const cited = isRecord(d["citedSubWorkerCalls"]) ? d["citedSubWorkerCalls"] : {};
+  row("Claims citing sub-worker calls", `${escapeHtml(cited["matched"])} of ${escapeHtml(cited["claims"])} matched a response the requester verified itself`);
 }
 
 /** The recent hires as plain HTML for `/hire` without JavaScript: only this service's own paths are links. */
@@ -1277,8 +1682,11 @@ export async function hireDeskFromEnv(env: Env, config: HireConfig, live: { read
     directoryConfig === undefined
       ? undefined
       : new HireDirectory({ config: directoryConfig, chain: directoryChainFromEnv(env), resolve: ens.resolve, sponsoredNames: config.sponsoredNames, operatedNames: config.operatedNames, text: { untrustedText, ensLinks } });
+  // The nested option (off by default): R1's and R2's code through one adapter. Missing code: the option says so.
+  const delegatedRequester = config.delegated === undefined ? undefined : await loadDelegatedRequester(live.log);
   return new HireDesk({
     config,
+    ...(delegatedRequester === undefined ? {} : { delegatedRequester }),
     dataDir: live.dataDir,
     gate: live.gate,
     resolve: ens.resolve,
@@ -1289,6 +1697,76 @@ export async function hireDeskFromEnv(env: Env, config: HireConfig, live: { read
     log: live.log,
   });
 }
+
+/** R1's whole delegated answer (`delegated-answer.json`, every claim incl. those citing a child call). */
+export const DELEGATED_ANSWER_VERSION = "subetha-delegated-answer-v1";
+
+/**
+ * The root worker's whole answer for the delegated verdict: R1 keeps the claims citing a sub-worker's call only in
+ * `delegated-answer.json` (`worker-answer.json` holds the own claims). Returned in the `AgentAnswer` envelope R2's
+ * `parseDelegatedAgentAnswer` reads; falls back to `worker-answer.json` when there is no delegated answer file.
+ */
+export function delegatedAnswerOf(rootHome: string): unknown {
+  const whole = readJson(path.join(rootHome, "delegated-answer.json"), 128 * 1024);
+  if (isRecord(whole) && whole["version"] === DELEGATED_ANSWER_VERSION) return { ...whole, version: AGENT_ANSWER_VERSION };
+  return readJson(path.join(rootHome, "worker-answer.json"), 64 * 1024);
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * The production `DelegatedRequester`: R1's nested hire (`rootTermsOf`, `BudgetTree.open`, `ensHireSeam` +
+ * `childPortsOf`, `hireEns` with `delegation`) and R2's `decideDelegatedTaskVerdict`, loaded at start. Returns
+ * `undefined` (the option then refuses as `delegated_unavailable`) when that code is not in this build.
+ *
+ * TODO(integration, lane U): once R1 (`task/delegated-d-r1`) and R2 (`task/delegated-d-r2`) are merged into
+ * `task/delegated-d`, replace the computed-specifier imports below with static imports and drop the `any` casts; the
+ * call shapes are the ones in specs/delegated-d.md 3.5 and R1's `requester-mcp/src/core.ts` (`hireEns` input).
+ */
+export async function loadDelegatedRequester(log: (line: string) => void = () => undefined): Promise<DelegatedRequester | undefined> {
+  // Computed specifiers: this file must type-check without R1/R2 in the tree (they are other lanes' files).
+  const specifiers = {
+    hire: "../../agents/requester/src/hire.js",
+    hireEns: "../../agents/requester/src/hire-ens.js",
+    tree: "../../agents/requester/src/budget-tree.js",
+    verdict: "../../agents/requester/src/child-verdict.js",
+    taskVerdict: "../../agents/requester/src/task-verdict.js",
+    planCall: "../../agents/requester/src/plan-call.js",
+  };
+  let mods: Record<keyof typeof specifiers, any>;
+  try {
+    const entries = await Promise.all(Object.entries(specifiers).map(async ([key, spec]) => [key, await import(spec)] as const));
+    mods = Object.fromEntries(entries) as Record<keyof typeof specifiers, any>;
+  } catch {
+    log("live: hire: the nested option's requester code is not in this build; nested hires are refused");
+    return undefined;
+  }
+  const needed = [mods.hire.rootTermsOf, mods.tree.BudgetTree?.open, mods.hireEns.ensHireSeam, mods.hireEns.childPortsOf, mods.hireEns.hireEns, mods.verdict.decideDelegatedTaskVerdict, mods.verdict.parseDelegatedAgentAnswer, mods.taskVerdict.recordedCalls, mods.planCall.loadMandate];
+  if (needed.some((fn) => typeof fn !== "function")) {
+    log("live: hire: the nested option's requester code is incomplete in this build; nested hires are refused");
+    return undefined;
+  }
+  return {
+    run: async (input) => {
+      const { transport: _transport, ...seamDeps } = input.deps as any;
+      const seam = mods.hireEns.ensHireSeam({ ...seamDeps, transportFor: input.transportFor, requester: input.requester, ...(input.options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.options.idleTimeoutMs }) });
+      const delegation = {
+        terms: mods.hire.rootTermsOf(input.mandate, { maxChildren: input.maxChildren, childNames: input.childNames }),
+        tree: mods.tree.BudgetTree.open(input.options.home, input.deps.now ?? Date.now),
+        allowedNames: input.childNames,
+        children: mods.hireEns.childPortsOf(seam, input.trust),
+      };
+      return mods.hireEns.hireEns(input.deps, { ...input.options, delegation });
+    },
+    verdict: (rootHome) => {
+      const mandate = mods.planCall.loadMandate(rootHome);
+      if (mandate === undefined) return undefined;
+      const ledger = readLedger(path.join(rootHome, "ledger.jsonl"));
+      const parsed = mods.verdict.parseDelegatedAgentAnswer(delegatedAnswerOf(rootHome));
+      return mods.verdict.decideDelegatedTaskVerdict({ mandate, ledger, calls: mods.taskVerdict.recordedCalls(rootHome, ledger), ...(parsed.ok ? { answer: parsed.value } : {}), witness: { ensWorker: true, commonOperator: true }, rootHome });
+    },
+  };
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 /** The local labelled no-call worker: the hired worker's answer and claims, with no call, judged by the same rules. */
 function localContrast(mainHome: string): Record<string, unknown> {

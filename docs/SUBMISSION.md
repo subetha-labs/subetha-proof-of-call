@@ -64,6 +64,20 @@ subregistry's events, not from a list) and the recent live hires.
 
 What this does and does not prove is stated once, [below](#what-this-does-and-does-not-prove).
 
+### Sub-workers (variant D) — being finished
+
+**Being finished:** built and tested with doubles; the real nested run is not recorded yet.
+
+`poc serve` is an always-on requester program on the user's own machine (not an LLM). It checks each worker request
+against the mandate and signs the payment with the user's key, so the commander's session can be closed while the
+task goes on. A worker can ask the requester to hire a sub-worker found by its ENS name
+(`worker-01.subetha-agents.eth`); the requester resolves it at a pinned block, runs and pays its calls itself, and
+checks the whole budget tree (the sub-worker's budget and every ancestor's) before every signature. It stays
+non-custodial, with no delegated spending: nothing a worker holds can spend, and SubEtha holds no prepaid balance. One
+child level; a sub-worker's signed answer is attribution, and only calls the requester verified back a claim.
+Future work, not built: worker-generated per-order keys with a sealed envelope to the requester; ERC-7710 delegation
+of spending authority.
+
 ### What this does and does not prove
 
 To a requester **who trusts SubEtha's witness**, the record proves that each verified call went to the mandated API
@@ -119,8 +133,9 @@ does not prove".
 Paying for access is not evidence that the call happened. Proof of Call gives the hiring agent bounded spending
 authority up front, an agent identity it can check before paying, and afterwards a record on its own side. You
 authorize a mandate once; requester software checks and signs each call, so the model does not approve each payment
-(the requester service must stay online). Next, after the hackathon: delegated task budgets held at the Router, so
-requesters can be offline and workers can hire sub-workers with narrowed budgets.
+(the requester service must stay online). Being finished: `poc serve` as that always-on requester, letting workers
+hire one level of sub-workers under the same budget tree. Next, after the hackathon: worker-generated keys with a
+sealed envelope, and ERC-7710 delegation.
 
 ### Usability
 

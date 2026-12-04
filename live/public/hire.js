@@ -170,6 +170,15 @@
     if (!$("name").value) $("name").value = data.defaultName;
     $("instruction").textContent = "“" + data.instruction + "”";
     $("caps").textContent = "Fixed caps: at most " + data.caps.maxCalls + " paid calls, " + units(data.caps.perCallMaxAtomic) + " per call including the Router's fee, " + units(data.caps.totalMaxAtomic) + " per hire. The worker can only name an API from this list; it cannot set an amount, a URL or a header.";
+    // The nested option (variant D): shown only when the service has it on.
+    var nested = data.delegated;
+    $("nested-box").hidden = !(nested && nested.enabled);
+    if (nested && nested.enabled) {
+      var budget = nested.childBudget || {};
+      $("nested-how").textContent = " Sub-worker from: " + (nested.childNames || []).join(", ") + " · the fixed task asks for a sub-worker budget of " + budget.maxCalls + " paid call(s), " + units(budget.totalMaxAtomic) + " (a target the agent sets; what the requester enforces is this hire's caps, on every payment of the agent and the sub-worker together). " + (nested.how || "");
+      $("nested-note").textContent = (nested.beingFinished || "") + (nested.available ? "" : " Not available on this service right now.") + " Nested hires start with: " + (nested.rootNames || []).join(", ") + ". The task then is: “" + nested.instruction + "”";
+      $("nested").disabled = !nested.available;
+    }
     var apis = $("apis");
     apis.textContent = "";
     (data.apis || []).forEach(function (api, index) {
@@ -251,7 +260,9 @@
     $("hire-error").hidden = true;
     if (apis.length === 0) { showError($("hire-error"), { detail: "Choose at least one paid API." }); return; }
     $("hire").disabled = true;
-    send("POST", "/api/hire", { name: resolvedName, apis: apis }).then(function (answer) {
+    var body = { name: resolvedName, apis: apis };
+    if (!$("nested-box").hidden && $("nested").checked) body.delegated = true;
+    send("POST", "/api/hire", body).then(function (answer) {
       $("hire").disabled = false;
       if (answer.status !== 202) { showError($("hire-error"), answer.body); showWatch(answer.body); return; }
       $("hire-watch").hidden = true;
@@ -332,13 +343,107 @@
         li.appendChild(el("span", "badge " + (claim.matched ? "pass" : "fail"), claim.matched ? "QUOTE MATCHED" : String(claim.status).replace(/_/g, " ").toUpperCase()));
         var text = el("span");
         text.appendChild(el("span", null, claim.text));
-        text.appendChild(el("small", "meta", " quote “" + claim.quote + "” from call " + claim.callNumber));
+        text.appendChild(el("small", "meta", " quote “" + claim.quote + "” from " + (claim.source === "sub_worker_call" ? "sub-worker " + short(claim.childTaskId) + " call " : "call ") + claim.callNumber));
         li.appendChild(text);
         table.appendChild(li);
       });
       node.appendChild(table);
     }
     if (part.spending && part.spending.fromRequesterLedger) node.appendChild(el("p", "meta", "Requester's ledger: " + units(part.spending.committedAtomic) + " over " + part.spending.reservedCalls + " reserved call(s). " + (part.spending.note || "")));
+  }
+
+  // ------------------------------------------------------------------ the nested hire (variant D)
+  function claimsList(claims) {
+    var list = el("ul", "claims");
+    (claims || []).forEach(function (claim) {
+      var li = el("li");
+      li.appendChild(el("span", "badge " + (claim.matched ? "pass" : "fail"), claim.matched ? "QUOTE MATCHED" : String(claim.status).replace(/_/g, " ").toUpperCase()));
+      var text = el("span");
+      text.appendChild(el("span", null, claim.text));
+      text.appendChild(el("small", "meta", " quote “" + claim.quote + "” from call " + claim.callNumber));
+      li.appendChild(text);
+      list.appendChild(li);
+    });
+    return list;
+  }
+  function usage(used, caps) {
+    return "used " + units(used.consumedAtomic) + " of " + units(caps.totalAtomic) + " · " + used.calls + " of " + caps.maxCalls + " call(s) · at most " + units(caps.perCallAtomic) + " per call";
+  }
+  function renderTree(d, active) {
+    var box = $("tree");
+    box.textContent = "";
+    $("tree-box").hidden = false;
+    $("tree-how").textContent = (d.how || "") + " " + (d.beingFinished || "");
+    if (!d.available) { box.appendChild(el("p", "meta", d.detail || "No sub-worker yet.")); return; }
+    // Budget tree: usage against caps for every node, from the requester's journal.
+    var nodes = (d.tree && d.tree.nodes) || [];
+    if (nodes.length) {
+      box.appendChild(el("h4", null, "Budget tree (the requester checks every node of the path before each signature)"));
+      var list = el("ul", "tree-nodes");
+      nodes.forEach(function (node) {
+        var li = el("li", node.role === "root" ? "tree-root" : "tree-sub");
+        li.appendChild(el("span", "badge " + (node.role === "root" ? "paid" : "none"), node.role === "root" ? "ROOT" : "SUB-WORKER"));
+        li.appendChild(el("code", null, short(node.taskId)));
+        li.appendChild(el("span", "meta", " " + usage(node.used, node.caps) + (node.role === "root" ? " · " + node.used.children + " sub-worker(s)" : "")));
+        list.appendChild(li);
+      });
+      box.appendChild(list);
+    } else if (d.tree === null) box.appendChild(el("p", "meta", "The budget journal could not be read."));
+    (d.children || []).forEach(function (child) {
+      var card = el("article", "tree-child");
+      card.appendChild(el("h4", null, "Sub-worker " + child.ensName));
+      card.appendChild(el("p", "meta", "Asked for by the agent at its request " + child.parentSeq + " · task " + child.childTaskId + " · " + String(child.status).replace(/_/g, " ") + (child.reason ? " (" + child.reason + ")" : "")));
+      var facts = el("dl", "facts");
+      if (child.worker) recordsInto(facts, child.worker);
+      else if (child.snapshot) {
+        fact(facts, "Address record when hired", el("code", null, child.snapshot.address || "not resolved"), [link(child.snapshot.links && child.snapshot.links.address, "Etherscan")]);
+        fact(facts, "Read at block", el("code", null, child.snapshot.block || ""), [link(child.snapshot.links && child.snapshot.links.block, "Etherscan")]);
+      } else fact(facts, "ENS snapshot", "not resolved (no identity is invented)");
+      fact(facts, "Signature checks (attribution only)", inline([
+        el("span", "badge " + (child.attribution.acceptanceValid ? "pass" : "none"), child.attribution.acceptanceValid ? "ACCEPTANCE SIGNED" : "ACCEPTANCE NOT SIGNED"),
+        el("span", "badge " + (child.attribution.answerSignatureValid ? "pass" : "none"), child.attribution.answerSignatureValid ? "ANSWER SIGNED" : "ANSWER NOT SIGNED"),
+        child.attribution.meaning,
+      ]));
+      var budget = child.budget || {};
+      fact(facts, "Budget (charged to the root too)", usage(budget.used, budget.caps) + (budget.withinConfigured === false ? " · larger than this page's sub-worker budget (still inside the root's caps)" : ""));
+      card.appendChild(facts);
+      var calls = el("ol", "timeline");
+      (child.calls || []).forEach(function (call) {
+        var sub = el("ol", "substeps");
+        var row = function (label, step, extra) { if (!step) return; var li = el("li"); li.appendChild(badge(step.state)); li.appendChild(el("span", null, label)); (extra || []).forEach(function (node) { if (node) { li.appendChild(document.createTextNode(" ")); li.appendChild(node); } }); sub.appendChild(li); };
+        if (call.policy) row("Policy and tree check" + (call.policy.totalAtomic ? " · reserved " + units(call.policy.totalAtomic) : ""), call.policy);
+        if (call.paid) row("Paid" + (call.paid.routerOutcome ? " (" + call.paid.routerOutcome + ")" : ""), call.paid, [link(call.paid.inboundTx, "requester → Router tx"), link(call.paid.outboundTx, "Router's credential → API tx")]);
+        if (call.witnessed) row("Witnessed" + (call.witnessed.executionState ? " (" + call.witnessed.executionState + ")" : ""), call.witnessed);
+        row("Verified by the requester" + (call.verified && call.verified.reason ? ": " + call.verified.reason : ""), call.verified);
+        var overall = call.verified && call.verified.state === "pass" ? "pass" : call.verified && call.verified.state === "fail" ? "fail" : active ? "running" : (call.verified || {}).state;
+        item(calls, "Sub-worker call " + call.callNumber + (call.url ? " (GET " + call.url + ")" : ""), overall, [sub]);
+      });
+      if (!(child.calls || []).length) item(calls, "No paid call", child.status === "running" && active ? "running" : "none", []);
+      card.appendChild(calls);
+      if (child.answer && child.answer.present) {
+        var quote = el("blockquote", "answer-text");
+        quote.appendChild(el("span", "untrusted-tag", "the sub-worker's text, untrusted"));
+        quote.appendChild(el("span", null, child.answer.text));
+        card.appendChild(quote);
+      }
+      if ((child.claims || []).length) card.appendChild(claimsList(child.claims));
+      if ((child.problems || []).length) card.appendChild(el("p", "error", "Records that disagree: " + child.problems.join(", ")));
+      box.appendChild(card);
+    });
+    if ((d.refusedHires || []).length) {
+      box.appendChild(el("h4", null, "Refused hires"));
+      var refused = el("ul", "claims");
+      d.refusedHires.forEach(function (entry) {
+        var li = el("li");
+        li.appendChild(el("span", "badge fail", "REFUSED"));
+        li.appendChild(el("span", null, "request " + entry.seq + ": " + entry.reason + ". " + entry.note));
+        refused.appendChild(li);
+      });
+      box.appendChild(refused);
+    }
+    var cited = d.citedSubWorkerCalls || { claims: 0, matched: 0 };
+    box.appendChild(el("p", "meta", "The agent's claims citing sub-worker calls: " + cited.matched + " of " + cited.claims + " matched a response the requester verified itself. " + (d.attribution || "")));
+    if ((d.problems || []).length) box.appendChild(el("p", "error", "Records that disagree: " + d.problems.join(", ")));
   }
 
   var timer = null;
@@ -373,8 +478,12 @@
     var list = $("timeline");
     list.textContent = "";
     renderPart(view.hire || {}, list, !done && view.phase === "main");
+    var nested = view.mode === "nested" && view.delegated;
+    if (nested) renderTree(view.delegated, !done && view.phase === "main"); else $("tree-box").hidden = true;
     var contrast = view.contrast || {};
-    var showContrast = done || contrast.kind === "ens";
+    // A nested hire runs no no-call contrast: its answer is shown on its own.
+    var showContrast = !nested && (done || contrast.kind === "ens");
+    $("contrast-section").hidden = !showContrast;
     // Before the side-by-side comparison is shown, the answer is shown on its own.
     var outcome = $("outcome");
     outcome.hidden = showContrast || !(view.hire && (view.hire.answer || {}).present);

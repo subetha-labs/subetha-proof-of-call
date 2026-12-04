@@ -136,6 +136,32 @@ The Verifier listens on loopback, so a verifiable call always runs on the Verifi
 witness flow keeps it and runs every call on SubEtha's executor instead of in a worker process; exposing the Verifier
 off-host is not planned for this submission.
 
+## Sub-workers (variant D) **[new, being finished]**
+
+Being finished: built and tested with doubles; the real nested run is not recorded yet. Spec:
+[specs/delegated-d.md](../specs/delegated-d.md).
+
+```
+ commander session (may be closed)      poc serve on the user's machine (R)             workers (by ENS)
+ submit task, mandate ─────────────────▶ checks every request against the mandate ──▶ W1 research.subetha-agents.eth
+                                         journal tree.jsonl: root ─ child budgets   ◀── W1: {kind:"hire", worker-01...}
+                                         resolves W2 at a pinned block, hires it   ──▶ W2 worker-01.subetha-agents.eth
+                                         checks [root, child] before every signature, pays, verifies, supplies W2's
+                                         signed result to W1
+```
+
+- `poc serve` is an always-on requester program on the user's own machine, not an LLM. It checks each worker request
+  against the mandate and signs; the commander's session can be closed.
+- A worker can ask the requester to hire a sub-worker found by ENS (`worker-01.subetha-agents.eth`, from configured
+  names). The requester checks the whole budget tree (the sub-worker and every ancestor: API, per-call cap, remaining
+  total, call count, expiry) and appends the reservation durably before every signature.
+- Non-custodial, no delegated spending: nothing a worker holds can spend; the requester signs every payment with its
+  own key; SubEtha holds no prepaid balance. One child level.
+- `/hire` has a nested option (`HIRE_DELEGATED_ENABLED=1`, off by default) that shows the tree from the requester's
+  delegated task verdict.
+- Future, not built: worker-generated per-order keys with a sealed envelope (spec section 9). ERC-7710 delegation of
+  spending authority. **[planned]**
+
 ## Limits
 
 The claims and their limits are stated once, in the README section "What this does and
