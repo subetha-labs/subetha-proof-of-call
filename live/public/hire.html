@@ -62,6 +62,13 @@
         <div id="apis"></div>
       </fieldset>
       <p id="caps" class="hint"></p>
+      <div id="nested-box" class="nested-option" hidden>
+        <label class="choice">
+          <input type="checkbox" id="nested" name="nested">
+          <span><strong>Nested hire: let the agent ask for one sub-worker</strong><small id="nested-how"></small></span>
+        </label>
+        <p id="nested-note" class="hint"></p>
+      </div>
       <h2 class="step-title"><span class="step-no">3</span> Hire it</h2>
       <p class="hint">The task is fixed: <span id="instruction"></span></p>
       <button type="submit" id="hire">Hire</button>
@@ -80,6 +87,11 @@
       <dl id="hire-records" class="facts"></dl>
     </details>
     <ol id="timeline" class="timeline"></ol>
+    <section id="tree-box" class="panel tree" aria-labelledby="tree-title" hidden>
+      <h3 id="tree-title">Sub-workers (nested hire)</h3>
+      <p id="tree-how" class="meta"></p>
+      <div id="tree"></div>
+    </section>
     <div id="outcome" hidden></div>
     <details id="check-box" class="panel check" hidden>
       <summary>Check the signatures yourself</summary>

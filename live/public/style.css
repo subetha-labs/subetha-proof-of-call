@@ -140,6 +140,19 @@ button.linklike { font: inherit; font-size: 0.85rem; padding: 2px 8px; }
 .answer-text { margin: 10px 0; padding: 10px 14px; border-left: 3px solid var(--line-strong); background: #fffefb; display: flex; flex-direction: column; gap: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .claims { list-style: none; margin: 10px 0; padding: 0; }
 .claims li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 0.92rem; overflow-wrap: anywhere; }
+/* The nested hire (variant D): the budget tree and each sub-worker under the root. */
+.nested-option { margin: 12px 0 0; }
+.tree { margin-top: 12px; padding: 14px 16px; }
+.tree h3 { font-family: var(--serif); font-size: 1.25rem; margin: 0 0 4px; }
+.tree h4 { margin: 14px 0 6px; font-size: 1rem; }
+.tree-nodes { list-style: none; margin: 6px 0; padding: 0; }
+.tree-nodes li { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.tree-nodes li.tree-sub { padding-left: 22px; }
+.tree-child { margin: 12px 0 0 12px; padding: 4px 0 4px 14px; border-left: 3px solid var(--line-strong); min-width: 0; }
+@media (max-width: 640px) {
+  .tree-child { margin-left: 0; padding-left: 10px; }
+  .tree-nodes li.tree-sub { padding-left: 10px; }
+}
 @media (max-width: 640px) {
   .compare { grid-template-columns: minmax(0, 1fr); }
   .timeline > li { grid-template-columns: 1fr; gap: 4px; }
