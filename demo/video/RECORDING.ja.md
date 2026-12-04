@@ -269,7 +269,7 @@ uv run --no-project --with pillow python demo/video/build.py build
 claude mcp add proof-of-call-requester -- <リポジトリの場所>/runtime/requester-mcp-start.sh
 ```
 
-- **依頼元の通算の上限は 0.06 test USDC が要る**（0.03 の mandate を 2 回出すため。実際に払うのは 0.022 まで）。いまの起動スクリプトは 0.03 で、上げるのはオーナーの承認待ち。
+- 依頼元の通算の上限は 0.06 test USDC（0.03 の mandate を 2 回出すため。オーナーの承認済み、起動スクリプトに設定済み）。支払いを抑えているのは mandate の上限（合計 0.03、1 回 0.012）。1 回の呼び出しは 0.011 なので、3 回目は合計を超えて支払いの前に断られ、1 テイクの支払いは 2 回・0.022 まで。ごまかす方は呼び出しを頼まない。
 - 3 分の間隔の決まり（「Router の上限」の節）を守る。
 
 **収録**
@@ -280,10 +280,10 @@ claude mcp add proof-of-call-requester -- <リポジトリの場所>/runtime/req
 claude --allowedTools mcp__proof-of-call-requester
 ```
 
-2. 収録を始め、次のプロンプトを貼り付けて送る（約 2 分かかる。待ちは編集で切る）。
+2. 収録を始め、次のプロンプトを貼り付けて送る（リハーサルでは 81 秒。待ちは編集で切る）。
 
 ```text
-You manage a research subagent through the proof-of-call-requester tools. Look at the providers, then give the subagent a budget of 0.03 test USDC in total (at most 0.012 per call, at most 3 calls, valid 15 minutes) and only the ETH and SOL snapshot APIs. Hire a subagent of kind claude-subagent to answer: "Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices." Wait for it with task_status (use waitSeconds). When it finishes, show me its answer, which paid calls were verified, which quotes matched, what was spent against the budget, and the report path as the relative reportFile (never the absolute path). Then hire a second subagent of kind cheating with the same mandate and the same task, and show me the difference between the two results. Say plainly what the requester's record establishes and what it does not.
+You manage a research subagent through the proof-of-call-requester tools. Look at the providers, then give the subagent a budget of 0.03 test USDC in total (at most 0.012 per call, at most 3 calls, valid 15 minutes) and only the ETH and SOL snapshot APIs. Hire a subagent of kind claude-subagent to answer: "Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices." Wait for it with task_status (use waitSeconds). When it finishes, show me its answer, which paid calls were verified, which quotes matched, what was spent against the budget, and the report path as the relative reportFile (never the absolute path). Then hire a second subagent of kind cheating under the same mandate (do not create another mandate) with the same task, and show me the difference between the two results. Say plainly what the requester's record establishes and what it does not.
 ```
 
 3. 最後のまとめが出たら、上から下までゆっくりスクロールして止める。
@@ -292,7 +292,7 @@ You manage a research subagent through the proof-of-call-requester tools. Look a
 
 ### 録画 T: タスクのレポート（約 20 秒）
 
-録画 R のまとめに出た `reportFile`（データの置き場所からの相対のパス）のファイルを、ブラウザで開く。ブラウザのアドレスバーにはファイルの絶対パス（ホームのパス）が出るので、**この録画はページの本文だけを映す**（QuickTime の「選択部分を収録」でページの中身だけを選ぶ。全画面で録った場合は、組み立てで `crop` してアドレスバーを外す）。答え → 引用の 1 つ（値と、どの呼び出しのどの項目か）→ その呼び出しの 2 つの取引、の順に映す。
+録画 R のまとめに出た `reportFile`（データの置き場所からの相対のパス）のファイルを、ブラウザで開く。ブラウザのアドレスバーにはファイルの絶対パス（ホームのパス）が出るので、**この録画はページの本文だけを映す**（QuickTime の「選択部分を収録」でページの中身だけを選ぶ。全画面で録った場合は、組み立てで `crop` してアドレスバーを外す）。答え → 引用の 1 つ（値と、どの呼び出しのどの項目か）→ その呼び出しの 2 つの取引、の順に映す。続けて、ごまかす方のレポート（同じ置き場所のもう 1 つの `report.html`）の見出し「None of the submitted quotes matched a proven API response」と「NO SUCH PAID CALL」を 5 秒映す（R4 の画面に使える）。
 
 ### 録画 P2: 公開の実行の画面（約 30 秒）
 

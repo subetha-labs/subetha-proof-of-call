@@ -1,6 +1,6 @@
 # Demo video script, third draft: your agent hires a subagent (planned 3:07; limit 2:00–4:00)
 
-Status: the direction is approved by the owner (2026-12-04): the main part is the owner's own agent as the requester, hiring a subagent within a budget and a set of allowed APIs, and seeing the difference from a subagent that does not call. The opening and the end use the public demo at `https://demo.subethalabs.com` (`main` at `b28f5fd`, live). The main part runs on the local demo Router. Lines R1–R4 follow rehearsal take 1 and must be checked against the recorded take; R4 is not rehearsed yet (see [video/REHEARSAL.md](video/REHEARSAL.md)). The lines to read are in [video/NARRATION-v2.md](video/NARRATION-v2.md). The script for the two-terminal walkthrough, kept as a fallback, is [VIDEO-SCRIPT.md](VIDEO-SCRIPT.md).
+Status: the direction is approved by the owner (2026-12-04): the main part is the owner's own agent as the requester, hiring a subagent within a budget and a set of allowed APIs, and seeing the difference from a subagent that does not call. The opening and the end use the public demo at `https://demo.subethalabs.com` (`main` at `b28f5fd`, live). The main part runs on the local demo Router. Lines R1–R4 hold against rehearsal take 2 (both subagents, see [video/REHEARSAL.md](video/REHEARSAL.md)) and are checked again against the recorded take. The lines to read are in [video/NARRATION-v2.md](video/NARRATION-v2.md). The script for the two-terminal walkthrough, kept as a fallback, is [VIDEO-SCRIPT.md](VIDEO-SCRIPT.md).
 
 The production method does not change: silent screen recordings in real time, the author's own voice recorded separately, waits cut and never sped up, English subtitles. Each cut of a wait carries a visible "waiting omitted" note.
 
@@ -15,7 +15,7 @@ Criteria: T = Technicality, O = Originality, P = Practicality, U = Usability, W 
 | R1 | 0:31–0:51 | Claude Code (the owner's agent) with the requester tools; the prompt; `list_providers`, then `create_mandate` (ETH and SOL snapshots, 0.012 per call, 0.03 in total, 3 calls, 15 minutes) | "Now the main part. My own agent is the requester. It reads the list of paid APIs and writes a mandate: only the ETH and SOL APIs, at most 0.03 test USDC, at most three calls." | P, U |
 | R2 | 0:51–1:12 | `hire_subagent` (kind `claude-subagent`), then `task_status` while it works ("waiting omitted") | "Then it hires a subagent. The subagent is a separate process with no key and no Router login. It can only ask for paid calls inside the mandate, and each call runs under the Router's zkTLS Verifier." | T, O |
 | R3 | 1:12–1:33 | `get_result`, and the agent's summary: the answer shown as untrusted, two paid calls verified, quotes matched, 0.022 of 0.03 spent, the sentences that were not checked | "Back come two things: the subagent's answer, which my agent treats as untrusted, and the requester's own record. Two paid calls, both verified. Every quoted value matched. 0.022 spent of 0.03." | T, W |
-| R4 | 1:33–1:53 | `hire_subagent` (kind `cheating`), same mandate and task; its result next to the first one | "Now the same mandate and the same task, for a subagent that answers without calling anything. It still says it checked the APIs, and it gives prices. The record shows no paid call, no matched quote, and nothing spent." | O, W |
+| R4 | 1:33–1:53 | `hire_subagent` (kind `cheating`), same mandate and task; the agent's side-by-side table; the cheating subagent's report: "None of the submitted quotes matched a proven API response", `NO SUCH PAID CALL` | "Now the same mandate and the same task, for a subagent that answers without calling anything. It still says it checked the APIs, and it gives prices. The record shows no paid call, no matched quote, and nothing spent." | O, W |
 | S6 | 1:53–2:08 | The task report of the first subagent: one quoted value with the field and the call it came from; the two payments of that call | "This quoted value is a whole value of that verified response. The comparison the agent makes with it is still its own reasoning." | T, W |
 | S9 | 2:08–2:22 | Public `/`: the three marks (`Call verified`, `Quote matched`, `Not checked`); the example 1569.7 with its note; the trust line | "This checks calls and quoted values, not whether an answer is true, and the requester trusts the Router as its witness." | T |
 | S10 | 2:22–2:41 | Card `video/cards/S10.png` | "I'm the founder of SubEtha. The Router and its zkTLS existed before. I built the mandate, the requester's ledger, the task reports, the MCP entry and the Router's credential handover during the hackathon." | O (and the Continuity disclosure) |
@@ -56,9 +56,8 @@ The steps are in `video/RECORDING.ja.md`, section "第 3 稿".
 
 ## Before this can be recorded
 
-1. The requester's ceiling for a take must leave room for two hires of 0.03 (60000 atomic). Rehearsal take 1 used 30000 and the second hire was refused. Raising it waits for the owner.
-2. Rehearsal take 2 with both hires, recorded in `video/REHEARSAL.md`; lines R1–R4 checked against it.
-3. The fresh-eye check of the first 30 seconds (steps in `video/RECORDING.ja.md`).
+1. Done: the requester's ceiling is 60000 (owner's approval), and rehearsal take 2 ran both hires.
+2. The fresh-eye check of the first 30 seconds (steps in `video/RECORDING.ja.md`).
 
 ## Cards
 

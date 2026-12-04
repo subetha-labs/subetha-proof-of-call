@@ -2,7 +2,7 @@
 
 The lines of [../VIDEO-SCRIPT-agent-mode.draft.md](../VIDEO-SCRIPT-agent-mode.draft.md), one scene per block, each with a Japanese gloss for the reader. Read the English lines only. Leave about two seconds of silence between scenes.
 
-Status: the direction is approved by the owner. Lines R1–R4 describe the requester-agent session and are checked against the recorded take before the voice is recorded; R4 is not rehearsed yet. Do not record the voice before the script is marked final.
+Status: the direction is approved by the owner. Lines R1–R4 hold against rehearsal take 2 and are checked again against the recorded take before the voice is recorded. Do not record the voice before the script is marked final.
 
 323 words. At about 1.95 words per second this is close to 2 minutes 45 seconds of speech.
 

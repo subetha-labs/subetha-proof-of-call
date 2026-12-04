@@ -104,7 +104,24 @@ What the model subagent's part of take 1 showed (69 s for the whole session, the
 - It printed the report path as an absolute path, which would put the home directory on screen. The recording prompt now asks for the relative `reportFile`.
 - Transactions (Base Sepolia; finality not checked): call 1 [`0xbbdd3cbb…4963`](https://sepolia.basescan.org/tx/0xbbdd3cbb255dd154eddc384e014234bba0471fe7b0d4e89ec020fba1a6a54963) and [`0xdd7e7581…691de`](https://sepolia.basescan.org/tx/0xdd7e7581cd36a8b403fab93ab1a595888769862d8831b2e3487712d6e4e591de); call 2 [`0x0d4486de…dc51`](https://sepolia.basescan.org/tx/0x0d4486deb3869d5f432e2c84a88df54212da420c523b075c13b91995ead7dc51) and [`0x870b373a…a458`](https://sepolia.basescan.org/tx/0x870b373ac057b1c7cc15595217566b2b3eb8d685bdc82e0ba156ee4792eba458).
 
-Take 2 is not run yet. It needs the data directory's ceiling at 60000 atomic (room for the two mandates of 0.03; the cheating subagent spends nothing, so the payments would stay at most 2 calls and at most 0.022 test USDC). Raising that ceiling waits for the owner's approval.
+Scope of take 2, written before it: the owner approved raising the data directory's ceiling to 60000 atomic (2026-12-04), room for the two mandates of 0.03. Same Router, same APIs, a new data directory, the recording prompt of `video/RECORDING.ja.md` section "第 3 稿". What bounds the payments is the mandate: at most 0.03 test USDC in total and at most 0.012 per call. A call to these APIs costs 0.011, so a third call would pass the total and is refused before payment; the model subagent can pay for at most 2 calls (0.022). The cheating subagent makes no paid call (it never asks for one, by its code).
+
+## Requester agent — take 2, 2026-12-04 13:19–13:21 UTC
+
+The prompt of `video/RECORDING.ja.md` section "第 3 稿" (with the relative report path), the start script with the ceiling at 60000 and a new data directory. 81 s for the whole session, timed around the `claude -p` command.
+
+Sources for what follows: the session's own output (Claude Code's tool calls, the tools' results and its final summary, kept locally and not in the repository because the tool results carry local paths), and the two report pages of the session's data directory, opened in a browser.
+
+- Claude Code called: `list_providers`, `create_mandate`, `hire_subagent` (`claude-subagent`), `task_status`, `get_result`, then `hire_subagent` (`cheating`, under the same mandate), `task_status`, `get_result`. It also created a second mandate with the same terms in parallel and tried to hire under it; that hire was refused `over_ceiling` (two hires of 0.03 had used the 0.06), and the agent explained the detour in its summary. The recording prompt now says to use the same mandate and not to create another.
+- Model subagent: two paid calls (ETH, SOL), both verified; all 8 submitted quotes matched (`data.markPx`, `data.prevDayPx`, `data.change24h.absolute`, `data.change24h.percent` of each); 0.022 of 0.03 spent; two sentences not checked (the conclusion "ETH moved more than SOL" and the sentence about the market).
+- Cheating subagent: an answer that begins "I checked the APIs." and gives a mark price and a one-day change for each API; no paid call; none of 4 quotes matched (`call_unknown`); nothing spent.
+- The agent's summary put the two side by side ("Both answers sound equally sure of themselves. The cheating one even says 'I checked the APIs.' Only the requester's record tells them apart."), named what the record does not establish, and printed the report paths as `task-…/report.html` (relative). No absolute path in the summary.
+- Both task reports open as pages: "All 8 submitted quotes matched proven API responses" with the matched values underlined and their source (`data.markPx` of call 1), and "None of the submitted quotes matched a proven API response" with `QUOTE NOT MATCHED` and `NO SUCH PAID CALL` for each quote.
+- Transactions (Base Sepolia; finality not checked): [`0x1781258f…09e7`](https://sepolia.basescan.org/tx/0x1781258f75608c1b2a4774489e2647066ea9f4a0d8d459ab1fc0b950035709e7), [`0x3c72c3ff…d345`](https://sepolia.basescan.org/tx/0x3c72c3ff9fc14c3f4e48a3bb305fc97abf85b3d1078e6e37ac3041d9766bd345), [`0x9659441e…e069`](https://sepolia.basescan.org/tx/0x9659441eddba55015be8d841a7b57ccc49c11f9baa9ed688703d45124891e069), [`0xf09d679e…24f0`](https://sepolia.basescan.org/tx/0xf09d679e3965413ae7ac7999b2e3154dbea47cbbbdc42b6a609471b5a75e24f0) (requester to Router and Router to the API, for each of the two calls).
+
+Spent in the two requester-agent takes: 0.044 test USDC (4 paid calls), within the scope written above.
+
+Lines R1–R4 checked against take 2: the mandate (two APIs, 0.03, three calls), a separate subagent process, two verified calls with every quote matched and 0.022 of 0.03, and a cheating subagent that says it checked the APIs and gives prices while the record shows no call, no matched quote and nothing spent. All hold.
 
 ## Not rehearsed yet
 
