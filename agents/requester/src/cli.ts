@@ -7,6 +7,10 @@
  *   verify     attest, read the Router's verdict, decrypt locally and decide
  *   ledger     print the budget summary
  *   report     write a human-readable HTML report (from this home, or from an evidence file with --evidence)
+ *   publish    write the public record of one call (the worker's signed claim and the public part of the verdict)
+ *
+ * `mandate --worker-ens <name>` hires the worker by ENS name: the name is resolved (address, agent records) before the
+ * mandate is written, and the hire is refused when it does not resolve (specs/ens-identity.md).
  *
  * Secrets come from the environment only and are never printed (see router.ts for the variable names).
  */
@@ -17,8 +21,10 @@ import { pathToFileURL } from "node:url";
 import { MANDATE_VERSION, parseMandate, TASK_VERSION, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import { labFromEnv } from "../../../packages/runtime/src/lab.js";
+import { ENS_CHAINS, resolveWorker, viemEnsClient, type EnsChainId } from "../../../packages/identity/src/ens.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { loadMandate, planCall } from "./plan-call.js";
+import { publishRecord } from "./public-record.js";
 import { renderReport, reportInputFromEvidence, reportInputFromHome } from "./report.js";
 import { routerFromEnv } from "./router.js";
 import { verifyCall } from "./verify.js";
@@ -62,11 +68,31 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     const target = targetOf(need(args, "api"));
+    // Hiring by ENS name: resolve first. A name that does not resolve, or has no agent records, is refused here,
+    // before the mandate exists and so before anything can be paid.
+    const workerEns = argOf(args, "worker-ens");
+    let workerIdentity;
+    if (workerEns !== undefined) {
+      const chainName = argOf(args, "ens-chain") ?? "sepolia";
+      if (chainName !== "sepolia" && chainName !== "mainnet") {
+        process.stderr.write("requester: --ens-chain must be sepolia or mainnet\n");
+        process.exit(2);
+      }
+      const chainId: EnsChainId = ENS_CHAINS[chainName];
+      const resolved = await resolveWorker(viemEnsClient(chainId, { ...(env["ENS_RPC_URL"] === undefined ? {} : { rpcUrl: env["ENS_RPC_URL"] }), ...(env["ENS_UNIVERSAL_RESOLVER"] === undefined ? {} : { universalResolverAddress: env["ENS_UNIVERSAL_RESOLVER"] }) }), workerEns, chainId);
+      if (!resolved.ok) {
+        out({ created: false, refused: resolved.reason, ...(resolved.ensName === undefined ? {} : { ensName: resolved.ensName }) });
+        process.exit(1);
+      }
+      workerIdentity = { ...resolved.worker, resolvedAtMs: Date.now() };
+    }
     const now = Date.now();
+    const workerLabel = argOf(args, "worker") ?? (workerIdentity !== undefined && /^[A-Za-z0-9._-]{1,64}$/.test(workerIdentity.ensName) ? workerIdentity.ensName : workerIdentity !== undefined ? "ens-worker" : need(args, "worker"));
     const doc = {
       version: MANDATE_VERSION,
       taskId: need(args, "task"),
-      worker: need(args, "worker"),
+      worker: workerLabel,
+      ...(workerIdentity === undefined ? {} : { workerIdentity }),
       profileId: need(args, "profile"),
       inbound: { network: need(args, "inbound-network"), asset: need(args, "inbound-asset") },
       allow: [{ method: target.method, host: target.host, path: target.path, upstream: { protocol: "x402", network: need(args, "upstream-network"), asset: need(args, "upstream-asset"), payTo: need(args, "upstream-pay-to"), maxAmount: need(args, "upstream-max") } }],
@@ -85,7 +111,7 @@ async function main(): Promise<void> {
     privateDir(home);
     writePrivateJson(path.join(home, "mandate.json"), parsed.value);
     appendLedger(path.join(home, "ledger.jsonl"), { type: "mandate_created", taskId: parsed.value.taskId });
-    out({ created: true, taskId: parsed.value.taskId, allow: parsed.value.allow.map((entry) => `${entry.method} https://${entry.host}${entry.path}`), perCallMaxTotal: parsed.value.perCallMaxTotal, totalMax: parsed.value.totalMax, maxCalls: parsed.value.maxCalls, expiresAt: new Date(parsed.value.expiresAtMs).toISOString() });
+    out({ created: true, taskId: parsed.value.taskId, ...(parsed.value.workerIdentity === undefined ? {} : { worker: { ensName: parsed.value.workerIdentity.ensName, address: parsed.value.workerIdentity.address, agentContext: parsed.value.workerIdentity.agentContext, endpoints: parsed.value.workerIdentity.endpoints, resolvedAtBlock: parsed.value.workerIdentity.resolvedAtBlock } }), allow: parsed.value.allow.map((entry) => `${entry.method} https://${entry.host}${entry.path}`), perCallMaxTotal: parsed.value.perCallMaxTotal, totalMax: parsed.value.totalMax, maxCalls: parsed.value.maxCalls, expiresAt: new Date(parsed.value.expiresAtMs).toISOString() });
     return;
   }
 
@@ -138,6 +164,14 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "publish") {
+    // Writes `<out>/<taskId>/call-<n>.json` and updates `<out>/index.json`. No Router call, no key, no lab binary.
+    const result = publishRecord({ home, handoffDir, callNumber: Number(need(args, "call")), outDir: path.resolve(need(args, "out")) });
+    out(result.ok ? { published: result.recordPath, index: "index.json", records: result.records } : result);
+    if (!result.ok) process.exit(1);
+    return;
+  }
+
   if (command === "plan-call" || command === "verify") {
     const lab = labFromEnv(env);
     if (!lab.ok) {
@@ -174,7 +208,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  process.stderr.write("usage: requester <mandate|task|plan-call|verify|ledger|report> [--home DIR] [--handoff DIR] …\n");
+  process.stderr.write("usage: requester <mandate|task|plan-call|verify|ledger|report|publish> [--home DIR] [--handoff DIR] …\n");
   process.exit(2);
 }
 

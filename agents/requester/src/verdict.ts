@@ -1,4 +1,4 @@
-import { NON_CLAIMS, VERDICT_VERSION, type Amounts, type LocalChecks, type RouterChecks, type TlsMode, type Verdict, type WorkResult } from "../../../packages/protocol/src/index.js";
+import { NON_CLAIMS, VERDICT_VERSION, type Amounts, type LocalChecks, type RouterChecks, type TlsMode, type Verdict, type WorkerCheck, type WorkResult } from "../../../packages/protocol/src/index.js";
 
 /** What the requester expects, from its own records only. */
 export interface Expectation {
@@ -80,6 +80,8 @@ export function decideVerdict(input: {
   readonly decrypt?: DecryptOutcome;
   readonly result?: WorkResult;
   readonly alreadyVerified: boolean;
+  /** The signature check of a worker hired by ENS name (absent when the mandate names no ENS worker). */
+  readonly worker?: WorkerCheck & { readonly signaturePresent: boolean };
 }): Verdict {
   const { expect, router, decrypt, result } = input;
   const local: LocalChecks | undefined =
@@ -95,6 +97,9 @@ export function decideVerdict(input: {
   let reason: string | null = null;
   if (input.alreadyVerified) reason = "order_already_verified";
   else if (input.earlyReason !== undefined) reason = input.earlyReason;
+  // A worker hired by ENS name must have signed this very result with the key of the address the name resolved to.
+  else if (input.worker !== undefined && !input.worker.signaturePresent) reason = "worker_signature_missing";
+  else if (input.worker !== undefined && !input.worker.signatureValid) reason = "worker_signature_invalid";
   else if (router === undefined) reason = "router_unreachable";
   else {
     const failed = failedRouterCheck(router);
@@ -111,6 +116,7 @@ export function decideVerdict(input: {
     orderId: expect.orderId,
     paymentId: expect.paymentId,
     verified,
+    ...(input.worker === undefined ? {} : { worker: { ensName: input.worker.ensName, address: input.worker.address, signatureValid: input.worker.signatureValid, ...(input.worker.signer === undefined ? {} : { signer: input.worker.signer }) } }),
     ...(router === undefined ? {} : { router }),
     ...(local === undefined ? {} : { local }),
     deliverable: {

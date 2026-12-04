@@ -18,6 +18,8 @@ const EXPLORER_TX = "https://sepolia.basescan.org/tx/";
 export interface ReportMandate {
   readonly allow: readonly string[];
   readonly worker?: string;
+  /** The worker as resolved from its ENS name when the mandate was written (untrusted text: the name owner's records). */
+  readonly workerIdentity?: { readonly ensName: string; readonly chain: string; readonly address: string; readonly agentContext: string; readonly endpoints: readonly { readonly protocol: string; readonly url: string }[]; readonly resolvedAtBlock?: string };
   readonly perCallMaxTotal?: string;
   readonly totalMax?: string;
   readonly maxCalls?: number;
@@ -122,6 +124,22 @@ export function reportInputFromHome(home: string, mandate: unknown, ledgerLines:
   const worker = text(record["worker"]);
   const taskId = text(record["taskId"]);
   const events = eventsOf(ledgerLines);
+  const identityRecord = isRecord(record["workerIdentity"]) ? record["workerIdentity"] : undefined;
+  const identityName = identityRecord === undefined ? undefined : text(identityRecord["ensName"]);
+  const identityAddress = identityRecord === undefined ? undefined : text(identityRecord["address"]);
+  const endpointsRecord = identityRecord !== undefined && isRecord(identityRecord["endpoints"]) ? identityRecord["endpoints"] : {};
+  const identityBlock = identityRecord === undefined ? undefined : text(identityRecord["resolvedAtBlock"]);
+  const workerIdentity =
+    identityRecord === undefined || identityName === undefined || identityAddress === undefined
+      ? undefined
+      : {
+          ensName: identityName,
+          chain: identityRecord["chainId"] === 1 ? "Ethereum Mainnet" : "Sepolia",
+          address: identityAddress,
+          agentContext: text(identityRecord["agentContext"]) ?? "",
+          endpoints: ["web", "a2a", "mcp"].flatMap((protocol) => (typeof endpointsRecord[protocol] === "string" ? [{ protocol, url: endpointsRecord[protocol] as string }] : [])),
+          ...(identityBlock === undefined ? {} : { resolvedAtBlock: identityBlock }),
+        };
   const verdicts: unknown[] = [];
   for (const event of events) {
     if (event.type !== "call_reserved" || event.callNumber === undefined) continue;
@@ -133,6 +151,7 @@ export function reportInputFromHome(home: string, mandate: unknown, ledgerLines:
     mandate: {
       allow,
       ...(worker === undefined ? {} : { worker }),
+      ...(workerIdentity === undefined ? {} : { workerIdentity }),
       ...(perCallMaxTotal === undefined ? {} : { perCallMaxTotal }),
       ...(totalMax === undefined ? {} : { totalMax }),
       ...(maxCalls === undefined ? {} : { maxCalls }),
@@ -201,6 +220,8 @@ const REASONS: Readonly<Record<string, string>> = {
   total_cap_exceeded: "The call would take the spend above the total cap.",
   max_calls_reached: "The mandate's number of calls is used up.",
   mandate_expired: "The mandate has expired.",
+  worker_signature_missing: "The worker was hired by ENS name, but its result carries no signature.",
+  worker_signature_invalid: "The result was not signed by the key of the address the worker's ENS name resolved to.",
 };
 function reasonText(reason: string | undefined): string {
   if (reason === undefined) return "No reason was recorded.";
@@ -256,8 +277,18 @@ function verdictCard(verdict: unknown): string {
   const responseBytes = local === undefined ? undefined : count(local["responseBytes"]);
   const responseSha = local === undefined ? undefined : text(local["responseSha256"]);
 
+  // A worker hired by ENS name: the verdict carries the signature check (specs/ens-identity.md).
+  const worker = isRecord(record["worker"]) ? record["worker"] : undefined;
+  const workerName = worker === undefined ? undefined : text(worker["ensName"]);
+  const signer = worker === undefined ? undefined : text(worker["signer"]);
+  const workerRows =
+    worker === undefined || workerName === undefined
+      ? ""
+      : `<h4>Checked against the worker's ENS name</h4><table class="checks">${checkRow(`The result is signed by the address <code>${e(workerName)}</code> resolved to`, worker["signatureValid"], `resolved <code>${e(worker["address"])}</code>${signer === undefined ? ", no signature" : `, signed by <code>${e(signer)}</code>`}`)}</table>`;
   const headline = verified
-    ? '<span class="state">Verified</span>: the worker called the API you named'
+    ? workerName === undefined
+      ? '<span class="state">Verified</span>: the worker called the API you named'
+      : `<span class="state">Verified</span>: <code>${e(workerName)}</code> returned proof that the API you named was called`
     : '<span class="state">Not verified</span>';
   const lead = verified
     ? "<p>The Router's zkTLS Verifier witnessed the call, and the requester decrypted the proven response with its own key. Nothing the worker said was used to reach this verdict.</p>"
@@ -269,7 +300,7 @@ function verdictCard(verdict: unknown): string {
 ${lead}
 <div class="cols">
 <div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks">${routerRows}</table></div>
-<div><h4>Checked by the requester itself</h4><table class="checks">${localRows}${checkRow("The worker's report points at the proven response", deliverable["referencesResponse"], "informational")}</table></div>
+<div><h4>Checked by the requester itself</h4><table class="checks">${localRows}${checkRow("The worker's report points at the proven response", deliverable["referencesResponse"], "informational")}</table>${workerRows}</div>
 </div>
 <table class="facts">
 ${infoRow(verified ? "Paid for this call" : "Counted against the budget", `${amount(total, isUsdc)}: ${amount(upstream, isUsdc)} for the API, ${amount(fee, isUsdc)} Router fee`)}
@@ -412,7 +443,22 @@ ${mandate.tlsModes === undefined ? "" : infoRow("Accepted TLS modes", mandate.tl
 ${mandate.expiresAt === undefined ? "" : infoRow("Expires", `<code>${e(mandate.expiresAt)}</code>`)}
 </table>
 <p class="dim">The mandate stays with the requester. The worker never holds the requester's keys.</p>
-</div>
+</div>${
+  mandate.workerIdentity === undefined
+    ? ""
+    : `
+<h2>The worker, by ENS name</h2>
+<div class="panel">
+<p>The requester hired <strong><code>${e(mandate.workerIdentity.ensName)}</code></strong>. Before the mandate was written it resolved the name on ${e(mandate.workerIdentity.chain)} and stored what it found. A name that did not resolve, or had no agent records, would have been refused before any payment.</p>
+<table class="facts">
+${infoRow("Address", `<code>${e(mandate.workerIdentity.address)}</code>`)}
+${infoRow("<code>agent-context</code>", e(mandate.workerIdentity.agentContext))}
+${mandate.workerIdentity.endpoints.map((endpoint) => infoRow(`<code>agent-endpoint[${e(endpoint.protocol)}]</code>`, `<code>${e(endpoint.url)}</code>`)).join("\n")}
+${mandate.workerIdentity.resolvedAtBlock === undefined ? "" : infoRow("Read at block", `<code>${e(mandate.workerIdentity.resolvedAtBlock)}</code>`)}
+</table>
+<p class="dim">The records are the name owner's own statements. Each result must be signed by the key of this address.</p>
+</div>`
+}
 
 <h2>What happened</h2>
 ${refused.map(refusedCard).join("\n")}

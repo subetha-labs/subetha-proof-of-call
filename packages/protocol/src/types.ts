@@ -36,11 +36,33 @@ export interface AllowedApi {
   readonly upstream: UpstreamTerms;
 }
 
+/**
+ * Who the worker is, as resolved from its ENS name when the mandate was written (specs/ens-identity.md). Later steps
+ * use these stored values and do not resolve again. The records are the name owner's statements (untrusted text).
+ */
+export interface WorkerIdentity {
+  /** Normalized ENS name (ENSIP-15). */
+  readonly ensName: string;
+  /** The chain the name was resolved on: Sepolia or Ethereum Mainnet. */
+  readonly chainId: 11155111 | 1;
+  /** The name's address record. The worker signs its results with this address's key. */
+  readonly address: string;
+  /** ENSIP-26 `agent-context`. */
+  readonly agentContext: string;
+  /** ENSIP-26 `agent-endpoint[<protocol>]`. `web` is required: the worker publishes its records under it. */
+  readonly endpoints: { readonly web: string; readonly a2a?: string; readonly mcp?: string };
+  /** Block number of the read (decimal string). */
+  readonly resolvedAtBlock: string;
+  readonly resolvedAtMs: number;
+}
+
 /** A's private terms of the hire. Never given to B. */
 export interface Mandate {
   readonly version: typeof MANDATE_VERSION;
   readonly taskId: string;
   readonly worker: string;
+  /** Present when the worker was hired by ENS name. */
+  readonly workerIdentity?: WorkerIdentity;
   readonly profileId: string;
   readonly inbound: { readonly network: string; readonly asset: string };
   readonly allow: readonly AllowedApi[];
@@ -79,6 +101,21 @@ export interface WorkResult {
   readonly callNumber: number;
   readonly bundleFile?: string;
   readonly deliverable: { readonly text: string; readonly responseSha256?: string };
+  /**
+   * The worker's signature over this result (specs/ens-identity.md section 3.2). `signer` is the worker's own claim;
+   * the requester recovers the signer from the signature and never trusts this field.
+   */
+  readonly identity?: { readonly scheme: "eip191-v1"; readonly signer: string; readonly signature: string };
+}
+
+/** The signature check of a worker hired by ENS name. */
+export interface WorkerCheck {
+  readonly ensName: string;
+  readonly address: string;
+  /** True only when a signature was present and its recovered signer equals `address`. */
+  readonly signatureValid: boolean;
+  /** The recovered signer, when a signature was present and well-formed. */
+  readonly signer?: string;
 }
 
 export interface RouterChecks {
@@ -123,6 +160,8 @@ export interface Verdict {
   readonly orderId: string;
   readonly paymentId: string;
   readonly verified: boolean;
+  /** Present when the mandate names the worker by ENS. */
+  readonly worker?: WorkerCheck;
   readonly router?: RouterChecks;
   readonly local?: LocalChecks;
   readonly deliverable: { readonly present: boolean; readonly referencesResponse: boolean };

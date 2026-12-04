@@ -9,8 +9,10 @@ import {
   type Mandate,
   type TaskEnvelope,
   type TlsMode,
+  type WorkerIdentity,
   type WorkResult,
 } from "./types.js";
+import { isWorkerSignature } from "./identity.js";
 
 export type Parsed<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string };
 
@@ -74,9 +76,57 @@ function parseAllowed(value: unknown): Parsed<AllowedApi> {
   };
 }
 
+/** An ENS name as stored: lowercase labels separated by dots, at least two labels, at most 255 bytes. Normalization (ENSIP-15) is done by the resolver code before the name is stored; this only bounds the stored form. */
+const ENS_NAME = /^(?=.{3,255}$)[^\s.\u0000-\u001f\u007f]{1,63}(\.[^\s.\u0000-\u001f\u007f]{1,63})+$/u;
+const HTTPS_URL_MAX = 300;
+
+/** An `https` URL without credentials, at most 300 characters. */
+export function validEndpoint(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > HTTPS_URL_MAX) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.username === "" && url.password === "" && url.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function parseWorkerIdentity(value: unknown): Parsed<WorkerIdentity> {
+  if (!isRecord(value) || !exactKeys(value, ["ensName", "chainId", "address", "agentContext", "endpoints", "resolvedAtBlock", "resolvedAtMs"])) return fail("worker_identity_shape");
+  if (typeof value["ensName"] !== "string" || !ENS_NAME.test(value["ensName"]) || value["ensName"] !== value["ensName"].toLowerCase()) return fail("worker_identity_name");
+  if (value["chainId"] !== 11155111 && value["chainId"] !== 1) return fail("worker_identity_chain");
+  if (typeof value["address"] !== "string" || !ADDRESS.test(value["address"]) || /^0x0{40}$/.test(value["address"])) return fail("worker_identity_address");
+  if (typeof value["agentContext"] !== "string" || value["agentContext"].length === 0 || value["agentContext"].length > 4000) return fail("worker_identity_context");
+  const endpoints = value["endpoints"];
+  if (!isRecord(endpoints) || !exactKeys(endpoints, ["web"], ["a2a", "mcp"])) return fail("worker_identity_endpoints");
+  for (const key of ["web", "a2a", "mcp"] as const) {
+    if (endpoints[key] !== undefined && !validEndpoint(endpoints[key])) return fail("worker_identity_endpoint");
+  }
+  if (typeof value["resolvedAtBlock"] !== "string" || !DECIMAL.test(value["resolvedAtBlock"])) return fail("worker_identity_block");
+  if (!isTime(value["resolvedAtMs"])) return fail("worker_identity_time");
+  return {
+    ok: true,
+    value: {
+      ensName: value["ensName"],
+      chainId: value["chainId"],
+      address: value["address"],
+      agentContext: value["agentContext"],
+      endpoints: { web: endpoints["web"] as string, ...(endpoints["a2a"] === undefined ? {} : { a2a: endpoints["a2a"] as string }), ...(endpoints["mcp"] === undefined ? {} : { mcp: endpoints["mcp"] as string }) },
+      resolvedAtBlock: value["resolvedAtBlock"],
+      resolvedAtMs: value["resolvedAtMs"],
+    },
+  };
+}
+
 export function parseMandate(value: unknown): Parsed<Mandate> {
   const keys = ["version", "taskId", "worker", "profileId", "inbound", "allow", "perCallMaxTotal", "totalMax", "maxCalls", "acceptTlsModes", "createdAtMs", "expiresAtMs"];
-  if (!isRecord(value) || !exactKeys(value, keys)) return fail("mandate_shape");
+  if (!isRecord(value) || !exactKeys(value, keys, ["workerIdentity"])) return fail("mandate_shape");
+  let workerIdentity: WorkerIdentity | undefined;
+  if (value["workerIdentity"] !== undefined) {
+    const identity = parseWorkerIdentity(value["workerIdentity"]);
+    if (!identity.ok) return identity;
+    workerIdentity = identity.value;
+  }
   if (value["version"] !== MANDATE_VERSION) return fail("mandate_version");
   if (typeof value["taskId"] !== "string" || !ID.test(value["taskId"])) return fail("task_id");
   if (typeof value["worker"] !== "string" || !ID.test(value["worker"])) return fail("worker");
@@ -108,6 +158,7 @@ export function parseMandate(value: unknown): Parsed<Mandate> {
       version: MANDATE_VERSION,
       taskId: value["taskId"],
       worker: value["worker"],
+      ...(workerIdentity === undefined ? {} : { workerIdentity }),
       profileId: value["profileId"],
       inbound: { network: inbound["network"], asset: inbound["asset"] },
       allow,
@@ -168,7 +219,8 @@ export function parseHandoff(value: unknown): Parsed<HandoffPackage> {
 
 /** B's output is untrusted. Any key outside the format (for example a self-reported status) makes it invalid. */
 export function parseWorkResult(value: unknown): Parsed<WorkResult> {
-  if (!isRecord(value) || !exactKeys(value, ["version", "taskId", "callNumber", "deliverable"], ["bundleFile"])) return fail("result_shape");
+  if (!isRecord(value) || !exactKeys(value, ["version", "taskId", "callNumber", "deliverable"], ["bundleFile", "identity"])) return fail("result_shape");
+  if (value["identity"] !== undefined && !isWorkerSignature(value["identity"])) return fail("result_identity");
   if (value["version"] !== WORK_RESULT_VERSION) return fail("result_version");
   if (typeof value["taskId"] !== "string" || !ID.test(value["taskId"])) return fail("task_id");
   if (typeof value["callNumber"] !== "number" || !Number.isSafeInteger(value["callNumber"]) || value["callNumber"] < 1) return fail("call_number");
@@ -185,6 +237,7 @@ export function parseWorkResult(value: unknown): Parsed<WorkResult> {
       callNumber: value["callNumber"],
       ...(value["bundleFile"] === undefined ? {} : { bundleFile: value["bundleFile"] as string }),
       deliverable: { text: deliverable["text"], ...(deliverable["responseSha256"] === undefined ? {} : { responseSha256: deliverable["responseSha256"] as string }) },
+      ...(value["identity"] === undefined ? {} : { identity: value["identity"] as NonNullable<WorkResult["identity"]> }),
     },
   };
 }

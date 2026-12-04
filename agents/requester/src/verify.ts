@@ -6,7 +6,8 @@ import { parseWorkResult, type Verdict, type WorkResult } from "../../../package
 import { inside, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
-import { callDirOf, loadCall } from "./plan-call.js";
+import { checkWorkerSignature } from "../../../packages/identity/src/sign.js";
+import { callDirOf, loadCall, loadMandate } from "./plan-call.js";
 import type { RouterPort } from "./router.js";
 import { decideVerdict, routerChecksOf, type DecryptOutcome, type Expectation } from "./verdict.js";
 
@@ -214,8 +215,33 @@ async function verifyLocked(deps: VerifyDeps, options: VerifyOptions, loaded: No
     }
   }
 
+  // A worker hired by ENS name: recover who signed this result and compare with the address stored in the mandate.
+  // The claim is rebuilt from the requester's own inputs (its call record, the bytes it read); the worker's `signer`
+  // field is not used.
+  const identity = loadMandate(options.home)?.workerIdentity;
+  let workerCheck: { ensName: string; address: string; signatureValid: boolean; signaturePresent: boolean; signer?: string } | undefined;
+  if (identity !== undefined) {
+    const result = worker.result;
+    const check =
+      result === undefined
+        ? ({ present: false } as const)
+        : await checkWorkerSignature(
+            result.identity,
+            {
+              taskId: call.taskId,
+              callNumber: call.callNumber,
+              ...(worker.bundle === undefined ? {} : { bundleSha256: sha256Hex(worker.bundle) }),
+              deliverableSha256: sha256Hex(result.deliverable.text),
+              ...(result.deliverable.responseSha256 === undefined ? {} : { responseSha256: result.deliverable.responseSha256 }),
+            },
+            identity.address,
+          );
+    workerCheck = { ensName: identity.ensName, address: identity.address, signaturePresent: check.present, signatureValid: check.present && check.wellFormed && check.matches, ...(check.present && check.wellFormed ? { signer: check.signer } : {}) };
+  }
+
   const verdict = decideVerdict({
     expect,
+    ...(workerCheck === undefined ? {} : { worker: workerCheck }),
     ...(worker.earlyReason === undefined ? {} : { earlyReason: worker.earlyReason }),
     ...(router === undefined ? {} : { router }),
     ...(decrypt === undefined ? {} : { decrypt }),

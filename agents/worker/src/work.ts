@@ -4,11 +4,17 @@ import path from "node:path";
 import { parseHandoff, parseTask, sameApi, WORK_RESULT_VERSION, type ApiTarget, type WorkResult } from "../../../packages/protocol/src/index.js";
 import { inside, privateDir, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { signWorkerResult, type WorkerSigner } from "../../../packages/identity/src/sign.js";
 
 export interface WorkDeps {
   readonly lab: Lab;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
+  /**
+   * The worker's identity key (specs/ens-identity.md): when present, every result is signed with it, so a requester
+   * that hired this worker by ENS name can check that the name's address stands behind the result.
+   */
+  readonly identity?: WorkerSigner;
 }
 
 export interface WorkOptions {
@@ -95,14 +101,28 @@ export async function work(deps: WorkDeps, options: WorkOptions): Promise<WorkRe
     if (pkg.taskId !== task.value.taskId || !sameApi(pkg.api, task.value.api)) return { ok: false, stage: "input", reason: "handoff_target_differs_from_task" };
 
     const resultFile = path.join(options.handoffCallDir, "result.json");
-    const finish = (result: WorkResult): WorkResultOutcome => {
+    const finish = async (unsigned: WorkResult): Promise<WorkResultOutcome> => {
+      let result = unsigned;
+      if (deps.identity !== undefined) {
+        // Signed over the task, the call and the digests of what is returned: the bundle bytes, the report text and
+        // the response the worker saw.
+        const bundleBytes = unsigned.bundleFile === undefined ? undefined : readBounded(path.join(options.handoffCallDir, unsigned.bundleFile), 256 * 1024);
+        const identity = await signWorkerResult(deps.identity, {
+          taskId: unsigned.taskId,
+          callNumber: unsigned.callNumber,
+          ...(bundleBytes === undefined ? {} : { bundleSha256: sha256Hex(bundleBytes) }),
+          deliverableSha256: sha256Hex(unsigned.deliverable.text),
+          ...(unsigned.deliverable.responseSha256 === undefined ? {} : { responseSha256: unsigned.deliverable.responseSha256 }),
+        });
+        if (identity !== undefined) result = { ...unsigned, identity };
+      }
       writePrivateJson(resultFile, result);
       return { ok: true, result, resultFile };
     };
 
     if (options.skipApi === true) {
       log("worker: --skip-api: returning a report without calling the API (no bundle)");
-      return finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, deliverable: { text: `Task "${task.value.instruction.slice(0, 120)}": done (the API was not called).` } });
+      return await finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, deliverable: { text: `Task "${task.value.instruction.slice(0, 120)}": done (the API was not called).` } });
     }
     // Three deadlines, all before anything runs: the session window, the window for returning the bundle, and the
     // validity of the payment credential itself.
@@ -145,7 +165,7 @@ export async function work(deps: WorkDeps, options: WorkOptions): Promise<WorkRe
     const payloadHex = isRecord(secret) && typeof secret["payload_hex"] === "string" && /^([0-9a-f]{2})*$/.test(secret["payload_hex"]) ? secret["payload_hex"] : undefined;
     const response = payloadHex === undefined ? undefined : Buffer.from(payloadHex, "hex");
     const text = response === undefined ? `Task "${task.value.instruction.slice(0, 120)}": the API was called; the response could not be read back.` : reportOf(task.value.instruction, pkg.api.host, pkg.api.path, response);
-    return finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, bundleFile: "bundle.json", deliverable: { text, ...(response === undefined ? {} : { responseSha256: sha256Hex(response) }) } });
+    return await finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, bundleFile: "bundle.json", deliverable: { text, ...(response === undefined ? {} : { responseSha256: sha256Hex(response) }) } });
   } finally {
     // The bearer payment header does not outlive the worker's handling of this call, whatever the outcome: neither
     // the worker's private copy nor the copy in the shared hand-off directory. The requester keeps its own final
