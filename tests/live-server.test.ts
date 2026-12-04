@@ -3,7 +3,7 @@
  * the way a browser, curl or an assistant's fetch tool would, the event stream, the request limits, the security
  * headers and the output guard. Also the environments the real steps give to the requester and the worker.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -14,9 +14,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { apisOf, ConfigError, configOf } from "../live/src/config.js";
 import { llmsTxt } from "../live/src/guide.js";
 import { forbiddenValuesOf, outputGuard } from "../live/src/guard.js";
-import { createLiveServer } from "../live/src/server.js";
+import { clientAddressOf, createLiveServer, MAX_CONNECTIONS, MAX_STREAMS_PER_ADDRESS } from "../live/src/server.js";
 import { LiveService } from "../live/src/service.js";
-import { cliSteps, type Exec, type RunDirs } from "../live/src/steps.js";
+import { cliSteps, nodeExec, type Exec, type RunDirs } from "../live/src/steps.js";
 import { CANARY } from "./fakes.js";
 import { doubles, testConfig, type Clock } from "./live-doubles.js";
 
@@ -26,11 +26,12 @@ let clock: Clock;
 let server: Server;
 let base: string;
 let live: LiveService;
+let fake: ReturnType<typeof doubles>;
 
-async function boot(overrides: Parameters<typeof testConfig>[1] = {}, forbidden: readonly string[] = []): Promise<void> {
-  const fake = doubles(clock);
+async function boot(overrides: Parameters<typeof testConfig>[1] = {}, forbidden: readonly string[] = [], sleep: (ms: number) => Promise<void> = async (ms) => void (clock.ms += ms)): Promise<void> {
+  fake = doubles(clock);
   const config = testConfig(root, overrides);
-  live = new LiveService({ config, steps: fake.steps, now: () => clock.ms, sleep: async (ms) => void (clock.ms += ms) });
+  live = new LiveService({ config, steps: fake.steps, now: () => clock.ms, sleep });
   server = createLiveServer({ config, service: live, guard: outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken, ...forbidden]), publicDir });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -73,15 +74,35 @@ describe("pages and guides", () => {
     expect((await get("/app.js")).headers.get("content-type")).toContain("javascript");
     expect((await get("/style.css")).headers.get("content-type")).toContain("text/css");
     const guide = await (await get("/llms.txt")).text();
-    expect(guide).toContain(`curl -s '${base}/api/start?scenario=verified&api=eth-snapshot&confirm=yes'`);
-    expect(llmsTxt(testConfig(root))).toContain("curl -s '<this site>/api/start?");
+    expect(guide).toContain(`curl -s -X POST ${base}/api/runs -H 'content-type: application/json' -d '{"scenario":"verified","api":"eth-snapshot"}'`);
+    expect(guide).toContain(`-d '{"scenario":"refused","api":"eth-snapshot","askHost":"api.example.org","askPath":"/v1/price"}'`);
+    expect(guide).not.toContain("/api/start");
+    expect(guide).not.toContain("confirm=yes");
+    expect(llmsTxt(testConfig(root))).toContain("curl -s -X POST <this site>/api/runs");
     expect(guide).toContain("GET https://api.example.com/v1/price");
     const doc = (await (await get("/api")).json()) as { scenarios: Record<string, string>; apis: { key: string }[]; whatVerifiedMeans: string };
     expect(Object.keys(doc.scenarios)).toEqual(["refused", "verified", "skipped-api"]);
     expect(doc.apis.map((api) => api.key)).toEqual(["eth-snapshot", "hello"]);
     expect(doc.whatVerifiedMeans).toContain("witnessed");
     expect(await (await get("/healthz")).json()).toEqual({ ok: true });
-    expect(await (await get("/robots.txt")).text()).toContain("Disallow: /api/start");
+    expect(await (await get("/robots.txt")).text()).toContain("Disallow: /api/");
+    expect(server.maxConnections).toBe(MAX_CONNECTIONS);
+    expect(JSON.stringify(doc)).not.toContain("/api/start");
+  });
+
+  it("the page and the guides never state that nothing was paid to the API or the Router unless that is established", async () => {
+    await boot();
+    const script = await (await get("/app.js")).text();
+    const guide = await (await get("/llms.txt")).text();
+    const page = await (await get("/")).text();
+    for (const text of [script, guide, page]) {
+      expect(text).not.toContain("the API was not paid");
+      expect(text).not.toContain("the API was never paid");
+    }
+    // The page names every payment status and words the missing outbound transaction as "not recorded".
+    for (const phrase of ["settlement_confirmed", "unknown: the run broke before this could be established", "signed by the requester; no settlement transaction is recorded", "not recorded: the Router reports no payment to the API"]) expect(script).toContain(phrase);
+    for (const status of ["none", "signed", "settlement_confirmed", "unknown"]) expect(guide).toMatch(new RegExp(`^  ${status}\\s`, "m"));
+    expect(guide).toContain("the Router records no payment to the API");
   });
 
   it("the guide uses the public origin when one is configured, and never a secret", () => {
@@ -118,19 +139,42 @@ describe("running a scenario over HTTP", () => {
     expect(recent.runs[0]).toMatchObject({ id: accepted.id, outcome: "verified", scenario: "verified" });
   });
 
-  it("GET /api/start works for a tool that can only fetch a URL, needs confirm=yes, and is refused when another site caused it", async () => {
+  it("GET and HEAD never start a run or spend anything: only POST /api/runs with a JSON body does", async () => {
     await boot();
-    expect((await get("/api/start?scenario=refused&api=eth-snapshot")).status).toBe(400);
-    const cross = await get("/api/start?scenario=refused&confirm=yes", { "sec-fetch-site": "cross-site" });
-    expect(cross.status).toBe(403);
-    const started = await get("/api/start?scenario=refused&api=eth-snapshot&askHost=api.example.org&askPath=/v1/price&confirm=yes");
+    const before = (await (await get("/api/status")).json()) as { remainingTodayAtomic: string };
+    // What a link scanner, a prefetcher, a crawler or a careless assistant would send.
+    const probes: [string, string][] = [
+      ["GET", "/api/start?scenario=verified&api=eth-snapshot&confirm=yes"],
+      ["HEAD", "/api/start?scenario=verified&api=eth-snapshot&confirm=yes"],
+      ["GET", "/api/runs?scenario=verified&api=eth-snapshot&confirm=yes"],
+      ["HEAD", "/api/runs?scenario=verified"],
+      ["HEAD", "/"],
+      ["HEAD", "/api/status"],
+      ["GET", "/?scenario=verified&confirm=yes"],
+    ];
+    for (const [method, route] of probes) {
+      const answer = await fetch(`${base}${route}`, { method, headers: { "sec-fetch-site": "same-origin" } });
+      expect([method, route, route.startsWith("/api/start") ? 405 : 200]).toEqual([method, route, answer.status]);
+    }
+    expect(((await (await get("/api/start?scenario=refused&confirm=yes")).json()) as { error: string }).error).toBe("post_only");
+    // A POST that is not JSON starts nothing either (a cross-site HTML form cannot send application/json).
+    expect((await post("scenario=verified", "application/x-www-form-urlencoded")).status).toBe(415);
+    expect((await fetch(`${base}/api/runs`, { method: "POST", body: JSON.stringify({ scenario: "verified" }) })).status).toBe(415);
+    await live.idle();
+    expect((await (await get("/api/runs")).json()) as { runs: unknown[] }).toEqual({ runs: [] });
+    expect(fake.trace.names).toEqual([]);
+    expect(fake.router.counts).toEqual({ quote: 0, sign: 0, purchase: 0, attest: 0, record: 0, status: 0 });
+    expect(((await (await get("/api/status")).json()) as { remainingTodayAtomic: string }).remainingTodayAtomic).toBe(before.remainingTodayAtomic);
+    expect(existsSync(path.join(root, "budget.json"))).toBe(false);
+    // HEAD on an event stream opens nothing.
+    const started = await post(JSON.stringify({ scenario: "refused", askHost: "api.example.org", askPath: "/v1/price" }));
     expect(started.status).toBe(202);
     const { id } = (await started.json()) as { id: string };
+    expect((await fetch(`${base}/api/runs/${id}/events`, { method: "HEAD" })).status).toBe(405);
     const done = await finished(id);
-    expect(done.run.result).toMatchObject({ outcome: "refused_before_payment", reason: "api_not_allowed", paid: false });
+    expect(done.run.result).toMatchObject({ outcome: "refused_before_payment", reason: "api_not_allowed", paid: false, payment: "none" });
     expect(done.run.askedApi).toEqual({ method: "GET", host: "api.example.org", path: "/v1/price" });
     expect(done.checkItYourself).toContain("No transaction exists");
-    expect((await get("/api/runs")).status).toBe(200);
   });
 
   it("streams the run as server-sent events until it is done", async () => {
@@ -183,6 +227,53 @@ describe("request limits and unknown addresses", () => {
     expect((await from("198.51.100.1")).status).toBe(429);
     expect((await from("198.51.100.2")).status).toBe(202);
   });
+
+  it("a made-up X-Forwarded-For cannot change the address a caller is counted under", async () => {
+    // What the proxy on this host wrote last wins; what the visitor sent (to the left of it) does not matter.
+    expect(clientAddressOf("127.0.0.1", "1.2.3.4, 198.51.100.7", true)).toBe("198.51.100.7");
+    expect(clientAddressOf("::ffff:127.0.0.1", ["9.9.9.9", "198.51.100.7"], true)).toBe("198.51.100.7");
+    expect(clientAddressOf("::1", "2001:db8::1", true)).toBe("2001:db8::1");
+    // A connection that does not come from this host is never believed, whatever it says.
+    expect(clientAddressOf("203.0.113.5", "198.51.100.7", true)).toBe("203.0.113.5");
+    expect(clientAddressOf("10.0.0.8", "127.0.0.1", true)).toBe("10.0.0.8");
+    // Not told to trust a proxy: the header is ignored even from loopback.
+    expect(clientAddressOf("127.0.0.1", "198.51.100.7", false)).toBe("127.0.0.1");
+    // A last hop that is not an address is ignored (no free text becomes a rate-limit key).
+    expect(clientAddressOf("127.0.0.1", "198.51.100.7, not-an-address", true)).toBe("127.0.0.1");
+    expect(clientAddressOf("127.0.0.1", "x".repeat(500), true)).toBe("127.0.0.1");
+    expect(clientAddressOf("127.0.0.1", undefined, true)).toBe("127.0.0.1");
+    expect(clientAddressOf(undefined, "198.51.100.7", true)).toBe("unknown");
+
+    // Over HTTP, without the proxy setting: rotating the header does not get a second run past the limit.
+    await boot({ perIpPerHour: 1 });
+    const from = (address: string): Promise<Response> => fetch(`${base}/api/runs`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": address }, body: JSON.stringify({ scenario: "refused" }) });
+    expect((await from("198.51.100.1")).status).toBe(202);
+    expect((await from("198.51.100.2")).status).toBe(429);
+    expect((await from("198.51.100.3, 198.51.100.4")).status).toBe(429);
+  });
+
+  it("one address may hold only a few event streams open at a time", async () => {
+    const second = Math.floor(clock.ms / 1000);
+    // The run waits for the Router's quote limit and never gets there: its stream stays open.
+    writeFileSync(path.join(root, "router-usage.log"), `${second - 3} quote\n${second - 2} quote\n${second - 1} quote\n`);
+    await boot({}, [], () => new Promise(() => undefined));
+    const { id } = (await (await post(JSON.stringify({ scenario: "verified" }))).json()) as { id: string };
+    const controllers: AbortController[] = [];
+    const open = async (): Promise<number> => {
+      const controller = new AbortController();
+      controllers.push(controller);
+      return (await fetch(`${base}/api/runs/${id}/events`, { signal: controller.signal })).status;
+    };
+    for (let index = 0; index < MAX_STREAMS_PER_ADDRESS; index += 1) expect(await open()).toBe(200);
+    expect(await open()).toBe(503);
+    // Reading the run still works, and closing a stream frees a slot.
+    expect((await get(`/api/runs/${id}`)).status).toBe(200);
+    controllers[0]!.abort();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await open()).toBe(200);
+    for (const controller of controllers) controller.abort();
+    live.stop();
+  });
 });
 
 describe("the output guard", () => {
@@ -234,6 +325,35 @@ describe("the real steps: what each process is given", () => {
     for (const call of calls) expect(call.env["UNRELATED_SECRET"]).toBeUndefined();
   });
 
+  it("a tool that times out takes everything it started with it, before the step returns", async () => {
+    const pidFile = path.join(root, "grandchild.pid");
+    // The tool starts a long-lived child of its own (as the worker starts the native prover) and then hangs.
+    const script = `const { spawn } = require("node:child_process"); const child = spawn("sleep", ["300"], { stdio: "ignore" }); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`;
+    const started = Date.now();
+    const result = await nodeExec(process.execPath, ["-e", script], { cwd: root, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, timeoutMs: 600, killGraceMs: 300 });
+    expect(result).toEqual({ code: 124, stdout: "" });
+    expect(Date.now() - started).toBeLessThan(5000);
+    const grandchild = Number(readFileSync(pidFile, "utf8"));
+    expect(grandchild).toBeGreaterThan(1);
+    // Signal 0 only asks whether the process exists.
+    expect(() => process.kill(grandchild, 0)).toThrow();
+  });
+
+  it("a tool that exits normally but leaves a child behind does not leave it running, and its output is kept", async () => {
+    const pidFile = path.join(root, "left-behind.pid");
+    const script = `const { spawn } = require("node:child_process"); const child = spawn("sleep", ["300"], { stdio: "ignore" }); child.unref(); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); console.log(JSON.stringify({ ok: true }));`;
+    const result = await nodeExec(process.execPath, ["-e", script], { cwd: root, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, timeoutMs: 10_000, killGraceMs: 300 });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ ok: true });
+    expect(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0)).toThrow();
+  });
+
+  it("a tool's exit status and output are reported as they are, and a missing program is a failed step", async () => {
+    const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
+    expect(await nodeExec(process.execPath, ["-e", "console.log('{\"a\":1}'); process.exit(3)"], { cwd: root, env, timeoutMs: 10_000 })).toEqual({ code: 3, stdout: '{"a":1}\n' });
+    expect((await nodeExec(path.join(root, "no-such-program"), [], { cwd: root, env, timeoutMs: 10_000 })).code).not.toBe(0);
+  });
+
   it("a tool that prints no JSON, or exits non-zero, is a failed step without a value", async () => {
     const steps = cliSteps({ repoRoot: "/repo", env, timeoutMs: 1000, exec: async () => ({ code: 1, stdout: "Traceback in /srv/app/secret" }) });
     expect(await steps.ledger(dirs)).toEqual({ ok: false });
@@ -249,6 +369,9 @@ describe("configuration", () => {
     expect(() => configOf({ LIVE_PORT: "99999" }, "/repo")).toThrow(ConfigError);
     expect(() => configOf({ LIVE_PUBLIC_ORIGIN: "https://demo.example.org/path" }, "/repo")).toThrow(ConfigError);
     expect(() => configOf({ LIVE_TRUST: "anything" }, "/repo")).toThrow(ConfigError);
+    // Behind a proxy the service must not also be reachable directly.
+    expect(() => configOf({ LIVE_TRUST_PROXY: "1", LIVE_HOST: "0.0.0.0" }, "/repo")).toThrow(ConfigError);
+    expect(configOf({ LIVE_TRUST_PROXY: "1" }, "/repo")).toMatchObject({ trustProxy: true, host: "127.0.0.1" });
   });
 
   it("offers exactly two APIs, each with a cap that covers its price", () => {
