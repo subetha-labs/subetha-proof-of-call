@@ -139,5 +139,7 @@ off-host is not planned for this submission.
 ## Limits
 
 The claims and their limits are stated once, in the README section "What the requester's record establishes, and
-what it does not". Verdicts carry the local flow's `nonClaims` list; the witness-specific disclosures are printed in full on
-`/hire` and in the README; the toolkit's README carries a shorter, partial trust statement. Everything runs on testnets.
+what it does not". Verdicts carry the local flow's `nonClaims` list, and verdicts of calls made through the witness
+append the witness-specific non-claims (executor plaintext, the Verifier's view, trust in SubEtha's witness, no
+independence of the worker from it; for a hire, the ENS signature's scope; on `/hire`, the common operator). The
+witness disclosures are printed in full on `/hire` and in the README; the toolkit's README carries a shorter, partial trust statement. Everything runs on testnets.

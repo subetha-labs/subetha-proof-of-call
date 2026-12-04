@@ -34,7 +34,7 @@ import { createLiveServer } from "../../live/src/server.js";
 import { LiveService } from "../../live/src/service.js";
 import type { EnsSnapshot } from "../../packages/identity/src/ens.js";
 import { signerFromPrivateKey, type IdentitySigner } from "../../packages/identity/src/sign.js";
-import { canonicalFinalOrder, HIRE_RECORD_VERSION } from "../../packages/protocol/src/index.js";
+import { canonicalFinalOrder, COMMON_OPERATOR_NON_CLAIM, ENS_SIGNATURE_NON_CLAIM, HIRE_RECORD_VERSION, TASK_NON_CLAIMS, WITNESS_NON_CLAIMS } from "../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import { CANARY, fakeLab, fakeRouter, sessionRecorded, type FakeLab, type FakeRouter } from "../fakes.js";
 import { makeTestCert, TEST_HOSTNAME } from "../identity/tls-fixture.js";
@@ -305,6 +305,11 @@ describe("/hire end to end (doubles behind the sponsored requester)", () => {
     expect(done.contrast.claims.every((claim: { matched: boolean }) => !claim.matched)).toBe(true);
     expect(done.disclosures.executorSeesPlaintext).toContain("plaintext");
     expect(done.nonClaims.length).toBeGreaterThan(3);
+    // /hire: every call through the witness, an ENS worker, and SubEtha runs the requester too.
+    expect(done.nonClaims).toEqual([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS, ENS_SIGNATURE_NON_CLAIM, COMMON_OPERATOR_NON_CLAIM]);
+    // The requester's own saved task verdict says the same.
+    const savedVerdict = readJson(path.join(root, "hire", id, "main", `task-${id}`, "requester-home", "task-verdict.json"), 1024 * 1024) as { nonClaims: string[] };
+    expect(savedVerdict.nonClaims).toEqual(done.nonClaims);
     // Exactly one quote, one signature, one purchase, one execution.
     expect({ quote: router.counts.quote, sign: router.counts.sign, purchase: router.counts.purchase, posts: gateway.counts.admitted }).toEqual({ quote: 1, sign: 1, purchase: 1, posts: 1 });
     // A fresh resolution for the hire (not the page's earlier look-up).

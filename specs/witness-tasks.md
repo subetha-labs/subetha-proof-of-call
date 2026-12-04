@@ -112,11 +112,15 @@ demo host's witness Router before that branch is merged (needed by T7; ask when 
   interfaces) and `tests/witness-protocol.test.ts` (frozen vectors); stricter readings in design 14.2. `npm run types`
   and `npm test` pass. Independent review round 4 (`reviews/witness-t1b-review.md`): REVISE, 1 must, 1 should, 1 nit,
   all applied; not re-reviewed. The D2 question to the owner remains.
-- **Owner decisions** (recorded here from the commits and the deployed state): D1 branch A (demo host, DNS
-  `witness.subethalabs.com`); D2 — the requester verifies proofs itself with a `delivery` binary built from source,
-  after the pre-existing source was published in the Router's `zktls/` (Router pull request #236, merged 2026-12-04);
-  no prebuilt release asset; D3 — `research.subetha-agents.eth` on Sepolia ENSv2 (`ens-registration.md`); D4 — no npm
-  publication for now (build from this repository). D2-B was not built.
+- **Owner decisions** (corrected 2026-12-05; the full record is `docs/AI-USAGE.md`): D1 branch A (demo host, DNS
+  `witness.subethalabs.com`; Codex's recommendation, accepted by the owner); D2 — the owner chose to make the zkTLS
+  implementation public: the minimal lab source was imported into the Router's `zktls/` (Router pull request #236,
+  merged by the owner 2026-12-04; home paths removed from the compiled circuits, bytecode unchanged), and the
+  requester verifies proofs itself with a `delivery` binary built from that source; no prebuilt release asset; D3 —
+  `subetha-agents.eth` and `research.subetha-agents.eth`, chosen by Claude on the owner's instruction, registered on
+  Sepolia through ENSv2 (`ens-registration.md`); D4 — npm publication of `@subetha/proof-of-call` approved by the
+  owner, not published yet (the package stays private until an end-to-end check; build from this repository until
+  then). D2-B was not built.
 - **T2a–T2c, T3a (lane I)**, `d390a19`, review fixes `5910d7d`, `3e38628`: execution gateway (`POST`/`GET
   /v1/executions`, `GET /v1/witness`, slots), execution store with the purchase latch, owner lock and recovery,
   executor runner with containment, shared FIFO scheduler, Router facts adapter. Review rounds 23–24

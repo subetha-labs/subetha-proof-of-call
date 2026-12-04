@@ -89,6 +89,11 @@ export interface HireDeps {
   readonly shouldStop?: () => boolean;
   /** Awaited before a NEW call is planned (never for a resumed one): the requester's shared quote pacing. */
   readonly beforeCall?: () => Promise<void>;
+  /**
+   * `true` where one operator runs the witness, this requester and the worker (the walletless `/hire` page): the task
+   * verdict's `nonClaims` then also state that the parties are not independent.
+   */
+  readonly commonOperator?: boolean;
 }
 
 export interface HireOptions {
@@ -566,8 +571,9 @@ export class Hire {
     const ledger = readLedger(path.join(home, "ledger.jsonl"));
     const answerRaw = readJson(path.join(home, "worker-answer.json"), 64 * 1024);
     const answer = isRecord(answerRaw) && answerRaw["version"] === AGENT_ANSWER_VERSION ? (answerRaw as unknown as Parameters<typeof decideTaskVerdict>[0]["answer"]) : undefined;
-    const base = decideTaskVerdict({ mandate, ledger, calls: recordedCalls(home, ledger), ...(answer === undefined ? {} : { answer }) });
     const record = this.#record;
+    const witness = this.#deps.transport.kind === "witness" ? { ensWorker: record.worker.kind === "ens", ...(this.#deps.commonOperator === true ? { commonOperator: true } : {}) } : undefined;
+    const base = decideTaskVerdict({ mandate, ledger, calls: recordedCalls(home, ledger), ...(answer === undefined ? {} : { answer }), ...(witness === undefined ? {} : { witness }) });
     const worker: TaskVerdictWorker =
       record.worker.kind === "ens"
         ? {

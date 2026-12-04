@@ -1,0 +1,286 @@
+{
+  "id": "155cf60c4d34e70a4af7dfa7",
+  "state": "done",
+  "createdAt": "2026-12-04T18:01:16.837Z",
+  "name": "research.subetha-agents.eth",
+  "apis": [
+    {
+      "id": "eth-snapshot",
+      "description": "ETH perpetual market snapshot: mark price, previous day price, 24h change (SubEtha's own x402 Provider)",
+      "url": "https://provider-x402-base.subethalabs.com/v1/eth/snapshot",
+      "upstreamMaxAtomic": "10000"
+    },
+    {
+      "id": "hello",
+      "description": "A greeting from a third-party x402 test API",
+      "url": "https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello",
+      "upstreamMaxAtomic": "1000"
+    }
+  ],
+  "caps": {
+    "maxCalls": 2,
+    "perCallMaxAtomic": "12000",
+    "totalMaxAtomic": "30000"
+  },
+  "requester": {
+    "id": "sponsored:https://demo.subethalabs.com",
+    "label": "Sponsored requester; team test funds",
+    "operatedBy": "SubEtha"
+  },
+  "instruction": "Use the paid APIs of this task to report what they return right now. Call each API you need once, then answer in two or three sentences and add one claim per value you state, quoting the value exactly as the response gives it.",
+  "hire": {
+    "worker": {
+      "ensName": "research.subetha-agents.eth",
+      "chainId": 11155111,
+      "records": {
+        "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+        "agent-context": {
+          "untrusted": true,
+          "text": "SubEtha research worker agent. Hire it through SubEtha Proof of Call; it signs results with the ETH address record of this name. protocol: subetha-hire/1"
+        },
+        "agent-endpoint[mcp]": {
+          "untrusted": true,
+          "text": "https://witness.subethalabs.com/worker/mcp"
+        },
+        "agent-endpoint[web]": {
+          "untrusted": true,
+          "text": "https://demo.subethalabs.com"
+        }
+      },
+      "block": {
+        "number": "12270997",
+        "hash": "0x559096d969ee681a4e1f14c9e17f81072f80744f3a86079108535596fbb91592"
+      },
+      "pinnedAddress": "54.209.82.135",
+      "links": {
+        "ensApp": "https://sepolia.app.ens.domains/research.subetha-agents.eth",
+        "address": "https://sepolia.etherscan.io/address/0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+        "block": "https://sepolia.etherscan.io/block/12270997"
+      },
+      "operatedBySubEtha": true
+    },
+    "ended": "done",
+    "steps": [
+      {
+        "step": "resolve",
+        "state": "done"
+      },
+      {
+        "step": "challenge_signed",
+        "state": "pass",
+        "detail": "The worker signed a fresh challenge (nonce) for this task; the requester rebuilt the text from its own values and checked the signer against the name's address record, before anything was quoted or paid.",
+        "expectedSigner": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3"
+      }
+    ],
+    "calls": [
+      {
+        "seq": 1,
+        "apiId": "eth-snapshot",
+        "url": "https://provider-x402-base.subethalabs.com/v1/eth/snapshot",
+        "lastState": "supplied",
+        "callNumber": 1,
+        "policy": {
+          "state": "pass",
+          "detail": "Inside the mandate (API, per-call and total caps); reserved in the requester's ledger before signing.",
+          "totalAtomic": "11000",
+          "upstreamAtomic": "10000",
+          "routerFeeAtomic": "1000"
+        },
+        "paid": {
+          "state": "paid",
+          "routerOutcome": "awaiting_session",
+          "inboundTx": "https://sepolia.basescan.org/tx/0x41ff64b948704d2b442b4a5a496358c7fc29a748dce87df21ecece5fe5fb2720",
+          "outboundTx": "https://sepolia.basescan.org/tx/0x6bcc77b73982458102bf4ac0bbd6707b80814c2efc15c38be1208086b2b307e5"
+        },
+        "witnessed": {
+          "state": "pass",
+          "executionState": "bundle_ready"
+        },
+        "verified": {
+          "state": "pass",
+          "proofCheckedBy": "requester"
+        }
+      }
+    ],
+    "answer": {
+      "present": true,
+      "untrusted": true,
+      "text": "The ETH perpetual snapshot (source: hyperliquid, fetched 2026-12-04T18:01:23.198Z) shows a mark price of 1532.5 USD against a previous-day price of 1598.0. The 24h change is -65.5 in absolute terms, or -4.09 percent, and the 24h notional volume is 1418363445.0305805206.",
+      "signature": {
+        "checkedAgainst": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+        "valid": true,
+        "meaning": "The ENS signature says only that the key this name resolved to when hired accepted this task and signed this answer. It does not establish who the signer is, who owns the name, who ran the TLS session, or that the answer is correct."
+      }
+    },
+    "claims": [
+      {
+        "text": "The data was fetched at 2026-12-04T18:01:23.198Z.",
+        "callNumber": 1,
+        "quote": "2026-12-04T18:01:23.198Z",
+        "status": "backed",
+        "matched": true
+      },
+      {
+        "text": "ETH mark price is 1532.5.",
+        "callNumber": 1,
+        "quote": "1532.5",
+        "status": "backed",
+        "matched": true
+      },
+      {
+        "text": "Previous day price is 1598.0.",
+        "callNumber": 1,
+        "quote": "1598.0",
+        "status": "backed",
+        "matched": true
+      },
+      {
+        "text": "The absolute 24h change is -65.5.",
+        "callNumber": 1,
+        "quote": "-65.5",
+        "status": "backed",
+        "matched": true
+      },
+      {
+        "text": "The percent 24h change is -4.09.",
+        "callNumber": 1,
+        "quote": "-4.09",
+        "status": "backed",
+        "matched": true
+      },
+      {
+        "text": "The 24h notional volume is 1418363445.0305805206.",
+        "callNumber": 1,
+        "quote": "1418363445.0305805206",
+        "status": "backed",
+        "matched": true
+      }
+    ],
+    "summary": {
+      "reservedCalls": 1,
+      "paidCalls": 1,
+      "verifiedCalls": 1,
+      "claims": 6,
+      "matchedQuotes": 6,
+      "quotes": "all_matched",
+      "uncheckedSentences": 0
+    },
+    "workerChecks": {
+      "acceptanceValid": true,
+      "answerSignatureValid": true
+    },
+    "spending": {
+      "fromRequesterLedger": true,
+      "committedAtomic": "11000",
+      "reservedCalls": 1,
+      "routerConfirmedPaidCalls": 1,
+      "note": "Committed against the cap: every call the requester reserved budget for before signing, from its own ledger, whether or not the payment settled. It is not a statement that every reserved amount was paid on chain."
+    }
+  },
+  "contrast": {
+    "kind": "local",
+    "label": "Local labelled no-call worker (no ENS name, no signature, run by this service): it hands in the hired worker's answer and claims word for word, without asking for any paid call.",
+    "available": true,
+    "answer": {
+      "present": true,
+      "untrusted": true,
+      "text": "The ETH perpetual snapshot (source: hyperliquid, fetched 2026-12-04T18:01:23.198Z) shows a mark price of 1532.5 USD against a previous-day price of 1598.0. The 24h change is -65.5 in absolute terms, or -4.09 percent, and the 24h notional volume is 1418363445.0305805206.",
+      "signature": {
+        "valid": false,
+        "reason": "no_signature_local_worker"
+      }
+    },
+    "calls": [],
+    "claims": [
+      {
+        "text": "The data was fetched at 2026-12-04T18:01:23.198Z.",
+        "callNumber": 1,
+        "quote": "2026-12-04T18:01:23.198Z",
+        "status": "call_unknown",
+        "matched": false
+      },
+      {
+        "text": "ETH mark price is 1532.5.",
+        "callNumber": 1,
+        "quote": "1532.5",
+        "status": "call_unknown",
+        "matched": false
+      },
+      {
+        "text": "Previous day price is 1598.0.",
+        "callNumber": 1,
+        "quote": "1598.0",
+        "status": "call_unknown",
+        "matched": false
+      },
+      {
+        "text": "The absolute 24h change is -65.5.",
+        "callNumber": 1,
+        "quote": "-65.5",
+        "status": "call_unknown",
+        "matched": false
+      },
+      {
+        "text": "The percent 24h change is -4.09.",
+        "callNumber": 1,
+        "quote": "-4.09",
+        "status": "call_unknown",
+        "matched": false
+      },
+      {
+        "text": "The 24h notional volume is 1418363445.0305805206.",
+        "callNumber": 1,
+        "quote": "1418363445.0305805206",
+        "status": "call_unknown",
+        "matched": false
+      }
+    ],
+    "summary": {
+      "reservedCalls": 0,
+      "paidCalls": 0,
+      "verifiedCalls": 0,
+      "claims": 6,
+      "matchedQuotes": 0,
+      "quotes": "none_matched",
+      "uncheckedSentences": 2
+    },
+    "spending": {
+      "fromRequesterLedger": true,
+      "committedAtomic": "0",
+      "reservedCalls": 0,
+      "routerConfirmedPaidCalls": 0,
+      "note": "This worker asked for no call: nothing was reserved or paid for it."
+    }
+  },
+  "disclosures": {
+    "sponsoredRequester": "Sponsored requester; team test funds. On /hire the requester that pays, approves each call and keeps the record is operated by SubEtha, with the team's Base Sepolia test USDC. You need no wallet.",
+    "commonOperator": "Common operator: SubEtha runs the witness (gateway, executor, Router and Verifier), this sponsored requester, and the demonstration worker(s) named as operated by SubEtha. What this page shows is the protocol and the record, not independence of those parties.",
+    "executorSeesPlaintext": "SubEtha's executor sees the request and the response in plaintext: it runs the TLS client. The requester decrypts its own copy, but that hides nothing from SubEtha.",
+    "verifierSees": "The Verifier sees the full GET request, including its payment header, and the status line and receipt header. It does not see the response body through the protocol.",
+    "trust": "Call verification trusts SubEtha as the witness and, in proxy mode, its provider-facing network path. It is a statement to a requester who trusts SubEtha, not a portable or trustless proof.",
+    "ensSignature": "The ENS signature says only that the key this name resolved to when hired accepted this task and signed this answer. It does not establish who the signer is, who owns the name, who ran the TLS session, or that the answer is correct.",
+    "answer": "The answer's correctness is not checked. A sentence without a matched quote is not checked at all, and a real value can be quoted inside a false sentence.",
+    "noRefund": "A paid call can end without a proof bundle (the executor failed, a restart, a deadline). The payment is not refunded and the call is recorded as not verified.",
+    "plaintextHandling": "Removing the executor's plaintext after each execution is an operational control, not a cryptographic guarantee."
+  },
+  "nonClaims": [
+    "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+    "what a claim means: a claim can quote a value the API really returned and still say something false about it",
+    "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
+    "that the worker used no other source of information, or made no unpaid request elsewhere",
+    "that the worker chose the best API for the task",
+    "that the worker used no other API",
+    "who ran the executor",
+    "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+    "isolation of the requester's keys from a malicious process of the same user on the same host",
+    "that the upstream executed exactly once",
+    "that the worker showed the response to no one",
+    "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
+    "chain finality",
+    "anything to a third party who does not trust the Router"
+  ],
+  "links": {
+    "self": "/api/hire/155cf60c4d34e70a4af7dfa7",
+    "page": "/hire/155cf60c4d34e70a4af7dfa7"
+  }
+}

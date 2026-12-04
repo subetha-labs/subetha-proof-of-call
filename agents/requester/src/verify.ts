@@ -74,6 +74,7 @@ export function recordUnverified(options: { readonly home: string; readonly call
       expect: { taskId: call.taskId, callNumber: call.callNumber, orderId: call.orderId, paymentId: call.paymentId, intentSha256: call.intentSha256, host: call.api.host, path: call.api.path, tlsMode: call.tls.mode, amounts: { upstream: call.amounts.upstream, routerFee: call.amounts.routerFee, workerReward: "0", asset: call.amounts.asset, network: call.amounts.network } },
       earlyReason: reason,
       alreadyVerified: false,
+      transport: call.execution?.transport === "witness" ? "witness" : "local",
     });
     writePrivateJson(path.join(dir, "verdict.json"), verdict);
     appendLedger(ledgerFile, { type: "call_verdict", callNumber: call.callNumber, orderId: call.orderId, verified: false, unverifiedReason: reason }, now);
@@ -305,6 +306,7 @@ async function verifyLocked(deps: VerifyDeps, options: VerifyOptions, loaded: No
     ...(decrypt?.ok === true && decrypt.verifiedBundleBeforeDecrypt ? { proofCheck: { by: "requester" as const, verifiedBundleBeforeDecrypt: true as const } } : {}),
     ...(worker.bundleSha256 === undefined ? {} : { decryptedBundleSha256: worker.bundleSha256 }),
     alreadyVerified,
+    transport: transport.kind,
   });
   writePrivateJson(verdictFile, verdict);
   appendLedger(ledgerFile, { type: "call_verdict", callNumber: call.callNumber, orderId: call.orderId, verified: verdict.verified, ...(verdict.unverifiedReason === null ? {} : { unverifiedReason: verdict.unverifiedReason }), ...(router === undefined ? {} : { routerStatus: router.status }) }, now);

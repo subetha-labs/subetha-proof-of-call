@@ -15,14 +15,15 @@ Base Sepolia for payments, Sepolia for ENS.
 
 1. **Hire an agent in your browser, no wallet: <https://demo.subethalabs.com/hire>.** Keep the name
    `research.subetha-agents.eth`, pick the APIs, hire, and watch the ENS lookup, each paid and witnessed call, the
-   signed answer and the record. The requester there is sponsored by SubEtha with test funds. *(Being deployed as
-   this is written; until a public `/hire` run is recorded, way 3 shows the same flow from a real run.)*
+   signed answer and the record, in about 35 seconds. The requester there is sponsored by SubEtha with test funds.
 2. **Make your own agent the requester: `poc`** ([packages/toolkit](packages/toolkit/README.md)). `poc setup` against
    the public witness <https://witness.subethalabs.com>, then `claude mcp add subetha-requester -- poc mcp`. Your key
    pays; your machine verifies each proof.
-3. **Read a recorded run**: [evidence/witness-t7-20261204T174746Z.md](evidence/witness-t7-20261204T174746Z.md) — a
-   laptop hired `research.subetha-agents.eth` through the public witness: 2 of 2 paid calls verified, 5 of 5 quotes
-   matched, transactions linked.
+3. **Read a recorded run**: [evidence/witness-hire-20261204T1801Z.md](evidence/witness-hire-20261204T1801Z.md) — two
+   hires on the public `/hire` page: each paid call verified, 6 of 6 and 3 of 3 quotes matched (the no-call contrast
+   with the same answer: 0 of 6, 0 of 3), transactions linked. And
+   [evidence/witness-t7-20261204T174746Z.md](evidence/witness-t7-20261204T174746Z.md) — a laptop running `poc` hired
+   `research.subetha-agents.eth` through the public witness: 2 of 2 paid calls verified, 5 of 5 quotes matched.
 
 The earlier demo pages stay live: `/` (two workers, same answer, different evidence), `/run` (a fresh single call) and
 `/mcp` (connect your agent as the *worker*), with a plain-text guide for AI assistants at
@@ -58,9 +59,12 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); requirements, design and 
 ## What the requester's record establishes, and what it does not
 
 This is the one place where the claims are stated in full. The `/hire` page prints the same disclosures; the
-toolkit's README carries a shorter trust statement; each verdict carries a `nonClaims` list, which is the list of the local
-flow (it does not yet repeat the witness-specific points below: executor plaintext, the Verifier's view, the ENS
-signature's scope, the common operator).
+toolkit's README carries a shorter trust statement; each verdict carries a `nonClaims` list. A verdict of a call made
+through the witness lists the local flow's points and then the witness-specific ones below (executor plaintext, the
+Verifier's view, trust in SubEtha's witness and its provider-facing path, no independence of the worker from the
+witness); a hire's task verdict adds the ENS signature's scope, and on `/hire` the common operator. Verdicts of the
+local flow keep their earlier list unchanged. (The two recorded `/hire` answers predate these lines; their
+`disclosures` state the same points.)
 
 To a requester who trusts SubEtha's witness, the record establishes:
 
@@ -117,7 +121,7 @@ ETHGlobal requires pre-existing work to be disclosed. The full statement, with c
 | Part | Status |
 |---|---|
 | SubEtha Router (cross-rail payments for agents over x402 and MPP), including its zkTLS "private purchase" and Verifier | Pre-existing, open source (MIT, public repository) |
-| zkTLS `delivery` binary (TLS session under a Verifier, proofs, decryption) | Pre-existing (private research repository, commit `2e51fbb`, 2026-10-26). **Its source was made public, unchanged except layout and build files, during the event** in the Router repository's `zktls/` (Router pull request #236, merged) so anyone can build it |
+| zkTLS `delivery` binary (TLS session under a Verifier, proofs, decryption) | Pre-existing (private research repository, commit `2e51fbb`, 2026-10-26). **Its source was made public during the event, unchanged except layout and build files (local paths removed from the compiled circuits, bytecode identical)** in the Router repository's `zktls/` (Router pull request #236, merged) so anyone can build it |
 | SubEtha protocol (Coordinator, settle facilitator, zUSDC) | Pre-existing, private repository |
 | **This repository's own code** (everything except the vendored Router client in `packages/router-client`, which is pre-existing MIT code from the Router copied with attribution): the mandate, policy check, task-bound order id, ledger and verdicts; agent mode and quote matching; the witness gateway and TLS executor runner; the hireable worker service and its ENS identity; the requester toolkit `poc`; the `/hire` page and the rest of the live demo; reports, evidence and specs | **New, built during the hackathon** |
 | Router changes: the credential handover entry (#232–#234) and the witness facts read with the recorded payer (#235) | **New during the hackathon**, merged into the Router's `main` |
@@ -133,10 +137,10 @@ public `zktls/` source.
 |---|---|
 | Witness (gateway, executor, Router with facts read) | Live at <https://witness.subethalabs.com> (`GET /v1/witness` shows its identity, catalogue, limits and disclosures) |
 | Remote ENS hire with the toolkit | Run for real from a laptop through the public witness: 2 of 2 calls verified ([evidence](evidence/witness-t7-20261204T174746Z.md)) |
-| `/hire` (walletless) | Built, tested with doubles and reviewed (T8, `d144566`); being deployed to the live demo at the time of writing — no recorded `/hire` run yet |
+| `/hire` (walletless) | Live at <https://demo.subethalabs.com/hire> (deployed at `d144566`); two public hires recorded, each call verified ([evidence](evidence/witness-hire-20261204T1801Z.md)) |
 | Earlier flows (single call, agent mode, local requester MCP server, `/`, `/run`, `/mcp`) | Run on Base Sepolia on 2026-12-04; see [evidence/](evidence/README.md) and [demo/RELIABILITY.md](demo/RELIABILITY.md) |
 | Independent review | Every step reviewed by a second model; indexed in [specs/reviews/README.md](specs/reviews/README.md) |
-| Not built | Delegated budgets at the Router (offline requesters, sub-workers), POST with a private body, a Router-signed portable receipt, paying the worker, npm publication of the toolkit, Linux arm64 build of `delivery` from the public layout (not verified) |
+| Not built | Delegated budgets at the Router (offline requesters, sub-workers), POST with a private body, a Router-signed portable receipt, paying the worker, npm publication of the toolkit (approved; the package stays marked private until an end-to-end check of the published form), Linux arm64 build of `delivery` from the public layout (not verified) |
 
 ## Repository layout
 

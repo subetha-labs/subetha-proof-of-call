@@ -281,3 +281,39 @@ export const TASK_NON_CLAIMS: readonly string[] = Object.freeze([
   "that the worker chose the best API for the task",
   ...NON_CLAIMS.filter((line) => !line.startsWith("that the deliverable's text") && !line.startsWith("the quality or correctness")),
 ]);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Witness transport (specs/witness-requirements.md section 6): what a verdict reached through SubEtha's witness does
+// not say, on top of the lists above. Appended only to verdicts of calls executed through the witness, so verdicts of
+// the local flow (and the records saved from it) keep the lists above unchanged.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Added to every verdict of a call executed through the witness transport (call and task verdicts). */
+export const WITNESS_NON_CLAIMS: readonly string[] = Object.freeze([
+  "that the request or the response stayed private from SubEtha: SubEtha's executor runs the TLS client and sees both in plaintext (removing that plaintext after each execution is an operational control, not a cryptographic guarantee)",
+  "that the Verifier saw nothing of the call: it sees the full request, including its payment header, and the status line and receipt header; it does not see the response body through the protocol",
+  "anything to a party who does not trust SubEtha as the witness and, in proxy mode, its provider-facing network path: the verification is a statement to a requester who trusts SubEtha, not a portable or trustless proof",
+  "that the worker is run independently of SubEtha, which runs the witness (gateway, executor, Router and Verifier)",
+]);
+
+/** Added to the task verdict of a hire whose worker was found by its ENS name. */
+export const ENS_SIGNATURE_NON_CLAIM =
+  "who the worker is, who owns its ENS name, who ran the TLS session, or that the answer is correct: the ENS signature says only that the key the name resolved to when hired accepted this task and signed this answer";
+
+/** Added where one operator runs the witness, the requester and the worker (the walletless `/hire` page). */
+export const COMMON_OPERATOR_NON_CLAIM =
+  "independence of the parties: SubEtha runs the witness (gateway, executor, Router and Verifier), the sponsored requester and the demonstration worker(s) named as operated by SubEtha";
+
+/** `NON_CLAIMS` followed by `WITNESS_NON_CLAIMS`: the list of a call verdict reached through the witness. */
+export const WITNESS_CALL_NON_CLAIMS: readonly string[] = Object.freeze([...NON_CLAIMS, ...WITNESS_NON_CLAIMS]);
+
+/** A call verdict's `nonClaims`: the local list, plus the witness lines for a call executed through the witness. */
+export function callNonClaims(transport: "local" | "witness"): readonly string[] {
+  return transport === "witness" ? WITNESS_CALL_NON_CLAIMS : NON_CLAIMS;
+}
+
+/** A task verdict's `nonClaims`: the local list, plus the witness lines (and the ENS and common-operator lines). */
+export function taskNonClaims(witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean }): readonly string[] {
+  if (witness === undefined) return TASK_NON_CLAIMS;
+  return Object.freeze([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS, ...(witness.ensWorker ? [ENS_SIGNATURE_NON_CLAIM] : []), ...(witness.commonOperator === true ? [COMMON_OPERATOR_NON_CLAIM] : [])]);
+}

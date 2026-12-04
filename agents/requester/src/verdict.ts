@@ -1,4 +1,4 @@
-import { NON_CLAIMS, parseProofCheck, VERDICT_VERSION, type Amounts, type LocalChecks, type ProofCheck, type RouterChecks, type TlsMode, type Verdict, type WorkResult } from "../../../packages/protocol/src/index.js";
+import { callNonClaims, parseProofCheck, VERDICT_VERSION, type Amounts, type LocalChecks, type ProofCheck, type RouterChecks, type TlsMode, type Verdict, type WorkResult } from "../../../packages/protocol/src/index.js";
 
 /** What the requester expects, from its own records only. */
 export interface Expectation {
@@ -106,6 +106,8 @@ export function decideVerdict(input: {
   readonly decryptedBundleSha256?: string;
   /** A failed bundle-digest binding (witness 6.3, `router_bundle_unbound`), checked before decryption. */
   readonly bindingFailure?: string;
+  /** The transport the call was executed through; `witness` adds the witness lines to `nonClaims`. Default `local`. */
+  readonly transport?: "local" | "witness";
 }): Verdict {
   const { expect, router, decrypt, result } = input;
   const proofCheck: ProofCheck | undefined = input.proofCheck ?? (decrypt?.verifiedBundleBeforeDecrypt === true ? { by: "requester", verifiedBundleBeforeDecrypt: true } : undefined);
@@ -153,6 +155,6 @@ export function decideVerdict(input: {
     },
     amounts: expect.amounts,
     unverifiedReason: reason,
-    nonClaims: NON_CLAIMS,
+    nonClaims: callNonClaims(input.transport ?? "local"),
   };
 }

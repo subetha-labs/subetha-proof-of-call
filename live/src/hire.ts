@@ -29,7 +29,7 @@ import type { RouterPort } from "../../agents/requester/src/router.js";
 import { decideTaskVerdict } from "../../agents/requester/src/task-verdict.js";
 import { callDirFor, readExecution, type RequesterTransport } from "../../agents/requester/src/transport-local.js";
 import { normalizeEnsName } from "../../packages/identity/src/ens.js";
-import { AGENT_ANSWER_VERSION, MANDATE_VERSION, parseMandate, TASK_NON_CLAIMS, type AllowedApi, type Mandate } from "../../packages/protocol/src/index.js";
+import { AGENT_ANSWER_VERSION, MANDATE_VERSION, parseMandate, taskNonClaims, type AllowedApi, type Mandate } from "../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../packages/runtime/src/lab.js";
 import { ConfigError, EXPLORER_TX, NETWORK, USDC } from "./config.js";
@@ -184,6 +184,9 @@ export const HIRE_DISCLOSURES = Object.freeze({
   noRefund: "A paid call can end without a proof bundle (the executor failed, a restart, a deadline). The payment is not refunded and the call is recorded as not verified.",
   plaintextHandling: "Removing the executor's plaintext after each execution is an operational control, not a cryptographic guarantee.",
 });
+
+/** The `nonClaims` of a `/hire` view: the task list plus the witness, ENS signature and common-operator lines. */
+export const HIRE_NON_CLAIMS: readonly string[] = taskNonClaims({ ensWorker: true, commonOperator: true });
 
 export const LOCAL_NOCALL_LABEL =
   "Local labelled no-call worker (no ENS name, no signature, run by this service): it hands in the hired worker's answer and claims word for word, without asking for any paid call.";
@@ -578,7 +581,7 @@ export class HireDesk {
       appendLedger(path.join(home, "ledger.jsonl"), { type: "mandate_created", taskId }, this.#now);
       const apis: HireApi[] = job.apis.map((api) => ({ id: api.id, description: api.description, target: { method: "GET", host: api.host, path: api.path } }));
       const result = await hireEns(
-        { router: this.#gatedRouter(), lab: this.#deps.requester.lab, transport: this.#deps.requester.transportFor(home), resolve: this.#deps.resolve, connection, now: this.#now, sleep: this.#sleep, log: this.#log },
+        { router: this.#gatedRouter(), lab: this.#deps.requester.lab, transport: this.#deps.requester.transportFor(home), resolve: this.#deps.resolve, connection, now: this.#now, sleep: this.#sleep, log: this.#log, commonOperator: true },
         { home, handoffDir, trust: this.#config.trust, requester: this.#config.requesterId, name, resolved: resolved.worker, instruction: this.#config.instruction, apis, ...(this.#deps.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.#deps.idleTimeoutMs }) },
       );
       if (!result.ok) return { error: untrustedText(result.reason, 80) };
@@ -769,7 +772,8 @@ export class HireDesk {
       hire: main,
       contrast,
       disclosures: HIRE_DISCLOSURES,
-      nonClaims: TASK_NON_CLAIMS,
+      // Every /hire call runs through the witness, the worker is found by ENS, and SubEtha runs the requester too.
+      nonClaims: HIRE_NON_CLAIMS,
       links: { self: `/api/hire/${meta.id}`, page: `/hire/${meta.id}` },
       ...(state === "running" ? { next: `Read /api/hire/${meta.id} again until state is "done".` } : {}),
     };

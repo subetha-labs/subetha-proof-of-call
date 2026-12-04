@@ -45,15 +45,24 @@ ENS) was built the same way, at larger scale:
   happened to each finding, are indexed in [`../specs/reviews/README.md`](../specs/reviews/README.md) (rounds 19 onward).
 - **Real runs by the author's side.** The first real remote hire (laptop → public witness → ENS worker; two paid calls
   verified) found a catalogue-shape bug that the doubles had not; it was fixed, reviewed and recorded
-  (`evidence/witness-t7-20261204T174746Z.md`).
-- **Owner decisions D1–D4** (requirements section 9) were taken by the author, not the tools: D1 — the witness runs on
-  the existing demo host as `witness.subethalabs.com`; D2 — the requester verifies proofs itself with a `delivery`
-  binary built from source, made possible by publishing the pre-existing source in the Router's `zktls/` (Router pull
-  request #236) instead of distributing a prebuilt binary; D3 — the ENSv2 Sepolia names `subetha-agents.eth` and
-  `research.subetha-agents.eth`; D4 — the toolkit is not published to npm for now (built from this repository).
+  (`evidence/witness-t7-20261204T174746Z.md`). After `/hire` was switched on, two public hires were run and recorded
+  (`evidence/witness-hire-20261204T1801Z.md`).
+- **Owner decisions D1–D4** (requirements section 9), as they were actually taken:
+  - D1 — the witness runs on the existing demo host behind `witness.subethalabs.com`. Codex recommended this branch in
+    the requirements review; the author accepted it.
+  - D2 — the author chose to make the zkTLS implementation public instead of distributing a prebuilt binary: the
+    minimal lab source was imported into the public Router repository under `zktls/` (Router pull request #236,
+    merged by the author), with home-directory paths removed from the compiled circuits (bytecode unchanged).
+    Requesters build `delivery` from that source and verify proofs themselves.
+  - D3 — the ENS names `subetha-agents.eth` and `research.subetha-agents.eth` were chosen by Claude Code on the
+    author's instruction and registered on Sepolia through ENSv2 (`specs/ens-registration.md`).
+  - D4 — the author approved npm publication of `@subetha/proof-of-call`. It is not published yet: the package stays
+    marked private until an end-to-end check of the published form; until then the toolkit is built from this
+    repository.
   The human-sensitive steps listed in the tasks document (merges, DNS and proxy changes, running the Router's witness
   facts read on the witness host, ENS record setting, enabling public admission) were done only on the author's
-  go-ahead.
+  go-ahead. The merges of the lane branches into the integration branch were approved by the author; the Router pull
+  requests #235 and #236 were merged by the author.
 
 ## Decisions the author made
 
@@ -62,7 +71,8 @@ The tools proposed; the author decided. Among the decisions on record:
 - The scope: the Router returns a payment credential instead of calling the upstream itself; the hackathon slice is
   x402 only; the project name "Proof of Call" (the earlier name was easy to misread in a crypto context).
 - Build a public live demo after the first blind test showed outsiders could not run anything; host it on a dedicated
-  small instance; keep the zkTLS lab private and state that in the disclosure.
+  small instance; keep the zkTLS lab private and state that in the disclosure (reversed for the witness work by D2
+  above: the minimal source needed to build `delivery` is now public in the Router repository).
 - The agent-mode demo experience (a model chooses among allowed APIs, and the answer is checked against proven
   responses), opening the MCP endpoint publicly, and the presentation ("Same answer. Different evidence.").
 - Making the requester side the hero: your own agent sets the mandate and hires a subagent.

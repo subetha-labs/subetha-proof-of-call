@@ -2,9 +2,6 @@
 
 Text for the ETHGlobal Agentic Markets submission form. Track: **Continuity**.
 
-> Before pasting: confirm that <https://demo.subethalabs.com/hire> is live and completes a hire (checklist in
-> `docs/HACKATHON.md`). This text describes `/hire` as live; at the time of writing it was being deployed.
-
 ## Project name
 
 SubEtha Proof of Call
@@ -22,7 +19,8 @@ Your agent hires another agent found by its ENS name, gives it a budget and the 
 - Repository: <https://github.com/subetha-labs/subetha-proof-of-call>
 - Live demo, hire an ENS-named agent without a wallet (Base Sepolia testnet, team test funds): <https://demo.subethalabs.com/hire>
 - Public witness used by the toolkit: <https://witness.subethalabs.com/v1/witness>
-- Recorded remote hire with transaction links: `evidence/witness-t7-20261204T174746Z.md`
+- Recorded `/hire` runs with transaction links: `evidence/witness-hire-20261204T1801Z.md`
+- Recorded remote hire with the toolkit, with transaction links: `evidence/witness-t7-20261204T174746Z.md`
 - Router changes made during the event (all merged): <https://github.com/subetha-labs/subetha-router/pull/232>, <https://github.com/subetha-labs/subetha-router/pull/233>, <https://github.com/subetha-labs/subetha-router/pull/234>, <https://github.com/subetha-labs/subetha-router/pull/235>; pre-existing zkTLS source made public: <https://github.com/subetha-labs/subetha-router/pull/236>
 
 ## Full description
@@ -55,7 +53,9 @@ requester toolkit `poc` (`setup`, then `mcp` in Claude Code) against the public 
 <https://witness.subethalabs.com>; and recorded runs with transaction links in `evidence/`.
 
 The first real remote hire (from a laptop, through the public witness, to `research.subetha-agents.eth`): 2 of 2 paid
-calls verified, 5 of 5 quoted values matched, audit with 0 disagreements, about 24 seconds.
+calls verified, 5 of 5 quoted values matched, audit with 0 disagreements, about 24 seconds. Two public hires on
+`/hire`: each paid call verified, 6 of 6 and 3 of 3 quoted values matched, about 35 seconds each; the labelled no-call
+worker handing in the same answer matched 0 of 6 and 0 of 3.
 
 **Limits, stated plainly** (in full in the README section "What the requester's record establishes, and what it does
 not"): SubEtha's executor sees the request and the response in plaintext; the Verifier sees the request including its
@@ -116,8 +116,9 @@ Existed before the hackathon, by the same author:
 - **SubEtha Router** — cross-rail payments for agents over x402 and MPP, including the zkTLS private purchase and its
   Verifier. Open source (MIT), up to commit `5b0aef4`.
 - **The zkTLS `delivery` binary** — TLSNotary-based prover, verifier and circuits, developed in a private research
-  repository up to commit `2e51fbb` (2026-10-26). During the event its source was published unchanged (layout and build
-  files only) in the Router's `zktls/` (PR #236).
+  repository up to commit `2e51fbb` (2026-10-26). During the event its source was published unchanged in substance
+  (layout and build files; local paths removed from the compiled circuits, bytecode identical) in the Router's
+  `zktls/` (PR #236).
 - **SubEtha protocol** — Coordinator, settle facilitator and zUSDC on testnets. Private repository.
 
 Built during the event: this repository's own code — everything except the vendored Router client in
@@ -176,7 +177,9 @@ must sign the acceptance and the answer; it does not establish the operator's id
 
 <https://demo.subethalabs.com/hire>: hire `research.subetha-agents.eth` without a wallet; the page shows the ENS
 records the hire used, the acceptance check, each paid and verified call, and the answer signature check. Recorded
-remote hire with the toolkit: `evidence/witness-t7-20261204T174746Z.md` (ENS snapshot at Sepolia block 12270929).
+`/hire` runs: `evidence/witness-hire-20261204T1801Z.md` (ENS snapshots at Sepolia blocks 12270997 and 12271007).
+Recorded remote hire with the toolkit: `evidence/witness-t7-20261204T174746Z.md` (ENS snapshot at Sepolia block
+12270929).
 
 ### Honest limits
 

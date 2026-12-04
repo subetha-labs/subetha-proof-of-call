@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { hireWorker, readHire, type EnsWorker, type HireApi, type WorkerClient } from "../../agents/requester/src/hire.js";
 import { readLedger } from "../../agents/requester/src/ledger.js";
-import { acceptanceText, answerTextFor, suppliedEntryOf, type AcceptTaskInput, type SupplyResultInput } from "../../packages/protocol/src/index.js";
+import { acceptanceText, answerTextFor, COMMON_OPERATOR_NON_CLAIM, ENS_SIGNATURE_NON_CLAIM, suppliedEntryOf, TASK_NON_CLAIMS, WITNESS_NON_CLAIMS, type AcceptTaskInput, type SupplyResultInput } from "../../packages/protocol/src/index.js";
 import { newWorld, TARGET, withGateway, type World } from "./world.js";
 
 let world: World;
@@ -121,6 +121,12 @@ describe("hire: the whole loop", () => {
     expect(result.record.result).toMatchObject({ valid: true });
     expect(result.verdict?.worker).toEqual({ ensName: "research.subetha-agents.eth", address: worker.address, block: "7000000", acceptanceValid: true, answerSignatureValid: true });
     expect(result.verdict?.summary).toMatchObject({ paidCalls: 1, verifiedCalls: 1, quotes: "all_matched" });
+    // Through the witness, with an ENS worker: the task list, then the witness lines and the ENS signature's scope.
+    // No common-operator line unless the deps say one operator runs every party.
+    expect(result.verdict?.nonClaims).toEqual([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS, ENS_SIGNATURE_NON_CLAIM]);
+    expect(result.verdict?.nonClaims).not.toContain(COMMON_OPERATOR_NON_CLAIM);
+    const saved = JSON.parse(readFileSync(path.join(world.home, "task-verdict.json"), "utf8")) as { nonClaims: string[] };
+    expect(saved.nonClaims).toEqual(result.verdict?.nonClaims);
     // W received the decrypted response, as the exact supplied text, with its digest.
     expect(worker.supplied).toHaveLength(1);
     expect(worker.supplied[0]).toMatchObject({ seq: 1, outcome: "verified", callNumber: 1, text: '{"data":{"priceUsdcPerWeth":"3120.55"}}' });

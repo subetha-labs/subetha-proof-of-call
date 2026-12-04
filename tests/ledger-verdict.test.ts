@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { appendLedger, LedgerCorruptError, readLedger, reservationOf, summarize } from "../agents/requester/src/ledger.js";
 import { decideVerdict, failedRouterCheck, routerChecksOf, type Expectation } from "../agents/requester/src/verdict.js";
-import type { WorkResult } from "../packages/protocol/src/index.js";
+import { callNonClaims, COMMON_OPERATOR_NON_CLAIM, ENS_SIGNATURE_NON_CLAIM, NON_CLAIMS, TASK_NON_CLAIMS, taskNonClaims, WITNESS_CALL_NON_CLAIMS, WITNESS_NON_CLAIMS, type WorkResult } from "../packages/protocol/src/index.js";
 
 const dirs: string[] = [];
 function tempFile(): string {
@@ -113,6 +113,34 @@ describe("verdict", () => {
     expect(verdict.deliverable).toEqual({ present: true, referencesResponse: true });
     expect(verdict.amounts).toEqual(expectation.amounts);
     expect(verdict.nonClaims.length).toBeGreaterThan(5);
+    // The local flow's list is unchanged by the witness work (saved records and showcase pages carry it).
+    expect(verdict.nonClaims).toEqual(NON_CLAIMS);
+    expect(verdict.nonClaims.some((line) => WITNESS_NON_CLAIMS.includes(line))).toBe(false);
+  });
+
+  it("appends the witness non-claims, and only them, for a call executed through the witness", () => {
+    const local = decideVerdict({ expect: expectation, router: routerChecksOf(projection(), expectation), decrypt: goodDecrypt, result: result("cd".repeat(32)), alreadyVerified: false, transport: "local" });
+    const witness = decideVerdict({ expect: expectation, router: routerChecksOf(projection(), expectation), decrypt: goodDecrypt, result: result("cd".repeat(32)), alreadyVerified: false, transport: "witness" });
+    expect(local.nonClaims).toEqual(NON_CLAIMS);
+    expect(witness.nonClaims).toEqual([...NON_CLAIMS, ...WITNESS_NON_CLAIMS]);
+    expect({ ...witness, nonClaims: [] }).toEqual({ ...local, nonClaims: [] });
+    // An unverified witness verdict carries them too.
+    const failed = decideVerdict({ expect: expectation, earlyReason: "session_deadline_passed", alreadyVerified: false, transport: "witness" });
+    expect(failed.verified).toBe(false);
+    expect(failed.nonClaims).toEqual(WITNESS_CALL_NON_CLAIMS);
+  });
+
+  it("task verdict lists: the local list unchanged; witness, ENS and common-operator lines appended in that order", () => {
+    expect(taskNonClaims()).toBe(TASK_NON_CLAIMS);
+    expect(taskNonClaims({ ensWorker: false })).toEqual([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS]);
+    expect(taskNonClaims({ ensWorker: true })).toEqual([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS, ENS_SIGNATURE_NON_CLAIM]);
+    expect(taskNonClaims({ ensWorker: true, commonOperator: true })).toEqual([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS, ENS_SIGNATURE_NON_CLAIM, COMMON_OPERATOR_NON_CLAIM]);
+    for (const line of [...WITNESS_NON_CLAIMS, ENS_SIGNATURE_NON_CLAIM, COMMON_OPERATOR_NON_CLAIM]) {
+      expect(NON_CLAIMS).not.toContain(line);
+      expect(TASK_NON_CLAIMS).not.toContain(line);
+    }
+    expect(callNonClaims("local")).toBe(NON_CLAIMS);
+    expect(callNonClaims("witness")).toBe(WITNESS_CALL_NON_CLAIMS);
   });
 
   it("reports the receipt check among the Router checks", () => {

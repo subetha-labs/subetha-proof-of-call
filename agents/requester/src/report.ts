@@ -9,7 +9,7 @@
  */
 import path from "node:path";
 
-import { NON_CLAIMS } from "../../../packages/protocol/src/index.js";
+import { NON_CLAIMS, WITNESS_CALL_NON_CLAIMS, WITNESS_NON_CLAIMS } from "../../../packages/protocol/src/index.js";
 import { readJson } from "../../../packages/runtime/src/fsutil.js";
 
 const BASE_SEPOLIA = "eip155:84532";
@@ -51,6 +51,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 const count = (value: unknown): number | undefined => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined);
+
+/**
+ * The list printed under "What a verdict does not say": this code's own constants, never text read from a file. The
+ * witness list when any saved verdict carries the witness lines (a call executed through the witness), else the local
+ * list.
+ */
+export function reportNonClaims(verdicts: readonly unknown[]): readonly string[] {
+  const witness = verdicts.some((verdict) => isRecord(verdict) && Array.isArray(verdict["nonClaims"]) && verdict["nonClaims"].includes(WITNESS_NON_CLAIMS[0]));
+  return witness ? WITNESS_CALL_NON_CLAIMS : NON_CLAIMS;
+}
 
 /** Escapes text for HTML element content and double-quoted attributes. */
 export function escapeHtml(value: string): string {
@@ -501,7 +511,7 @@ ${input.verdicts.map(verdictCard).join("\n")}
 <p><strong>Verified</strong> means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
 <p>It is a statement about the call, made to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path (worker collusion with an attacker on that path is outside the guarantee). It does not show who ran the session.</p>
 <p><strong>What a verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
-<ul>${NON_CLAIMS.map((line) => `<li>${e(line)}</li>`).join("")}</ul>
+<ul>${reportNonClaims(input.verdicts).map((line) => `<li>${e(line)}</li>`).join("")}</ul>
 </div>
 
 ${partiesPanel(input.parties)}

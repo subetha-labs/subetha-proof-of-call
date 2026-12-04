@@ -11,7 +11,8 @@ import { readLedger } from "../../agents/requester/src/ledger.js";
 import { callDirOf, planCall, type CallRecord } from "../../agents/requester/src/plan-call.js";
 import { readExecution } from "../../agents/requester/src/transport-local.js";
 import { verifyCall } from "../../agents/requester/src/verify.js";
-import { executionRequestText, isWitnessRequestId, sha256Hex } from "../../packages/protocol/src/index.js";
+import { verifyTask } from "../../agents/requester/src/task-verdict.js";
+import { executionRequestText, isWitnessRequestId, NON_CLAIMS, sha256Hex, TASK_NON_CLAIMS, WITNESS_NON_CLAIMS } from "../../packages/protocol/src/index.js";
 import { CANARY } from "../fakes.js";
 import { newWorld, TARGET, withGateway, type World } from "./world.js";
 
@@ -55,10 +56,18 @@ describe("witness transport: the happy path", () => {
     if (!verified.ok) return;
     expect(verified.verdict.verified).toBe(true);
     expect((verified.verdict as { proofCheck?: unknown }).proofCheck).toEqual({ by: "requester", verifiedBundleBeforeDecrypt: true });
+    // A witness verdict states the witness non-claims after the local list, which it keeps unchanged and first.
+    expect(verified.verdict.nonClaims).toEqual([...NON_CLAIMS, ...WITNESS_NON_CLAIMS]);
     expect(world.router.counts.purchase).toBe(1);
     expect(ledgerTypes()).toEqual(["call_reserved", "call_signed", "call_purchase", "call_execution:requested", "call_execution:started", "call_verdict"]);
     // R attested exactly the bytes the gateway returned.
     expect(world.router.attested.get(call.paymentId)).toBe(sha256Hex(world.gateway!.bundleBytes));
+    // The task verdict of a local worker whose calls ran through the witness (serve-task, `requester verify-task`):
+    // the witness lines, read from R's own call record, without the ENS line.
+    const task = verifyTask({ home: world.home, handoffDir: world.handoff });
+    expect(task.ok).toBe(true);
+    if (!task.ok) return;
+    expect(task.verdict.nonClaims).toEqual([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS]);
   });
 
   it("writes the execution request (key, text, signature) durably before anything is sent", async () => {

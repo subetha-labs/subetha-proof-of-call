@@ -2,8 +2,8 @@ import path from "node:path";
 
 import {
   parseAgentAnswer,
-  TASK_NON_CLAIMS,
   TASK_NOT_CHECKED,
+  taskNonClaims,
   TASK_VERDICT_VERSION,
   type AgentAnswer,
   type AnswerClaim,
@@ -255,6 +255,12 @@ export interface TaskVerdictInput {
   readonly calls: readonly RecordedCall[];
   /** The worker's answer if it is present and well-formed. */
   readonly answer?: AgentAnswer;
+  /**
+   * Set when the task's calls ran through SubEtha's witness: adds the witness lines to `nonClaims` (and the ENS
+   * signature line for an ENS worker, the common-operator line where one operator runs every party). Absent: the
+   * local flow's list, unchanged.
+   */
+  readonly witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean };
 }
 
 /** Pure. */
@@ -305,7 +311,7 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
     uncheckedSentences,
     summary: { paidCalls: input.calls.length, verifiedCalls, claims: claims.length, backedClaims, consumed: summary.consumed.toString(), totalMax: input.mandate.totalMax, quotes, uncheckedSentences: uncheckedSentences.length },
     notChecked: TASK_NOT_CHECKED,
-    nonClaims: TASK_NON_CLAIMS,
+    nonClaims: taskNonClaims(input.witness),
   };
 }
 
@@ -345,6 +351,18 @@ export function recordedCalls(home: string, ledger: readonly LedgerLine[]): Reco
   return out;
 }
 
+/**
+ * Whether any call this home reserved budget for was executed through the witness transport, from the requester's
+ * own call records (`call.json` `execution.transport`, written before the execution was requested).
+ */
+export function usedWitness(home: string, ledger: readonly LedgerLine[]): boolean {
+  return ledger.some((line) => {
+    if (line.type !== "call_reserved") return false;
+    const call = readJson(path.join(callDirOf(home, line.callNumber), "call.json"));
+    return isRecord(call) && isRecord(call["execution"]) && call["execution"]["transport"] === "witness";
+  });
+}
+
 export type VerifyTaskResult = { readonly ok: true; readonly verdict: TaskVerdict; readonly file: string } | { readonly ok: false; readonly reason: string };
 
 /** Reads the home and the worker's answer, decides, and saves `task-verdict.json` in the home. Asks nobody. */
@@ -353,7 +371,9 @@ export function verifyTask(options: { readonly home: string; readonly handoffDir
   if (mandate === undefined) return { ok: false, reason: "mandate_missing_or_invalid" };
   const ledger = readLedger(path.join(options.home, "ledger.jsonl"));
   const parsed = parseAgentAnswer(readJson(path.join(options.handoffDir, "answer.json"), 64 * 1024));
-  const verdict = decideTaskVerdict({ mandate, ledger, calls: recordedCalls(options.home, ledger), ...(parsed.ok ? { answer: parsed.value } : {}) });
+  // A local worker (serve-task) whose calls ran through the witness: the witness lines, without the ENS line.
+  const witness = usedWitness(options.home, ledger) ? { witness: { ensWorker: false } } : {};
+  const verdict = decideTaskVerdict({ mandate, ledger, calls: recordedCalls(options.home, ledger), ...(parsed.ok ? { answer: parsed.value } : {}), ...witness });
   const file = path.join(options.home, "task-verdict.json");
   writePrivateJson(file, verdict);
   return { ok: true, verdict, file };
