@@ -45,6 +45,12 @@ Not to be said, on screen or in the voice:
 - "Which one is lying", "honest", "liar".
 - "Live" or "public" for anything that does not answer at its public address on the day of recording.
 
+## Scenes that may still be replaced
+
+Scenes S3, S4, S5 and S8 (an agent connected over MCP as the worker) may be replaced by the opposite direction: the owner's own agent as the requester, which writes the mandate, hires a sub-agent and receives the answer, the verdict per call, the ledger history and the amount spent. That flow is being built on a branch; the owner chooses between the two after seeing it run. Scenes S1, S2, S6, S7, S9, S10 and S11 stay in either case. Each scene is one block in the narration sheet, one voice file and one entry in the timeline, so replacing these four touches nothing else.
+
+One distinction the narration must keep, whichever is chosen: a sub-agent on the same machine makes the API call in its own process, and zkTLS verifies that call. An agent on another machine that connects over MCP only asks for a call; the call is then made on the requester's side. For that second case the video may speak of the cap, the allowed APIs, the paid-call history from the ledger and the quoted values, and may not say that the outside agent's own call was verified.
+
 ## Screen recordings this needs
 
 | Clip | Scenes | Paid? |
