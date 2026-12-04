@@ -51,4 +51,4 @@ The tools proposed; the author decided. Among the decisions on record:
 | Live demo service, hosting, landing page, reports, pinned records | Written and deployed with Claude Code; reviewed with Codex; operated by the blind outside-judge agent |
 | Handover client example (`examples/handover-client`) | Written with Claude Code; run against the public testnet Router |
 | Documentation in this repository | Drafted with Claude Code, checked by the author |
-| Demo video | Narrated and recorded by the author (no synthetic voice); script drafted with Claude Code |
+| Demo video | Script drafted with Claude Code; final video planned for recording and narration by the author, without synthetic voice |

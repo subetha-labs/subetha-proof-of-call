@@ -58,8 +58,8 @@ valid record, hiring is off until you have looked; the file is never replaced fo
 - It never receives your key, your Router token or a payment header. Text handed in by a worker that contains a
   payment credential of the task is replaced before your agent sees it, and a report that would carry one is not
   written.
-- A result says which paid calls were verified and which quoted values came from them. It does not say the worker's
-  answer is right.
+- A result says which paid calls were verified and which submitted claim quotes match whole values in verified API
+  responses; it does not establish how the answer was produced. It does not say the worker's answer is right.
 
 ## What is and is not separated between requester and worker
 

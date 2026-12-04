@@ -681,16 +681,30 @@ describe.skipIf(!existsSync(CHROME))("in a browser, with the keyboard only: reve
       socket.addEventListener("error", () => reject(new Error("devtools socket error")), { once: true });
     });
     let next = 0;
-    const waiting = new Map<number, (value: Record<string, any>) => void>();
+    let closed: Error | undefined;
+    const waiting = new Map<number, { resolve: (value: Record<string, any>) => void; reject: (error: Error) => void }>();
+    const failAll = (error: Error): void => {
+      closed ??= error;
+      for (const pending of waiting.values()) pending.reject(error);
+      waiting.clear();
+    };
+    socket.addEventListener("close", () => failAll(new Error("devtools socket closed")));
+    socket.addEventListener("error", () => failAll(new Error("devtools socket error")));
     socket.addEventListener("message", (event) => {
-      const message = JSON.parse(String(event.data)) as { id?: number; result?: Record<string, any>; error?: unknown };
-      if (message.id !== undefined) waiting.get(message.id)?.(message.result ?? { error: message.error });
+      const message = JSON.parse(String(event.data)) as { id?: number; result?: Record<string, any>; error?: { message?: string } };
+      if (message.id === undefined) return;
+      const pending = waiting.get(message.id);
+      if (pending === undefined) return;
+      waiting.delete(message.id);
+      if (message.error !== undefined) pending.reject(new Error(`devtools error: ${message.error.message ?? "unknown"}`));
+      else pending.resolve(message.result ?? {});
     });
     return {
       send: (method, params = {}) =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
+          if (closed !== undefined) return reject(closed);
           next += 1;
-          waiting.set(next, resolve);
+          waiting.set(next, { resolve, reject });
           socket.send(JSON.stringify({ id: next, method, params }));
         }),
       close: () => socket.close(),
@@ -766,8 +780,10 @@ describe.skipIf(!existsSync(CHROME))("in a browser, with the keyboard only: reve
       expect(await evaluate(`document.getElementById("reveal-status").textContent`)).toBe("Evidence hidden.");
     } finally {
       cdp?.close();
+      // Wait for Chrome to be gone before its profile is removed.
+      const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise<void>((resolve) => chrome.once("exit", () => resolve()));
       chrome.kill("SIGKILL");
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
       rmSync(profile, { recursive: true, force: true });
     }
   }, 90_000);

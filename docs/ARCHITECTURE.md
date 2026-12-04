@@ -55,8 +55,7 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
 | The provider was paid | Chain (the outbound transaction, payer = Router) and the provider's receipt header | Chain; the receipt is the provider's claim |
 | The named API was called with the paid credential and answered 200 | The Router's zkTLS check of the session B ran (host, path, method, issued payment header, status, receipt) | The Router as the witness; with the relay (proxy) mode also the Router-to-provider network path |
 | What the API answered | B, or A itself if the response is encrypted to A's key | The zkTLS proof binds the delivered ciphertext to the session |
-
-| Which values in B's answer came from a proven response | A compares each quoted value with the JSON response it decrypted for a verified call (whole values only) | A's own check |
+| Which submitted claim quotes match whole values in verified API responses (not how the answer was produced) | A compares each quoted value with the JSON response it decrypted for a verified call (whole values only) | A's own check |
 | Which calls were paid | A's own ledger, not B's account | A's own record |
 
 - zkTLS private purchase in the Router: **[exists]**, verified on testnets in MPC and proxy modes, with

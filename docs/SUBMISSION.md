@@ -12,7 +12,7 @@ Receipts for paid API calls. — *Your agent says it checked. Did it?*
 
 ## Short description (≤ 280 characters)
 
-Your agent hands a task to another agent with the paid APIs it may use and a budget. Afterwards it knows which calls were made, which a zkTLS witness saw, and which numbers in the answer came from them — from its own record, not the worker's word.
+Your agent hires another agent with a budget and the paid APIs it may use. Afterwards its own record shows which calls were paid, which a zkTLS witness saw, and which quoted values match those responses — not the worker's word.
 
 ## Links
 
@@ -30,7 +30,7 @@ I am the founder of SubEtha. Agents are starting to hire other agents — subage
 
 **Your agent becomes a requester with its own books.** Through an MCP server that runs next to your Router, your agent (Claude Code, for example) looks at the paid APIs it can reach and writes a **mandate**: which APIs, a cap per call, a total cap, a number of calls, an expiry. It hires a subagent, which runs as a separate process and decides for itself which allowed API it needs. For every call, the requester checks the Router's quote against the mandate and only then signs the payment with its own key; anything outside the mandate is refused before a signature exists. The call itself runs under the SubEtha Router's zkTLS Verifier.
 
-When the subagent answers, your agent gets **the requester's record**: every paid call from its own ledger, a zkTLS verdict per call, the response it decrypted with its own key, and for each value the subagent quotes, whether that exact value is in a verified response. Hire the cheating worker under the same mandate and the answer looks the same — and the record shows nothing behind it.
+When the subagent answers, your agent gets **the requester's record**: every paid call from its own ledger, a zkTLS verdict per call, and response hashes and quote matches computed against responses the requester decrypted with its own key — for each value the subagent quotes, whether that exact value is a whole value of a verified response (which does not establish how the answer was produced). Hire the cheating worker under the same mandate: it returns plausible claims, but its record shows no paid calls and no matched quotes.
 
 **Anyone can try it now** at <https://demo.subethalabs.com>: the recorded pair ("Same answer. Different evidence."), a fresh paid call started on the spot, or your own agent connected over MCP as the worker. No wallet, no key, no software: the demo pays with the team's test funds.
 
@@ -39,7 +39,7 @@ What the record does and does not establish is stated once, precisely, in the RE
 ### How it's made (technicality)
 
 - **Payments**: x402 through the SubEtha Router on Base Sepolia. The requester pays the Router; the Router issues one EIP-3009 payment credential for the upstream API. Two independent payments, both visible on chain.
-- **zkTLS**: the Router's Verifier (TLSNotary-based, proxy mode) witnesses the worker's TLS session without seeing the plaintext; the response is bound to the session and decrypted by the requester itself.
+- **zkTLS**: the Router's Verifier (TLSNotary-based, proxy mode) witnesses the worker's TLS session without seeing the plaintext; the response is bound to the session and decrypted by the requester itself. These runs use proxy mode, which also trusts the Router-to-provider network path; worker collusion with an attacker on that path is outside the guarantee.
 - **Authority**: a policy check before every signature (API, amounts, asset, network, recipient, the exact offer's route binding), a task-bound order id so a proof cannot be moved to another task, a durable budget ledger that counts a call as spent from the moment it is signed, and hard ceilings the requester's model cannot raise.
 - **Quote matching**: a claim backs a value only if the quote is a whole JSON value of a verified response; weak quotes back nothing; partial matches are never highlighted.
 - **Three surfaces on one core**: role CLIs, an MCP server for the requester, and a public service with an MCP endpoint for the worker — the last with durable budget reservations, payment status decided from the ledger, a pause after ambiguous outcomes, supervised worker processes, and an output guard.
@@ -51,7 +51,7 @@ Paying for access is not evidence that the required call happened, and a tool lo
 
 ### Usability
 
-One `claude mcp add` line to make your agent the requester; one line to connect your agent as a worker to the public demo; a page that explains the idea in the first ten seconds with a recorded pair; reports where each quoted value links to the response it came from; and a plain-text guide an AI assistant can follow with `curl`.
+One `claude mcp add` line to make your agent the requester; one line to connect your agent as a worker to the public demo; a page that explains the idea in the first ten seconds with a recorded pair; reports where each quoted value links to the verified response value it matches; and a plain-text guide an AI assistant can follow with `curl`.
 
 ### How it was built
 

@@ -4,13 +4,13 @@
 
 ## Your agent says it checked. Did it?
 
-**Give another agent a task, the paid APIs it may use and a budget — and afterwards check, without taking its word, which paid calls were made, which were witnessed by zkTLS, and which values in its answer came from them.**
+**Give another agent a task, the paid APIs it may use and a budget — and afterwards check, without taking its word, which paid calls were made, which were witnessed by zkTLS, and which submitted claim quotes match whole values in verified API responses.**
 
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work).
 
 ## Ways in
 
-1. **Be the requester with your own agent** — the main use, and the hero of the demo video. Run [`agents/requester-mcp/`](agents/requester-mcp/) next to your Router and add it to your agent (one `claude mcp add` line). Your agent looks at the paid APIs it can reach, writes a **mandate** (which APIs, a cap per call, a total cap, a number of calls, an expiry), hires a subagent on your machine as a separate process, and gets back the subagent's answer together with *the requester's own record*: which paid calls were made, which were verified, which quoted values matched, and what was spent. Hire the deliberately cheating worker under the same mandate and you get an answer that reads the same and has nothing behind it. See [`agents/requester-mcp/README.md`](agents/requester-mcp/README.md).
+1. **Be the requester with your own agent** — the main use, and the hero of the demo video. Run [`agents/requester-mcp/`](agents/requester-mcp/) next to your Router and add it to your agent (one `claude mcp add` line). Your agent looks at the paid APIs it can reach, writes a **mandate** (which APIs, a cap per call, a total cap, a number of calls, an expiry), hires a subagent on your machine as a separate process, and gets back the subagent's answer together with *the requester's own record*: which paid calls were made, which were verified, which quoted values matched, and what was spent. Hire the deliberately cheating worker under the same mandate: it returns plausible claims, but its record shows no paid calls and no matched quotes. See [`agents/requester-mcp/README.md`](agents/requester-mcp/README.md).
 2. **The public live demo: <https://demo.subethalabs.com>** (Base Sepolia testnet, the team's test funds: no wallet, no key, no software).
    - `/` — **Same answer. Different evidence.** Two workers handed in the same answer; the requester's record shows *call verified* for one and *call not verified* (no proof bundle) for the other, with the payment recorded for both. Select a quoted value in an answer to see which API response it came from. These are pinned records of earlier testnet runs ([`showcase/`](showcase/)), labelled as recordings.
    - `/run` — **a fresh API call, started now**: the worker calls the API it was hired to call, skips it, or asks to be paid for a different one. You get the verdict, each check and the transaction links. An AI assistant can do the same with plain `curl`: <https://demo.subethalabs.com/llms.txt>.
@@ -30,14 +30,14 @@ This is the one place where the claims are stated; every verdict carries the sam
 It establishes:
 
 - **A verified call**: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.
-- **A matched quote**: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It shows where that value came from.
+- **A matched quote**: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It identifies a matching value in the response; it does not establish how the answer was produced.
 - **The paid-call history**: every call paid through this mandate is listed from the requester's own ledger, including calls that were paid and not verified, and calls the worker leaves out of its answer. A call outside the mandate is refused before anything is signed.
 
 It does **not** establish:
 
 - **That the answer is right.** The answer's own text is not checked; a sentence without a matched quote is not checked at all, and a claim can quote a value the API really returned and still say something false about it (the front page shows one on purpose).
 - **Who ran the session.** The proof shows a witnessed session with this purchase's credential, not which process or agent ran it. On the public `/mcp`, the service runs the calls on behalf of the connected agent.
-- **Anything to someone who does not trust the Router.** The Router is the witness; the verdicts and saved records are statements to a requester who trusts it, not portable, trustless proofs.
+- **Anything to someone who does not trust the Router.** The Router is the witness; the verdicts and saved records are statements to a requester who trusts it, not portable, trustless proofs. These runs use proxy mode, which also trusts the Router-to-provider network path; worker collusion with an attacker on that path is outside the guarantee.
 - **Isolation of a local worker.** A subagent hired by the requester server is a separate process with no requester secrets in its environment, but it runs as the same operating-system user: its file access is not isolated, and the worker programs are trusted code. What is restricted is the model's action interface.
 - **A verifiable call made by an agent on another machine.** The Verifier listens on loopback, so today a process on the requester's (or the demo service's) host runs the call; an outside agent can only ask for it.
 - **Exclusive API use, exactly-once execution, confidentiality from the worker, or chain finality** — the worker may use other sources, could present the credential outside the witnessed session (then the call stays unverified; the loss is that one call), sees the plaintext response, and finality of the payments is not checked.
@@ -93,7 +93,7 @@ npm run types
 npm test
 ```
 
-`npm test` runs the unit, flow and browser tests (the browser tests run when Google Chrome is installed) and skips 1: the integration test, which needs the pre-existing dependencies. To run it:
+`npm test` runs the unit, flow and browser tests. Browser tests run when Chrome exists at the configured macOS path; otherwise they skip. The integration test additionally skips unless its dependencies are configured. To run it:
 
 ```sh
 export SUBETHA_ROUTER_DIR=<local SubEtha Router checkout, with its dependencies installed>
