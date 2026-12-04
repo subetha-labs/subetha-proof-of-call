@@ -4,80 +4,85 @@
 
 ## Your agent says it checked. Did it?
 
-**Hand a task to another agent together with the paid API it must use and a budget — and check afterwards, without taking its word, that the specified API was called in a session the Router witnessed.**
+**Give another agent a task, the paid APIs it may use and a budget — and afterwards check, without taking its word, which paid calls were made, which were witnessed by zkTLS, and which values in its answer came from them.**
 
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work).
 
-Live demo: <https://demo.subethalabs.com>. Base Sepolia testnet, the team's test funds: no wallet, no key, no software. Three ways in:
+## Ways in
 
-1. **See the recorded pair — same answer, different evidence** (the front page, `/`). Two workers handed in the same answer; the requester's record shows *call verified* for one and *call not verified* (no proof bundle) for the other, with the payment recorded for both. Then select a quoted value in an answer and see which API response it came from. These are pinned records of testnet runs ([`showcase/`](showcase/)); nothing needs to run to read them.
-2. **Run a fresh API call** (`/run`). One paid call, started now: the worker calls the API it was hired to call, skips it, or asks to be paid for a different one. You get the verdict, each check and the transaction links. An AI assistant can do the same with plain `curl`: <https://demo.subethalabs.com/llms.txt>.
-3. **Connect your own agent** (`/mcp`). Your agent selects APIs and submits its answer over MCP; the service approves, pays for and executes the calls on its behalf, from the test budget. One line for Claude Code: `claude mcp add --transport http proof-of-call https://demo.subethalabs.com/mcp`. The tested prompt is on the front page and in `/llms.txt`.
+1. **Be the requester with your own agent** — the main use, and the hero of the demo video. Run [`agents/requester-mcp/`](agents/requester-mcp/) next to your Router and add it to your agent (one `claude mcp add` line). Your agent looks at the paid APIs it can reach, writes a **mandate** (which APIs, a cap per call, a total cap, a number of calls, an expiry), hires a subagent on your machine as a separate process, and gets back the subagent's answer together with *the requester's own record*: which paid calls were made, which were verified, which quoted values matched, and what was spent. Hire the deliberately cheating worker under the same mandate and you get an answer that reads the same and has nothing behind it. See [`agents/requester-mcp/README.md`](agents/requester-mcp/README.md).
+2. **The public live demo: <https://demo.subethalabs.com>** (Base Sepolia testnet, the team's test funds: no wallet, no key, no software).
+   - `/` — **Same answer. Different evidence.** Two workers handed in the same answer; the requester's record shows *call verified* for one and *call not verified* (no proof bundle) for the other, with the payment recorded for both. Select a quoted value in an answer to see which API response it came from. These are pinned records of earlier testnet runs ([`showcase/`](showcase/)), labelled as recordings.
+   - `/run` — **a fresh API call, started now**: the worker calls the API it was hired to call, skips it, or asks to be paid for a different one. You get the verdict, each check and the transaction links. An AI assistant can do the same with plain `curl`: <https://demo.subethalabs.com/llms.txt>.
+   - `/mcp` — **connect your own agent** as the worker: `claude mcp add --transport http proof-of-call https://demo.subethalabs.com/mcp`. Your agent selects APIs and submits its answer; the service approves, pays for and executes the calls on its behalf. The tested prompt is on the front page and in `/llms.txt`.
+3. **Read a recorded run**: [evidence/report-testnet-full-20261204.html](evidence/report-testnet-full-20261204.html) — a call refused before payment, a verified call, and a worker that reported without calling the API (download it and open it in a browser, or render it: `npm run requester -- report --evidence evidence/testnet-full-20261204T040842Z.json --out report.html`).
 
-Call verification trusts the Router as witness. Whether an answer is right is not checked: a sentence can quote a real, matched value and still be false, and the demo shows one on purpose. What runs at `/run` and `/mcp` is live; the front page and everything under `showcase/` and `evidence/` are records of earlier runs.
-
-**See a recorded run:** [evidence/report-testnet-full-20261204.html](evidence/report-testnet-full-20261204.html) is the requester's report of one testnet run — a call refused before payment, a verified call, and a worker that reported without calling the API. Download it and open it in a browser (one static file), or render it yourself: `npm run requester -- report --evidence evidence/testnet-full-20261204T040842Z.json --out report.html`.
+Measured on 2026-12-04: a verified single call takes about 25 seconds on the demo host; an agent task with two paid calls about a minute.
 
 ## The idea in one paragraph
 
-Agent **A** (the requester) asks agent **B** (the worker) to do a job using a specific paid API. A writes a **mandate**: the allowed API (host, path, method), a per-call cap, a total cap, a call count and an expiry. For each call, A asks the **SubEtha Router** for a quote, checks it against the mandate, and only then signs the payment to the Router with its own key. The Router pays nothing upstream itself: it issues one payment credential for the API and starts a zkTLS **Verifier**. A hands B that credential and the Verifier address. B makes the API call *under the Verifier* and returns a proof bundle with its report. A then asks the Router for the verdict and decrypts the proven response with its own key. **A's keys never go to B, and nothing B says is an input to A's verdict.**
+Agent **A** (the requester) asks agent **B** (the worker) to do a job using paid APIs. A writes a **mandate**: the allowed APIs (host, path, method), a per-call cap, a total cap, a call count and an expiry. B decides which allowed API it needs and asks; for each call A asks the **SubEtha Router** for a quote, checks it against the mandate, and only then signs the payment to the Router with its own key. The Router pays nothing upstream itself: it issues one payment credential for that API and starts a zkTLS **Verifier**. B's process makes the API call *under the Verifier* and returns a proof bundle. A asks the Router for the verdict, decrypts the proven response with its own key, and checks each value B quotes in its answer against that response. **A's keys never go to B, and B's own account of what it did is not an input to A's record.**
 
-### What "verified" means, and what it does not
+## What the requester's record establishes, and what it does not
 
-A verified call means: the specified API (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed, it answered 200, and the requester decrypted the proven response with its own key. It is a statement about **the call**, not about the worker.
+This is the one place where the claims are stated; every verdict carries the same list (`nonClaims`), and the pages and reports link here.
 
-It does **not** claim:
+It establishes:
 
-- **Report quality** — that the worker's report is good, correct, or even derived from the proven response (the verdict only says whether the report *points at* that response).
-- **Executor identity** — who ran the executor. The proof shows a session happened, not that B was the one who ran it.
-- **Exclusive API use** — that the worker used no other API or data source.
-- **Exactly-once execution** — that the upstream ran once, or that the credential was not also used outside the witnessed session.
-- **Confidentiality from B** — the worker reads the API's plaintext response and holds the payment header for the call.
-- **Finality** — chain finality of either payment leg is not checked.
-- **Trustless third-party evidence** — the verdict convinces the requester, who trusts the Router. It proves nothing to someone who does not; the saved verdicts in `evidence/` are records, not portable proofs.
+- **A verified call**: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.
+- **A matched quote**: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It shows where that value came from.
+- **The paid-call history**: every call paid through this mandate is listed from the requester's own ledger, including calls that were paid and not verified, and calls the worker leaves out of its answer. A call outside the mandate is refused before anything is signed.
 
-The full list is printed with every verdict (`nonClaims`).
+It does **not** establish:
+
+- **That the answer is right.** The answer's own text is not checked; a sentence without a matched quote is not checked at all, and a claim can quote a value the API really returned and still say something false about it (the front page shows one on purpose).
+- **Who ran the session.** The proof shows a witnessed session with this purchase's credential, not which process or agent ran it. On the public `/mcp`, the service runs the calls on behalf of the connected agent.
+- **Anything to someone who does not trust the Router.** The Router is the witness; the verdicts and saved records are statements to a requester who trusts it, not portable, trustless proofs.
+- **Isolation of a local worker.** A subagent hired by the requester server is a separate process with no requester secrets in its environment, but it runs as the same operating-system user: its file access is not isolated, and the worker programs are trusted code. What is restricted is the model's action interface.
+- **A verifiable call made by an agent on another machine.** The Verifier listens on loopback, so today a process on the requester's (or the demo service's) host runs the call; an outside agent can only ask for it.
+- **Exclusive API use, exactly-once execution, confidentiality from the worker, or chain finality** — the worker may use other sources, could present the credential outside the witnessed session (then the call stays unverified; the loss is that one call), sees the plaintext response, and finality of the payments is not checked.
 
 ## What existed before the hackathon and what is new
 
-ETHGlobal requires pre-existing work to be disclosed. The full statement is in [docs/HACKATHON.md](docs/HACKATHON.md).
+ETHGlobal requires pre-existing work to be disclosed. The full statement, with commit references, is in [docs/HACKATHON.md](docs/HACKATHON.md).
 
 | Part | Status |
 |---|---|
-| SubEtha Router (cross-rail payments for agents over x402 and MPP), including its zkTLS "private purchase" and Verifier | Pre-existing, open source (MIT, public repository). **Not modified by this repository.** |
+| SubEtha Router (cross-rail payments for agents over x402 and MPP), including its zkTLS "private purchase" and Verifier | Pre-existing, open source (MIT, public repository). Not modified by this repository. |
 | zkTLS lab binary `delivery` (TLS session under a Verifier, proofs, decryption) | Pre-existing, private repository. Not modified. |
 | SubEtha protocol (Coordinator, settle facilitator, zUSDC) | Pre-existing, private repository |
-| **This repository**: the mandate and its policy check, the task-bound order id, the requester's budget ledger, the split of the single-party purchase into a requester process and a worker process with a file hand-off, the verdict, and the demo | **New, built during the hackathon** |
-| Router "credential handover" entry (a standard x402 client pays the Router and receives the upstream credential, without zkTLS) | New during the hackathon, merged into the Router's `main` (pull requests #232 and #233): implemented, independently reviewed, run on Base Sepolia with USDC and zUSDC ([evidence/testnet-20261204-handover.json](evidence/testnet-20261204-handover.json)), and live on the public testnet Router: <https://router.subethalabs.com/x402/v1/handover>. A separate entry from this flow, which uses the zkTLS purchase to verify use. |
+| **This repository, all of it**: the mandate and its policy check, the task-bound order id, the requester's budget ledger, the split of the single-party purchase into a requester and a worker, the verdict; agent mode (a worker LLM chooses among the mandated APIs) with quote matching; the requester MCP server; the MCP worker endpoint; the live demo service, its hosting, the landing page and the pinned records; the reports, evidence and specs | **New, built during the hackathon** |
+| Router "credential handover" entry (a standard x402 client pays the Router and receives the upstream credential, without zkTLS) | New during the hackathon, merged into the Router's `main` (pull requests #232–#234) and live on the public testnet Router: <https://router.subethalabs.com/x402/v1/handover>. A separate entry from this flow, which uses the zkTLS purchase. |
 
 This repository does not copy code from the Router or the lab. It imports the Router's client, signing helper and intent-envelope function from a local Router checkout at run time, and spawns the lab binary ([specs/proof-of-call-design.md](specs/proof-of-call-design.md) section 2).
 
-## Status of each piece (honest)
+## Status of each piece
 
 | Piece | State |
 |---|---|
-| Protocol formats and validators, order id derivation | Implemented, unit-tested |
-| Policy check (mandate vs. the Router's quote, including the recipient and route binding of the offer that gets signed), ledger, verdict | Implemented, unit-tested |
-| Fixes from the independent implementation review (`specs/reviews/impl-review1.md`) | Applied with tests, then **re-run on Base Sepolia on 2026-12-04** through the launcher: refused call, one allowed call verified with the new checks, idempotent re-verification ([evidence/testnet-rerun-20261204T033448Z.json](evidence/testnet-rerun-20261204T033448Z.json)). The full launcher sequence, including the cheating-worker call, ran afterwards ([evidence/testnet-full-20261204T040842Z.json](evidence/testnet-full-20261204T040842Z.json)) |
-| Requester `plan-call` / `verify`, worker `work` | Implemented; tested end to end **with test doubles** for the Router and the lab binary |
-| Real lab binary accepts the task-bound order id; Router modules load and build the intent | Checked by `demo/preflight.ts` and the environment-gated integration test (no Router process, no funds) |
-| Full flow against a running Router (quote → purchase → Verifier session → attest → decrypt) | **Run on Base Sepolia on 2026-12-04**, two separate processes, by hand with the commands in `demo/README.md`: a call outside the mandate refused before payment; an allowed call verified (`delivered_private`, proxy TLS mode, about 13 s from quote to verdict); a worker that skipped the API left unverified. Transactions and verdicts: [evidence/testnet-20261204-proof-of-call.json](evidence/testnet-20261204-proof-of-call.json). The one-command launcher `demo/run-testnet.sh` wraps the same commands and was run end to end on 2026-12-04, including its cheating-worker branch (refused call, verified call, unverified call: [evidence/testnet-full-20261204T040842Z.json](evidence/testnet-full-20261204T040842Z.json)). The launcher was also run with the lab binary given explicitly through `SUBETHA_ZKTLS_DELIVERY_BIN` ([evidence/testnet-explicit-bin-20261204T051026Z.json](evidence/testnet-explicit-bin-20261204T051026Z.json)). `demo/run-local.sh` (synthetic) has not been run: it needs a Router started from the Router repository's own wire-test fixtures, and this repository does not package that setup |
-| Own provider (`provider-x402-base.subethalabs.com`, `GET /v1/eth/snapshot`, 0.01 USDC) | **Verified through this flow on Base Sepolia on 2026-12-04** with the launcher: refused call, then one allowed call verified (`delivered_private`, status 200, the requester's own decryption) ([evidence/testnet-own-provider-20261204T051146Z.json](evidence/testnet-own-provider-20261204T051146Z.json)) |
-| Worker on another machine, POST with a private body, a Router-signed portable receipt, paying the worker | Not built (out of scope for this slice) |
+| Single-call flow (mandate, policy check, plan-call, work, verify, ledger, report) | Run on Base Sepolia many times on 2026-12-04, on a third-party API and on our own provider; reliability batch and failure modes in [demo/RELIABILITY.md](demo/RELIABILITY.md) |
+| Agent mode (worker LLM, several allowed APIs, quote matching, ledger-derived history) | Run on Base Sepolia with a scripted worker, a real model, and Claude Code connected over MCP ([evidence/agent-mode-20261204.json](evidence/agent-mode-20261204.json)) |
+| Requester MCP server (your own agent hires a subagent) | Run on Base Sepolia with Claude Code as the requester: a model subagent (two calls verified, all quotes matched) and the cheating worker (nothing paid, nothing matched) ([evidence/requester-agent-20261204.json](evidence/requester-agent-20261204.json)) |
+| Public live demo | Live at <https://demo.subethalabs.com>; operated end to end by a blind outside tester with `curl` ([specs/reviews/blind-judge-tests.md](specs/reviews/blind-judge-tests.md)) |
+| Independent review | Every step reviewed by a second model before merge or deployment; the loop is indexed in [specs/reviews/README.md](specs/reviews/README.md) |
+| Not built | A worker on another machine running verifiable calls itself, POST with a private body, a Router-signed portable receipt, paying the worker, OS-level isolation of local workers; `demo/run-local.sh` (synthetic) has not been run |
 
 ## Repository layout
 
 ```
-packages/protocol/   file formats shared by both agents (mandate, task, hand-off package, work result, verdict)
-packages/runtime/    small helpers: private files, spawning the lab binary
-agents/requester/    agent A: mandate, plan-call, verify, policy check, ledger, verdict
-agents/worker/       agent B: work
-demo/                preflight, demo launchers, two-terminal walkthrough, video script
-examples/            a standalone client for the Router's live credential handover entry
-docs/                architecture, hackathon rules and disclosure, AI-tool usage
-evidence/            saved outputs of real runs
-specs/               requirements, design and review artifacts used to direct AI tools
-tests/               unit tests, flow tests with test doubles, gated integration test
+packages/protocol/     file formats shared by the agents (mandate, task, hand-off, work result, verdicts)
+packages/runtime/      small helpers: private files, spawning the lab binary
+agents/requester/      agent A: mandate, plan-call, verify, serve-task, policy check, ledger, verdicts, reports
+agents/worker/         agent B: work (one call), agent (a model or script choosing among the mandated APIs)
+agents/requester-mcp/  MCP server that lets your own agent act as the requester and hire subagents
+live/                  the public live demo service (pages, API, MCP worker endpoint, budget and limits)
+showcase/              pinned recorded runs shown on the landing page, and the tool that renders them
+demo/                  preflight, launchers, reliability notes, video material
+examples/              a standalone client for the Router's live credential handover entry
+docs/                  architecture, hackathon rules and disclosure, AI-tool usage, submission text
+evidence/              saved outputs of real runs
+specs/                 requirements, designs and the review records that directed the AI tools
+tests/                 unit tests, flow tests with test doubles, browser checks, gated integration test
 ```
 
 ## Run the tests
@@ -88,7 +93,7 @@ npm run types
 npm test
 ```
 
-`npm test` runs the unit and flow tests and skips 1: the integration test, which needs the pre-existing dependencies. To run it:
+`npm test` runs the unit, flow and browser tests (the browser tests run when Google Chrome is installed) and skips 1: the integration test, which needs the pre-existing dependencies. To run it:
 
 ```sh
 export SUBETHA_ROUTER_DIR=<local SubEtha Router checkout, with its dependencies installed>
@@ -99,9 +104,11 @@ npm test
 
 A skipped test is not a passed test.
 
-## Run the demo
+## Run it yourself
 
-See [demo/README.md](demo/README.md) for the two-terminal walkthrough and the environment variables. In short: start a Router with a private (zkTLS) profile, then `demo/run-local.sh` (synthetic: fixture CA, no funds) or `demo/run-testnet.sh` (Base Sepolia test USDC, public PKI). The testnet launcher starts with a GO / NO-GO preflight; measured timings, failure modes and the checklist for a recording are in [demo/RELIABILITY.md](demo/RELIABILITY.md).
+- **Be the requester**: [agents/requester-mcp/README.md](agents/requester-mcp/README.md) (start command, environment, the tested prompt).
+- **The two-terminal walkthrough and the launchers**: [demo/README.md](demo/README.md). In short: start a Router with a private (zkTLS) profile, then `demo/run-testnet.sh` (Base Sepolia test USDC). The launcher starts with a GO / NO-GO preflight; timings and failure modes are in [demo/RELIABILITY.md](demo/RELIABILITY.md).
+- **The live demo service on your own host**: [live/README.md](live/README.md) and [live/DEPLOY.md](live/DEPLOY.md).
 
 ## Try the live handover entry (no Router to run)
 
@@ -109,7 +116,7 @@ The Router's credential handover entry is live on the public testnet Router. Rea
 
 ## AI tools
 
-AI coding tools were used. Where and how is documented in [docs/AI-USAGE.md](docs/AI-USAGE.md); the specifications, prompts and review records that directed them are under [specs/](specs/).
+AI coding tools were used throughout, under the author's direction, with an independent review model checking each step. Where and how is documented in [docs/AI-USAGE.md](docs/AI-USAGE.md); the specifications, prompts and review records that directed them are under [specs/](specs/).
 
 ## Licence
 

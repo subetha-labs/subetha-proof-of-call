@@ -27,13 +27,16 @@ blocks the step; "should" is follow-up.
 | 12 | Agent mode, third round | `agent-review4(-prompt).md` | APPROVE | 0 / 0 | Merged (pull request #1) and deployed |
 | 13 | Demo concept consultation (not a code review: how to present the demo) | `demo-concept-consult(-prompt).md`, arriving with pull request #2 | — | — | The package in `specs/demo-concept.md` |
 | 14 | New landing page, pinned recorded runs, one report style | `polish-review1(-prompt).md` | REVISE | 2 / 4 | All 6 applied |
-| 15 | Landing page after fixes | `polish-review2(-prompt).md` | APPROVE WITH CHANGES | 0 / 2 (+1 nit) | Not yet applied when this index was written (follow-up; none blocks the public host) |
+| 15 | Landing page after fixes | `polish-review2(-prompt).md` | APPROVE WITH CHANGES | 0 / 2 (+1 nit) | All applied after merge: a task without a verdict reports `quotes: "unavailable"` instead of `none_submitted`; a keyboard-only browser test (real key presses: Tab to the button, Enter, Tab through both panels' links, Space to collapse); `specs/agent-mode.md` documents the zero-claim case and the older `none_matched` records |
 | 16 | Requester-side MCP server (your own agent hires a subagent) | `requester-review1(-prompt).md` | REVISE | 5 / 3 | All 8 applied |
 | 17 | Requester-side MCP server after fixes | `requester-review2(-prompt).md` | REVISE | 1 / 2 | All 3 applied |
-| 18 | Requester-side MCP server, last round | `requester-review3(-prompt).md` | APPROVE | 0 / 0 | — |
+| 18 | Requester-side MCP server, last round | `requester-review3(-prompt).md` | APPROVE | 0 / 0 | Merged (pull request #3) |
 
-Rounds 14 to 18 review work that was in open pull requests (#2 and #3) when this index was written; the files they
-refer to arrive on `main` with those pull requests.
+Rounds 14 to 18 reviewed work in pull requests #2 and #3, both merged on 2026-12-04.
+
+In numbers: 14 review rounds on this repository's requirements, design and code (plus four on the video material and
+one demo consultation); two ended in APPROVE and two in APPROVE WITH CHANGES; the rounds with counted findings
+(all but round 1) raised 28 must and 45 should findings, all applied; and two blind outside-judge tests.
 
 ## The Router side
 

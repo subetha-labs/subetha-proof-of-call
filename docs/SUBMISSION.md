@@ -1,4 +1,4 @@
-# Submission text (draft)
+# Submission text
 
 Text for the ETHGlobal Agentic Markets submission form. Track: **Continuity**.
 
@@ -8,43 +8,54 @@ SubEtha Proof of Call
 
 ## Tagline
 
-Hire an agent, name the paid API it must use, and verify the call afterwards with zkTLS.
+Receipts for paid API calls. — *Your agent says it checked. Did it?*
 
-## Short description (about 280 characters)
+## Short description (≤ 280 characters)
 
-When one agent hires another, it hands over money and hopes. Proof of Call lets the hiring agent set the paid API and the budget up front, keep its own keys, and check with zkTLS that the API was really called — without taking the worker's word.
+Your agent hands a task to another agent with the paid APIs it may use and a budget. Afterwards it knows which calls were made, which a zkTLS witness saw, and which numbers in the answer came from them — from its own record, not the worker's word.
 
-## Repository
+## Links
 
-<https://github.com/subetha-labs/subetha-proof-of-call>
-
-Router changes made during the event: <https://github.com/subetha-labs/subetha-router/pull/232> and <https://github.com/subetha-labs/subetha-router/pull/233> (both merged)
-
-Live on testnet: <https://router.subethalabs.com/x402/v1/handover> (a 40-line standard x402 client that buys through it: `examples/handover-client`)
+- Repository: <https://github.com/subetha-labs/subetha-proof-of-call>
+- Live demo (Base Sepolia testnet, no wallet needed): <https://demo.subethalabs.com> — for an AI assistant: <https://demo.subethalabs.com/llms.txt>
+- Router changes made during the event: <https://github.com/subetha-labs/subetha-router/pull/232>, <https://github.com/subetha-labs/subetha-router/pull/233>, <https://github.com/subetha-labs/subetha-router/pull/234> (all merged)
 
 ## Full description
 
+### The problem
+
+I am the founder of SubEtha. Agents are starting to hire other agents — subagents they spawn, and agent services they pay. Today that means handing over a budget and trusting a report. "I checked the price API" reads the same whether the worker called it or made the number up. Two answers can be word-for-word identical and have completely different evidence behind them.
+
 ### What it does
 
-I am the founder of SubEtha. Agents are starting to hire other agents, and today that means handing over funds and trusting a report. Proof of Call changes what the hiring agent can know.
+**Your agent becomes a requester with its own books.** Through an MCP server that runs next to your Router, your agent (Claude Code, for example) looks at the paid APIs it can reach and writes a **mandate**: which APIs, a cap per call, a total cap, a number of calls, an expiry. It hires a subagent, which runs as a separate process and decides for itself which allowed API it needs. For every call, the requester checks the Router's quote against the mandate and only then signs the payment with its own key; anything outside the mandate is refused before a signature exists. The call itself runs under the SubEtha Router's zkTLS Verifier.
 
-The requester agent writes a **mandate**: one allowed API (host, path, method), a cap per call, a total cap, a number of calls and an expiry. For every call it asks the SubEtha Router for a quote, checks the quote against the mandate, and only then signs a payment with its own key. A call to any other API is refused before anything is signed.
+When the subagent answers, your agent gets **the requester's record**: every paid call from its own ledger, a zkTLS verdict per call, the response it decrypted with its own key, and for each value the subagent quotes, whether that exact value is in a verified response. Hire the cheating worker under the same mandate and the answer looks the same — and the record shows nothing behind it.
 
-The Router issues one payment credential for that API and starts a zkTLS Verifier. The requester hands the worker agent only that credential, the Verifier address and the deadlines. The worker calls the API under the Verifier and returns a proof with its report.
+**Anyone can try it now** at <https://demo.subethalabs.com>: the recorded pair ("Same answer. Different evidence."), a fresh paid call started on the spot, or your own agent connected over MCP as the worker. No wallet, no key, no software: the demo pays with the team's test funds.
 
-The requester does not ask the worker whether it worked. It asks the Router for the verdict and decrypts the proven response with its own key. A worker that skips the API and writes a report anyway is marked unverified, and the requester's ledger shows exactly what was spent and what was proven.
+What the record does and does not establish is stated once, precisely, in the README and in every verdict (`nonClaims`).
 
-All of this runs today on Base Sepolia with real x402 payments in test USDC. The repository has the records of a call refused before payment and the transaction links for a verified call and an unverified call, against a third-party API and against our own provider.
+### How it's made (technicality)
 
-### How it's made
+- **Payments**: x402 through the SubEtha Router on Base Sepolia. The requester pays the Router; the Router issues one EIP-3009 payment credential for the upstream API. Two independent payments, both visible on chain.
+- **zkTLS**: the Router's Verifier (TLSNotary-based, proxy mode) witnesses the worker's TLS session without seeing the plaintext; the response is bound to the session and decrypted by the requester itself.
+- **Authority**: a policy check before every signature (API, amounts, asset, network, recipient, the exact offer's route binding), a task-bound order id so a proof cannot be moved to another task, a durable budget ledger that counts a call as spent from the moment it is signed, and hard ceilings the requester's model cannot raise.
+- **Quote matching**: a claim backs a value only if the quote is a whole JSON value of a verified response; weak quotes back nothing; partial matches are never highlighted.
+- **Three surfaces on one core**: role CLIs, an MCP server for the requester, and a public service with an MCP endpoint for the worker — the last with durable budget reservations, payment status decided from the ledger, a pause after ambiguous outcomes, supervised worker processes, and an output guard.
+- **In the Router**, a new "credential handover" entry built during the event: any standard x402 client pays the Router and receives a credential it uses at the upstream API itself, live on the public testnet Router.
 
-- **Two role tools in TypeScript**, `requester` and `worker`, that run as separate processes and exchange one hand-off directory. The worker process starts with an empty environment apart from the zkTLS variables: no wallet key, no Router login.
-- **A small protocol package** for the mandate, the task, the hand-off, the work result and the verdict, with a task-bound order id so a proof cannot be moved to another task.
-- **A policy check before every signature**: API, amounts, asset, network, the recipient and the route binding of the exact offer that gets signed.
-- **A budget ledger** on the requester's side that survives restarts and counts a call as spent from the moment it is signed.
-- **Payments over x402** through the SubEtha Router: the requester pays the Router, the Router's credential pays the API. Two independent payments, settled by x402 facilitators.
-- **zkTLS** through the Router's Verifier (TLSNotary-based, proxy mode), so the Router attests the call without seeing the request or the response; the requester decrypts the response locally.
-- **Spec-driven with AI tools**: requirements, design and tasks were written first, each reviewed by a second model before implementation; the specs, prompts and review outputs are in `specs/`, and `docs/AI-USAGE.md` says which tool did what.
+### Why it matters (practicality, originality)
+
+Paying for access is not evidence that the required call happened, and a tool log is the worker's own account. Proof of Call turns paid API work done by a hired agent into something the hiring agent can audit itself: bounded spending authority up front, and afterwards a record it keeps on its own side. It works with the agents people already use, over MCP, on real x402 payments.
+
+### Usability
+
+One `claude mcp add` line to make your agent the requester; one line to connect your agent as a worker to the public demo; a page that explains the idea in the first ten seconds with a recorded pair; reports where each quoted value links to the response it came from; and a plain-text guide an AI assistant can follow with `curl`.
+
+### How it was built
+
+Spec-driven, with AI tools under my direction: requirements, design and tasks first; every step reviewed by a second model before merge or deployment (the review loop is in `specs/reviews/README.md`); two blind tests in which a context-free agent tried to operate the demo as an outside judge would, and the demo was rebuilt after the first one. Details in `docs/AI-USAGE.md`.
 
 ### What existed before and what was built during the event (Continuity track)
 
@@ -56,7 +67,7 @@ Existed before the hackathon, by the same author:
 
 Built during the event:
 
-- **This repository, all of it**: the mandate and its policy check, the task-bound order id, the requester's budget ledger, the split of a single-party purchase into a requester and a worker with a file hand-off, the verdict, the demo, the testnet evidence and the specs.
-- **In the Router, a new "credential handover" entry** (merged into the Router's `main`): any standard x402 client pays the Router in USDC or zUSDC and receives a payment credential it uses at the upstream API itself. Specified, implemented, reviewed, run on Base Sepolia in both assets and deployed to the public testnet Router during the event.
+- **This repository, all of it**: the mandate and its policy check, the task-bound order id, the requester's budget ledger, the split of the single-party purchase into a requester and a worker, the verdict; agent mode with quote matching; the requester MCP server; the MCP worker endpoint; the public live demo service and its hosting; the landing page and the pinned records; the reports, the testnet evidence and the specs.
+- **In the Router, the "credential handover" entry** and its enabling on the hosted Router (pull requests #232–#234, merged).
 
-Commit references and dates are in `docs/HACKATHON.md`. What a verified call does and does not claim is stated once, in the README and in every verdict (`nonClaims`).
+Commit references and dates are in `docs/HACKATHON.md`.
