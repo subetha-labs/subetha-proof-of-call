@@ -12,7 +12,7 @@ import { isAgentEndpoint, isEnsName, MAX_TASK_CALLS } from "../../../packages/pr
  * `claude-cli` is deliberately not offered: the hosted service must bound output tokens per turn, which only the API
  * brain does (`WORKER_MAX_TOKENS`). The local agent-mode worker keeps it.
  */
-export type WorkerBrainKind = "anthropic-api" | "scripted" | "memory-only";
+export type WorkerBrainKind = "anthropic-api" | "scripted" | "memory-only" | "sub-hire";
 
 export interface WorkerServiceConfig {
   readonly dataDir: string;
@@ -44,9 +44,15 @@ export interface WorkerLimits {
    * Global accept caps: new tasks accepted in any rolling hour / day, across all requesters. `accept_task` needs no
    * credential, and each accepted task can start a model brain, so these bound what anyone can spend on the model key
    * or how long they can keep every open-task slot busy. Counted from the persisted store, so a restart does not reset them.
+   * They apply to delegated accepts too.
    */
   readonly maxAcceptsPerHour: number;
   readonly maxAcceptsPerDay: number;
+  /**
+   * Delegated mode only (specs/delegated-d.md DH-10): the bounded wait for the answer to a hire seq, while the child
+   * runs. The parent's wall deadline is extended to cover it. Default `DEFAULT_CHILD_WAIT_MS` (75 minutes).
+   */
+  readonly childWaitMs?: number;
 }
 
 export const DEFAULT_LIMITS: WorkerLimits = Object.freeze({ maxOpenTasks: 4, supplyTimeoutMs: 15 * 60_000, taskWallMs: 45 * 60_000, maxAcceptsPerHour: 10, maxAcceptsPerDay: 40 });
@@ -71,8 +77,12 @@ function int(value: string | undefined, fallback: number, min: number, max: numb
  * Reads `WORKER_DATA_DIR`, `WORKER_SIGNER_KEY_FILE`, `WORKER_EXPECTED_ADDRESS` (optional), `WORKER_ENDPOINT`,
  * `WORKER_ENS_NAMES` (comma-separated), `WORKER_BRAIN`, `WORKER_MODEL` (optional), `WORKER_MAX_TOKENS`, `WORKER_HOST`
  * (default 127.0.0.1), `WORKER_PORT` (default 8790), `WORKER_MAX_OPEN_TASKS`, `WORKER_SUPPLY_TIMEOUT_MS`,
- * `WORKER_TASK_WALL_MS`, `WORKER_MAX_ACCEPTS_PER_HOUR` (default 10), `WORKER_MAX_ACCEPTS_PER_DAY` (default 40). Error
- * messages name the variable, never its value.
+ * `WORKER_TASK_WALL_MS`, `WORKER_MAX_ACCEPTS_PER_HOUR` (default 10), `WORKER_MAX_ACCEPTS_PER_DAY` (default 40),
+ * `WORKER_CHILD_WAIT_MS` (delegated mode, optional). Error messages name the variable, never its value.
+ *
+ * Delegated mode (specs/delegated-d.md OD-3): a numbered sub-worker is configured like any worker, with its own name
+ * in `WORKER_ENS_NAMES` (e.g. `worker-01.subetha-agents.eth`); no name is a constant in code. `WORKER_BRAIN=sub-hire`
+ * is the deterministic brain that hires one sub-worker when the requester's terms allow it (tests and demo).
  */
 export function workerConfigFromEnv(env: Readonly<Record<string, string | undefined>>): { readonly ok: true; readonly config: WorkerServiceConfig } | { readonly ok: false; readonly reason: string } {
   const forbidden = forbiddenEnvNames(env);
@@ -92,7 +102,7 @@ export function workerConfigFromEnv(env: Readonly<Record<string, string | undefi
     .filter((name) => name !== "");
   if (ensNames.length === 0 || !ensNames.every((name) => isEnsName(name))) return { ok: false, reason: "WORKER_ENS_NAMES must list one or more normalized .eth names" };
   const brain = get("WORKER_BRAIN");
-  if (brain !== "anthropic-api" && brain !== "scripted" && brain !== "memory-only") return { ok: false, reason: "WORKER_BRAIN must be anthropic-api, scripted or memory-only" };
+  if (brain !== "anthropic-api" && brain !== "scripted" && brain !== "memory-only" && brain !== "sub-hire") return { ok: false, reason: "WORKER_BRAIN must be anthropic-api, scripted, memory-only or sub-hire" };
   const model = get("WORKER_MODEL");
   const maxTokens = int(env["WORKER_MAX_TOKENS"], 2000, 256, 8000);
   if (maxTokens === undefined) return { ok: false, reason: "WORKER_MAX_TOKENS must be 256..8000" };
@@ -109,6 +119,9 @@ export function workerConfigFromEnv(env: Readonly<Record<string, string | undefi
   const maxAcceptsPerDay = int(env["WORKER_MAX_ACCEPTS_PER_DAY"], DEFAULT_LIMITS.maxAcceptsPerDay, 1, 10_000);
   if (maxAcceptsPerDay === undefined) return { ok: false, reason: "WORKER_MAX_ACCEPTS_PER_DAY must be 1..10000" };
   if (maxAcceptsPerDay < maxAcceptsPerHour) return { ok: false, reason: "WORKER_MAX_ACCEPTS_PER_DAY must be at least WORKER_MAX_ACCEPTS_PER_HOUR" };
+  const childWaitRaw = env["WORKER_CHILD_WAIT_MS"];
+  const childWaitMs = childWaitRaw === undefined || childWaitRaw.trim() === "" ? undefined : int(childWaitRaw, 0, 1000, 4 * 60 * 60_000);
+  if (childWaitRaw !== undefined && childWaitRaw.trim() !== "" && childWaitMs === undefined) return { ok: false, reason: "WORKER_CHILD_WAIT_MS must be 1000..14400000" };
   return {
     ok: true,
     config: {
@@ -122,7 +135,7 @@ export function workerConfigFromEnv(env: Readonly<Record<string, string | undefi
       maxTokens,
       host: get("WORKER_HOST") || "127.0.0.1",
       port,
-      limits: { maxOpenTasks, supplyTimeoutMs, taskWallMs, maxAcceptsPerHour, maxAcceptsPerDay },
+      limits: { maxOpenTasks, supplyTimeoutMs, taskWallMs, maxAcceptsPerHour, maxAcceptsPerDay, ...(childWaitMs === undefined ? {} : { childWaitMs }) },
     },
   };
 }

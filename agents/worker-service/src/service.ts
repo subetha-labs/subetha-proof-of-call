@@ -21,7 +21,6 @@ import {
   MAX_CLAIMS,
   MAX_NEXT_ACTION_RETRY_MS,
   parseAcceptTaskInput,
-  parseSupplyResultInput,
   sha256Hex,
   suppliedEntryOf,
   suppliedTextOf,
@@ -39,6 +38,24 @@ import { runBrainWithPort, type Brain } from "../../worker/src/agent.js";
 import { MEMORY_ONLY_LABEL } from "../../worker/src/brains.js";
 import type { WorkerLimits } from "./config.js";
 import { WORKER_TASK_VERSION, type StoredSupply, type StoredTask, type TaskStore } from "./store.js";
+import { parseDelegatedSupplyInput, type DelegatedNextAction, type DelegatedTerms } from "../../../packages/protocol/src/delegated.js";
+import { signDelegatedAnswer } from "../../../packages/identity/src/delegated-sign.js";
+import type { HireOutcome, HireRequest } from "../../worker/src/agent.js";
+import {
+  canHire,
+  childTaskIdsOf,
+  cleanDelegatedResult,
+  DEFAULT_CHILD_WAIT_MS,
+  delegatedEntriesOf,
+  hasDelegatedMember,
+  hireActionFor,
+  hireOutcomeOf,
+  isChildSupply,
+  parseDelegatedAccept,
+  supplyKindError,
+  type StoredChildSupply,
+  type StoredRequest,
+} from "./delegated.js";
 
 export const RESTART_ANSWER = "The worker restarted and could not finish the task.";
 export const TIMEOUT_ANSWER = "The worker ran out of time before finishing the task.";
@@ -92,11 +109,6 @@ export function cleanResult(produced: { readonly answer: unknown; readonly claim
   return { answer: cleanText(produced.answer, MAX_ANSWER_CHARS), claims };
 }
 
-function stripSecret(input: { readonly taskSecret: string } & StoredSupply): StoredSupply {
-  const { taskSecret: _secret, ...rest } = input;
-  return rest;
-}
-
 function secretMatches(secret: unknown, expectedSha256: string): boolean {
   if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) return false;
   return timingSafeEqual(Buffer.from(sha256Hex(secret), "hex"), Buffer.from(expectedSha256, "hex"));
@@ -107,7 +119,7 @@ export class WorkerService {
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   /** Waiters for the one outstanding request of each task. */
-  private readonly waiters = new Map<string, { readonly seq: number; readonly resolve: (supply: StoredSupply | undefined) => void; readonly timer: NodeJS.Timeout }>();
+  private readonly waiters = new Map<string, { readonly seq: number; readonly resolve: (supply: StoredSupply | StoredChildSupply | undefined) => void; readonly timer: NodeJS.Timeout }>();
   /** Tasks whose brain has not stopped yet (they hold an open-task unit even after their result is signed). */
   private readonly running = new Set<string>();
   private readonly controllers = new Map<string, AbortController>();
@@ -136,7 +148,7 @@ export class WorkerService {
       if (task.closing === undefined && pending !== undefined) {
         if (task.restarted !== true) this.put({ ...task, restarted: true });
         // The same bound as a live request: the supply wait from its publication, and the task's wall time.
-        const at = Math.min(pending.atMs + this.deps.limits.supplyTimeoutMs, task.deadlineAtMs);
+        const at = Math.min(pending.atMs + this.supplyWaitMsOf(pending), task.deadlineAtMs);
         const timer = setTimeout(() => {
           this.recoveryTimers.delete(task.taskId);
           this.guarded(() => {
@@ -194,6 +206,15 @@ export class WorkerService {
     return this.failed;
   }
 
+  /**
+   * The bounded wait for one supply. A hire seq (delegated mode) waits longer: the child runs inside it (DH-10), so
+   * the parent's supply wait covers the child's acceptance window, wall time and R's supply margin.
+   */
+  private supplyWaitMsOf(request: StoredRequest): number {
+    if (request.hire === undefined) return this.deps.limits.supplyTimeoutMs;
+    return Math.max(this.deps.limits.supplyTimeoutMs, this.deps.limits.childWaitMs ?? DEFAULT_CHILD_WAIT_MS);
+  }
+
   /** A fixed answer of the service; the no-call worker's answers keep their label on every path (K-8). */
   private fixed(text: string): string {
     return this.deps.brainName === "memory-only" ? `${MEMORY_ONLY_LABEL} ${text}` : text;
@@ -232,12 +253,22 @@ export class WorkerService {
 
   private async acceptOne(raw: unknown): Promise<AcceptTaskOutput> {
     if (this.failed) return { accepted: false, reason: WORKER_UNAVAILABLE };
-    const parsed = parseAcceptTaskInput(raw);
+    // Delegated mode (DH-2): only an input with a `delegated` member takes the delegated parser; the 7.1 text is
+    // built from `{hire, task, taskSecret}` exactly as on the default path.
+    let terms: DelegatedTerms | undefined;
+    let signable: unknown = raw;
+    if (hasDelegatedMember(raw)) {
+      const delegated = parseDelegatedAccept(raw);
+      if (!delegated.ok) return { accepted: false, reason: delegated.reason };
+      terms = delegated.value.delegated;
+      signable = delegated.base;
+    }
+    const parsed = parseAcceptTaskInput(signable);
     if (!parsed.ok) return { accepted: false, reason: parsed.reason };
     const { hire, task, taskSecret } = parsed.value;
     const existing = this.deps.store.get(task.taskId);
     if (existing !== undefined) {
-      const same = canonicalJson({ hire: existing.hire, task: existing.task }) === canonicalJson({ hire, task }) && secretMatches(taskSecret, existing.secretSha256);
+      const same = canonicalJson({ hire: existing.hire, task: existing.task, delegated: existing.delegated ?? null }) === canonicalJson({ hire, task, delegated: terms ?? null }) && secretMatches(taskSecret, existing.secretSha256);
       return same ? { accepted: true, signer: existing.acceptance.signer, signature: existing.acceptance.signature } : { accepted: false, reason: "task_conflict" };
     }
     if (this.stopped) return { accepted: false, reason: "worker_stopping" };
@@ -246,13 +277,14 @@ export class WorkerService {
     if (open >= this.deps.limits.maxOpenTasks) return { accepted: false, reason: "too_many_tasks" };
     const nowMs = this.now();
     // Global caps over every requester (accept_task is unauthenticated): counted from the persisted acceptances, so a
-    // restart does not reset them. A repeated identical accept (above) never counts twice.
+    // restart does not reset them. A repeated identical accept (above) never counts twice. Delegated accepts (a parent
+    // with terms, or a child hired by another worker) count like any other.
     const acceptedWithin = (windowMs: number): number => all.filter((entry) => typeof entry.acceptedAtMs === "number" && entry.acceptedAtMs > nowMs - windowMs).length;
     if (acceptedWithin(60 * 60_000) >= this.deps.limits.maxAcceptsPerHour || acceptedWithin(24 * 60 * 60_000) >= this.deps.limits.maxAcceptsPerDay) {
       this.log("worker: accept refused by the global accept cap");
       return { accepted: false, reason: "accept_rate_limited" };
     }
-    const signed = await signAcceptance(this.deps.signer, raw, this.deps.own, nowMs);
+    const signed = await signAcceptance(this.deps.signer, signable, this.deps.own, nowMs);
     if (!signed.ok) return { accepted: false, reason: signed.reason };
     const stored: StoredTask = {
       version: WORKER_TASK_VERSION,
@@ -266,35 +298,40 @@ export class WorkerService {
       brain: this.deps.brainName,
       requests: [],
       supplied: [],
+      ...(terms === undefined ? {} : { delegated: terms }),
     };
     this.put(stored);
     this.launch(task.taskId);
     return { accepted: true, signer: signed.signer, signature: signed.signature };
   }
 
-  nextAction(taskId: unknown, secret: unknown): ToolAnswer<NextAction> {
+  nextAction(taskId: unknown, secret: unknown): ToolAnswer<NextAction | DelegatedNextAction> {
     if (this.failed) return { ok: false, error: WORKER_UNAVAILABLE };
     const task = this.authorized(taskId, secret);
     if (task === undefined) return { ok: false, error: "unauthorized" };
     if (task.result !== undefined) return { ok: true, value: { kind: "done" } };
     const pending = pendingRequest(task);
-    if (pending !== undefined && task.closing === undefined) return { ok: true, value: { kind: "call", seq: pending.seq, apiId: pending.apiId } };
+    // A hire row exists only in delegated mode: R parses it with `parseDelegatedNextAction` (DH-3).
+    if (pending !== undefined && task.closing === undefined) return { ok: true, value: pending.hire !== undefined ? pending.hire : { kind: "call", seq: pending.seq, apiId: pending.apiId } };
     return { ok: true, value: { kind: "waiting", retryAfterMs: Math.min(WAITING_RETRY_MS, MAX_NEXT_ACTION_RETRY_MS) } };
   }
 
   async supplyResult(raw: unknown): Promise<ToolAnswer<{ readonly ok: true; readonly seq: number }>> {
     if (this.failed) return { ok: false, error: WORKER_UNAVAILABLE };
-    const parsed = parseSupplyResultInput(raw);
+    // Equals `parseSupplyResultInput` for every witness outcome; adds `child_result` (delegated mode, DH-8).
+    const parsed = parseDelegatedSupplyInput(raw);
     if (!parsed.ok) return { ok: false, error: parsed.reason };
     const input = parsed.value;
     const task = this.authorized(input.taskId, input.taskSecret);
     if (task === undefined) return { ok: false, error: "unauthorized" };
-    const supply = stripSecret(input);
+    const { taskSecret: _secret, ...supply } = input;
     const previous = task.supplied.find((entry) => entry.seq === input.seq);
     if (previous !== undefined) return canonicalJson(previous) === canonicalJson(supply) ? { ok: true, value: { ok: true, seq: input.seq } } : { ok: false, error: "supply_conflict" };
     const pending = pendingRequest(task);
     if (pending === undefined || pending.seq !== input.seq) return { ok: false, error: "seq_unknown" };
     if (task.result !== undefined || task.closing !== undefined) return { ok: false, error: "task_closed" };
+    const kindError = supplyKindError(task.delegated, pending, supply);
+    if (kindError !== undefined) return { ok: false, error: kindError };
     this.put({ ...task, supplied: [...task.supplied, supply] });
     if (task.restarted === true) {
       const timer = this.recoveryTimers.get(task.taskId);
@@ -357,9 +394,43 @@ export class WorkerService {
             resolve({ ok: false, reason: "supply_timeout" });
             return;
           }
-          resolve(callOutcomeOf({ ...supply, taskSecret: "" }, apiId));
+          resolve(isChildSupply(supply) ? { ok: false, reason: "supply_kind_mismatch" } : callOutcomeOf({ ...supply, taskSecret: "" }, apiId));
         },
       });
+    });
+  }
+
+  /**
+   * Delegated mode (DH-3, DH-10): mirrors `callApi` for a hire. The action is built and checked against the terms
+   * (a request outside them is answered at once and never published), published durably, and then waited for with
+   * the longer hire wait; the task's wall deadline is extended (persisted) so the parent outlives its child.
+   */
+  private hireWorker(taskId: string, request: HireRequest): Promise<HireOutcome> {
+    const task = this.deps.store.get(taskId);
+    if (task === undefined || task.result !== undefined || task.closing !== undefined || this.stopped) return Promise.resolve({ ok: false, reason: "task_closed" });
+    if (task.requests.length >= task.task.maxCalls + 4) return Promise.resolve({ ok: false, reason: "worker_request_limit" });
+    if (pendingRequest(task) !== undefined || this.waiters.has(taskId)) return Promise.resolve({ ok: false, reason: "call_in_progress" });
+    const seq = task.requests.length + 1;
+    const nowMs = this.now();
+    const built = hireActionFor(task.delegated, task.task.apis.map((api) => api.id), task.requests, task.supplied, request, seq, nowMs);
+    if (!built.ok) return Promise.resolve({ ok: false, reason: built.reason });
+    const row: StoredRequest = { seq, atMs: nowMs, hire: built.action };
+    const waitMs = this.supplyWaitMsOf(row);
+    // The wall deadline covers the child's wait and then one ordinary supply wait to finish after it.
+    const deadlineAtMs = Math.max(task.deadlineAtMs, nowMs + waitMs + this.deps.limits.supplyTimeoutMs);
+    // Published (fsync) before next_action can return it; a failed write is fail-stop like every other.
+    this.put({ ...task, deadlineAtMs, requests: [...task.requests, row] });
+    return new Promise<HireOutcome>((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiters.delete(taskId);
+        this.guarded(() => {
+          const current = this.deps.store.get(taskId);
+          if (current !== undefined && current.closing === undefined && current.result === undefined) this.put({ ...current, closing: "supply_timeout" });
+        });
+        resolve({ ok: false, reason: "supply_timeout" });
+      }, Math.max(0, Math.min(waitMs, deadlineAtMs - nowMs)));
+      timer.unref?.();
+      this.waiters.set(taskId, { seq, timer, resolve: (supply) => resolve(supply === undefined ? { ok: false, reason: "supply_timeout" } : hireOutcomeOf(supply)) });
     });
   }
 
@@ -373,7 +444,10 @@ export class WorkerService {
     const port: CallPort = { callApi: (apiId) => this.callApi(taskId, apiId) };
     const brain = this.deps.brainFor(task.task);
     const note = (line: string): void => this.log(`worker task ${sha256Hex(taskId).slice(0, 12)}: ${cleanText(line, 300).replace(/\n/g, " ")}`);
-    const brainRun = runBrainWithPort(brain, task.task, port, note, controller.signal);
+    // Delegated mode: the brain gets a hire port only when the terms let this task hire (a child task never does).
+    const terms = task.delegated;
+    const delegation = canHire(terms) ? { childNames: terms.childNames, maxChildren: terms.maxChildren, budget: terms.budget, port: { hireWorker: (request: HireRequest) => this.hireWorker(taskId, request) } } : undefined;
+    const brainRun = runBrainWithPort(brain, task.task, port, note, controller.signal, delegation);
     // The open-task unit is held until the brain itself has stopped, not only until the result is signed.
     void brainRun.finally(() => {
       this.running.delete(taskId);
@@ -381,12 +455,25 @@ export class WorkerService {
     });
     let wallTimer: NodeJS.Timeout | undefined;
     const wall = new Promise<{ answer: string; claims: AnswerClaim[] }>((resolve) => {
-      wallTimer = setTimeout(() => {
+      const fire = (): void => {
         // Wall time: no further request is published, the outstanding one is released, the brain starts no new turn.
+        // Delegated mode: a hire extended the persisted deadline while its child runs (DH-10); wait for the new one.
+        // The store read and write stay fail-stop; after a failure the timer is not re-armed and the task is released.
+        let rearmAtMs: number | undefined;
         this.guarded(() => {
           const current = this.deps.store.get(taskId);
-          if (current !== undefined && current.closing === undefined && current.result === undefined) this.put({ ...current, closing: "wall_time" });
+          if (current === undefined || current.closing !== undefined || current.result !== undefined) return;
+          if (current.deadlineAtMs > this.now()) {
+            rearmAtMs = current.deadlineAtMs;
+            return;
+          }
+          this.put({ ...current, closing: "wall_time" });
         });
+        if (rearmAtMs !== undefined && !this.failed) {
+          wallTimer = setTimeout(fire, Math.max(0, rearmAtMs - this.now()));
+          wallTimer.unref?.();
+          return;
+        }
         controller.abort();
         const waiter = this.waiters.get(taskId);
         if (waiter !== undefined) {
@@ -395,7 +482,8 @@ export class WorkerService {
           waiter.resolve(undefined);
         }
         resolve({ answer: this.fixed(TIMEOUT_ANSWER), claims: [] });
-      }, Math.max(0, task.deadlineAtMs - this.now()));
+      };
+      wallTimer = setTimeout(fire, Math.max(0, task.deadlineAtMs - this.now()));
       wallTimer.unref?.();
     });
     void Promise.race([brainRun, wall])
@@ -428,16 +516,20 @@ export class WorkerService {
       return Promise.reject(error);
     }
     const pending = pendingRequest(closed);
-    const entries: SuppliedEntry[] = closed.supplied.map((entry) => suppliedEntryOf({ ...entry, taskSecret: "" }));
+    // Delegated mode (DH-9): the delegated supplied/claims digests (equal to the witness ones without child rows).
+    const delegated = closed.delegated !== undefined;
+    const entries: SuppliedEntry[] = delegated ? [] : closed.supplied.map((entry) => suppliedEntryOf({ ...(entry as StoredSupply), taskSecret: "" }));
+    const sign = (body: { readonly taskId: string; readonly answer: string; readonly claims: readonly AnswerClaim[] }) =>
+      delegated ? signDelegatedAnswer(this.deps.signer, closed.acceptance.text, body, delegatedEntriesOf(closed.supplied)) : signAnswer(this.deps.signer, closed.acceptance.text, body, entries);
     const run = (async () => {
-      let body = { taskId, ...cleanResult(produced) };
+      let body = { taskId, ...(delegated ? cleanDelegatedResult(produced, childTaskIdsOf(closed.supplied)) : cleanResult(produced)) };
       let signed: { readonly signature: string };
       try {
-        signed = await signAnswer(this.deps.signer, closed.acceptance.text, body, entries);
+        signed = await sign(body);
       } catch {
         // A claim the protocol cannot digest is dropped rather than leaving the task unsigned.
         body = { taskId, answer: body.answer, claims: [] };
-        signed = await signAnswer(this.deps.signer, closed.acceptance.text, body, entries);
+        signed = await sign(body);
       }
       const result: WorkerResult = { taskId, answer: body.answer, claims: body.claims, signer: this.deps.signer.address, signature: signed.signature };
       let latest: StoredTask;
