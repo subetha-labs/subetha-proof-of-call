@@ -7,14 +7,18 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 
+import { isTaskId, type AgentTasks } from "./agent-tasks.js";
 import type { LiveConfig } from "./config.js";
 import { apiDoc, llmsTxt, WHAT_VERIFIED_MEANS, WHO_IS_TRUSTED } from "./guide.js";
 import type { OutputGuard } from "./guard.js";
+import { handleMcp, mcpAccessOf, mcpRefusal } from "./mcp.js";
 import type { QueueView, RunRecord } from "./model.js";
 import { isRunId, type CreateInput, type LiveService } from "./service.js";
 
 const MAX_URL = 2048;
 const MAX_BODY = 2048;
+/** An MCP message (a tool call with an answer and claims) is larger than a run request, and still small. */
+const MAX_MCP_BODY = 16 * 1024;
 const MAX_STREAMS = 200;
 /** Event streams one address may hold open at a time. */
 export const MAX_STREAMS_PER_ADDRESS = 4;
@@ -54,6 +58,8 @@ export interface ServerDeps {
   readonly config: LiveConfig;
   readonly service: LiveService;
   readonly guard: OutputGuard;
+  /** Agent tasks over MCP ("bring your own agent"). Absent: `/mcp` and `/tasks/...` answer 404. */
+  readonly tasks?: AgentTasks;
   /** Directory of the static page files. */
   readonly publicDir: string;
   readonly log?: (line: string) => void;
@@ -137,7 +143,7 @@ export function createLiveServer(deps: ServerDeps): Server {
   const addressOf = (request: IncomingMessage): string => clientAddressOf(request.socket.remoteAddress, request.headers["x-forwarded-for"], config.trustProxy);
 
   /** The body as text, or why not: `too_large`, or `too_slow` (it did not arrive within the deadline). */
-  const readBody = (request: IncomingMessage): Promise<{ readonly text: string } | "too_large" | "too_slow"> =>
+  const readBody = (request: IncomingMessage, limit: number = MAX_BODY): Promise<{ readonly text: string } | "too_large" | "too_slow"> =>
     new Promise((resolve) => {
       let size = 0;
       const chunks: Buffer[] = [];
@@ -154,7 +160,7 @@ export function createLiveServer(deps: ServerDeps): Server {
       const deadline = setTimeout(() => finish("too_slow"), bodyDeadlineMs);
       request.on("data", (chunk: Buffer) => {
         size += chunk.length;
-        if (size > MAX_BODY) {
+        if (size > limit) {
           // Answer 413 first (the caller sees why); the connection is closed after the answer.
           finish("too_large");
           chunks.length = 0;
@@ -260,6 +266,34 @@ export function createLiveServer(deps: ServerDeps): Server {
         return start(response, input as CreateInput, addressOf(request));
       }
 
+      if (route === "/mcp") {
+        // Streamable HTTP, stateless: every message is one POST with a JSON answer. No server-to-client stream.
+        if (deps.tasks === undefined) return fail(response, 404, "not_found", "Agent tasks are not enabled on this service.");
+        if (method !== "POST") return fail(response, 405, "method_not_allowed", "The MCP endpoint takes POST only (Streamable HTTP, stateless).", { allow: "POST" });
+        // Who may call: only a request addressed to this service's own names, and — when a browser says where its
+        // page came from — only this service's own origin. A page that reached the service through a rebound DNS
+        // name carries that name in Host and Origin and stops here, before any tool can run or pay.
+        const access = mcpAccessOf(config, request.socket.localPort);
+        const refusal = mcpRefusal(request.headers, access);
+        if (refusal !== undefined) return fail(response, 403, refusal, refusal === "host_not_allowed" ? "This endpoint answers only under its own host name." : "Another web page may not call this endpoint. Connect an MCP client to it.");
+        if ((request.headers["sec-fetch-site"] ?? "same-origin") === "cross-site") return fail(response, 403, "cross_site", "Connect an MCP client to this address; another web page may not call it.");
+        if (!(request.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return fail(response, 415, "json_only", "Send content-type: application/json.");
+        const body = await readBody(request, MAX_MCP_BODY);
+        if (body === "too_large") return fail(response, 413, "body_too_large", `The request body may be at most ${MAX_MCP_BODY} bytes.`, { connection: "close" });
+        if (body === "too_slow") {
+          fail(response, 408, "body_too_slow", "The request body did not arrive in time.", { connection: "close" });
+          request.destroy();
+          return;
+        }
+        let message: unknown;
+        try {
+          message = JSON.parse(body.text) as unknown;
+        } catch {
+          return fail(response, 400, "bad_json", "The request body is not JSON.");
+        }
+        return await handleMcp(request, response, message, { tasks: deps.tasks, guard, address: addressOf(request), access });
+      }
+
       if (method !== "GET" && method !== "HEAD") return fail(response, 405, "method_not_allowed", "Use GET to read, or POST /api/runs (JSON) to start a run.", { allow: "GET, HEAD, POST" });
       // From here on nothing changes anything: GET and HEAD only read. A run is started with POST /api/runs alone,
       // so a link scanner, a prefetcher or a crawler that fetches an address can never start (or pay for) a run.
@@ -294,6 +328,16 @@ export function createLiveServer(deps: ServerDeps): Server {
         if (pageRun[2] === undefined) return send(response, 200, "text/html; charset=utf-8", statics.get("/")!.body);
         const report = service.report(id);
         return report === undefined ? fail(response, 404, "no_report", "This run has no report (yet).") : send(response, 200, "text/html; charset=utf-8", report, { "x-report": "1" });
+      }
+
+      const taskRoute = /^\/tasks\/([0-9a-f]{24})(\/report)?$/.exec(route);
+      if (taskRoute !== null && deps.tasks !== undefined && isTaskId(taskRoute[1]!)) {
+        if (taskRoute[2] !== undefined) {
+          const report = deps.tasks.report(taskRoute[1]!);
+          return report === undefined ? fail(response, 404, "no_report", "This task has no report.") : send(response, 200, "text/html; charset=utf-8", report, { "x-report": "1" });
+        }
+        const record = deps.tasks.record(taskRoute[1]!);
+        return record === undefined ? fail(response, 404, "not_found", "No such closed task.") : json(response, 200, record);
       }
 
       return fail(response, 404, "not_found", "Nothing here. See /llms.txt or /api.");

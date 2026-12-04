@@ -110,7 +110,10 @@ export class LiveService {
   readonly #public = new Map<string, RunRecord>();
   /** Runs of which nothing may be shown (already said once in the log). */
   readonly #unpublishable = new Set<string>();
+  /** Run ids and job ids, in the order they will be executed, one at a time. */
   readonly #queue: string[] = [];
+  /** Steps of agent tasks waiting in `#queue` (see `submit`). */
+  readonly #jobs = new Map<string, { readonly paid: boolean; run(): Promise<void>; cancel(): void }>();
   readonly #reserved = new Map<string, bigint>();
   readonly #subscribers = new Map<string, Set<(record: RunRecord) => void>>();
   readonly #rate: RateLimiter;
@@ -256,6 +259,8 @@ export class LiveService {
     // Without a usable budget file nothing is resolved and nothing private is removed.
     if (!reconcile) return;
     for (const { id, amount } of this.#budget.unresolved()) {
+      // A reservation of an agent task is resolved by `AgentTasks.recover()`, from that task's own ledger.
+      if (!isRunId(id)) continue;
       const recovery = this.#readRecovery(id);
       const counted = recovery !== undefined && !recovery.paidStepBegun ? 0n : amount;
       if (counted > 0n) {
@@ -348,7 +353,7 @@ export class LiveService {
     let eta = this.#current === undefined ? 0 : PAID_SECONDS;
     const current = this.#current === undefined ? undefined : this.#records.get(this.#current);
     if (current?.wait !== undefined) eta += Math.max(0, Math.ceil((Date.parse(current.wait.untilAt) - this.#now()) / 1000));
-    for (const ahead of this.#queue.slice(0, index)) eta += this.#records.get(ahead)?.scenario === "refused" ? FREE_SECONDS : PAID_SECONDS;
+    for (const ahead of this.#queue.slice(0, index)) eta += this.#records.get(ahead)?.scenario === "refused" || this.#jobs.get(ahead)?.paid === false ? FREE_SECONDS : PAID_SECONDS;
     return { position: index + 1, etaSeconds: eta };
   }
 
@@ -448,14 +453,20 @@ export class LiveService {
     await new Promise<void>((resolve) => setImmediate(resolve));
     while (this.#queue.length > 0) {
       const id = this.#queue[0]!;
-      const record = this.#records.get(id)!;
       this.#current = id;
       this.#currentStarted = false;
-      try {
-        await this.#run(record);
-      } catch {
-        // `#run` reports its own failures in the record; this only keeps the queue alive.
-        this.#log("live: a run ended with an unexpected error");
+      const job = this.#jobs.get(id);
+      if (job !== undefined) {
+        // A step of an agent task: it runs here, in the same one-at-a-time loop as the scenario runs.
+        this.#jobs.delete(id);
+        await job.run();
+      } else {
+        try {
+          await this.#run(this.#records.get(id)!);
+        } catch {
+          // `#run` reports its own failures in the record; this only keeps the queue alive.
+          this.#log("live: a run ended with an unexpected error");
+        }
       }
       this.#queue.shift();
       this.#current = undefined;
@@ -505,6 +516,12 @@ export class LiveService {
       if (id === this.#current) continue;
       const record = this.#records.get(id);
       if (record !== undefined && record.state !== "done") this.#cancel(record);
+      // A queued step of an agent task has done nothing yet: it ends as cancelled, unpaid.
+      const job = this.#jobs.get(id);
+      if (job !== undefined) {
+        this.#jobs.delete(id);
+        job.cancel();
+      }
     }
     for (let index = this.#queue.length - 1; index >= 0; index -= 1) if (this.#queue[index] !== this.#current) this.#queue.splice(index, 1);
     // The current run sees `#stopping` when it wakes from a pacing wait, or at the gate before its paid step.
@@ -683,32 +700,100 @@ export class LiveService {
   // pace against the same Router limits as the scenario runs. These four methods are that shared gate.
   // -------------------------------------------------------------------------------------------------------------
 
-  /** Admits one agent task for an address and reserves its whole mandate cap. */
-  admitTask(address: string, cap: bigint): { readonly ok: true } | { readonly ok: false; readonly status: 429 | 503; readonly error: string; readonly detail: string } {
+  isStopping(): boolean {
+    return this.#stopping;
+  }
+
+  /**
+   * Admits one agent task for an address and reserves its whole mandate cap under the task's id — on disk before
+   * this answers, like a run's reservation. The same switches, rate limits and budget as `create`.
+   */
+  admitTask(address: string, id: string, cap: bigint): { readonly ok: true } | { readonly ok: false; readonly status: 429 | 503; readonly error: string; readonly detail: string } {
     const now = this.#now();
     if (this.#config.disabled) return { ok: false, status: 503, error: "demo_paused", detail: "The operator has paused new runs." };
+    if (this.#stopping) return { ok: false, status: 503, error: "demo_stopping", detail: "The service is stopping and accepts no new task." };
+    if (isRunId(id) || cap <= 0n) return { ok: false, status: 503, error: "budget_unavailable", detail: "The task could not be accounted for." };
     const rate = this.#rate.check(address, now);
     if (!rate.ok) return { ok: false, status: 429, error: rate.reason, detail: rate.reason === "rate_limited_address" ? "This address has started the allowed number of runs for now." : "The demo has reached its hourly number of runs." };
-    const budget = this.#budget.reserve(cap, now);
-    if (!budget.ok) return { ok: false, status: 503, error: budget.reason, detail: budget.reason === "budget_exhausted_today" ? "Today's test-fund budget for paid runs is used up." : "The test-fund budget of this demo is used up." };
+    const off = this.#paidOff(now);
+    if (off !== undefined) return { ok: false, status: 503, ...off };
+    const budget = this.#budget.reserve(id, cap, now);
+    if (!budget.ok) return { ok: false, status: 503, error: budget.reason, detail: budget.reason === "budget_exhausted_today" ? "Today's test-fund budget for paid runs is used up." : budget.reason === "budget_exhausted" ? "The test-fund budget of this demo is used up." : "The service cannot account for its spending right now, so paid work is off." };
     this.#rate.record(address, now);
     return { ok: true };
   }
 
-  /** Returns what an agent task did not spend of its reservation. */
-  settleTask(reserved: bigint, spent: bigint): void {
-    this.#budget.settle(reserved, spent, this.#now());
+  /**
+   * Ends the reservation of an agent task, counting `spent`. `payment` feeds the same pause as the runs: `unknown`
+   * (a paid step was started and the task's ledger could not be read) adds to the streak of ambiguous endings;
+   * `known` ends it; `none` (no paid step was started) says nothing about the paid path.
+   */
+  settleTask(id: string, spent: bigint, payment: "none" | "known" | "unknown" = "none"): void {
+    if (isRunId(id)) return;
+    if (payment !== "none") this.#countAmbiguity(payment === "unknown");
+    this.#budget.settle(id, spent, this.#now());
   }
 
-  /** Waits until the Router's limits allow one more paid call, then notes the quote and the opened session. */
-  async paceCall(session: string): Promise<void> {
+  /** Agent-task reservations a previous process left unsettled (never a run's). */
+  unresolvedTasks(): { readonly id: string; readonly amount: bigint }[] {
+    return this.#budget.unresolved().filter((entry) => !isRunId(entry.id));
+  }
+
+  /**
+   * Puts a step of an agent task into the one queue the scenario runs use: it starts when everything queued before
+   * it has ended, and nothing else runs while it does. The same queue limit applies. A job that is still queued when
+   * the service stops ends with its `cancelled()` answer.
+   */
+  submit<T>(job: { readonly paid: boolean; run(): Promise<T>; cancelled(): T }): { readonly ok: true; readonly done: Promise<T> } | { readonly ok: false; readonly error: string; readonly detail: string } {
+    if (this.#stopping) return { ok: false, error: "demo_stopping", detail: "The service is stopping." };
+    if (this.#queue.length >= this.#config.maxQueue) return { ok: false, error: "queue_full", detail: "Too many runs are waiting. Try again in a few minutes." };
+    const id = `job-${randomBytes(8).toString("hex")}`;
+    let settle: (value: T) => void = () => undefined;
+    let fail: (error: unknown) => void = () => undefined;
+    const done = new Promise<T>((resolve, reject) => {
+      settle = resolve;
+      fail = reject;
+    });
+    this.#jobs.set(id, {
+      paid: job.paid,
+      run: async () => {
+        try {
+          settle(await job.run());
+        } catch (error) {
+          fail(error);
+        }
+      },
+      cancel: () => {
+        try {
+          settle(job.cancelled());
+        } catch (error) {
+          fail(error);
+        }
+      },
+    });
+    this.#queue.push(id);
+    this.#kick();
+    return { ok: true, done };
+  }
+
+  /**
+   * Inside a job: waits until the Router's limits allow one more paid call (a stop request ends the wait), then notes
+   * the quote and the opened session. `false`: the service is stopping and nothing was noted — the caller must not pay.
+   * This is the gate before an agent task's paid step, as `beforePaidStep` is for a run.
+   */
+  async paceCall(session: string): Promise<boolean> {
+    if (this.#stopping) return false;
+    this.#compactUsage();
     for (let round = 0; round < 6; round += 1) {
       const pacing = pacingOf(this.#usage(), this.#now(), 1, this.#config.pacing);
       if (pacing.waitMs <= 0) break;
-      await this.#sleep(pacing.waitMs);
+      await Promise.race([this.#sleep(pacing.waitMs), this.#stopSignal]);
+      if (this.#stopping) return false;
     }
+    this.#currentStarted = true;
     this.#note("quote");
     this.#note(`open ${session}`);
+    return true;
   }
 
   /** The Router session of a call ended with a proof (or was never opened). */

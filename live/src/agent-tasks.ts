@@ -16,10 +16,10 @@
  *     memory), and is written for EVERY end of a task: finished, expired, shut down, or found after a crash.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 
-import { privateDir, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
+import { privateDir, writePrivate, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import { EXPLORER_TX, NETWORK, USDC, type ApiChoice, type LiveConfig } from "./config.js";
 import { NO_GUARD, type OutputGuard } from "./guard.js";
 import { sensitiveValuesOf } from "./runner.js";
@@ -78,8 +78,12 @@ export interface TaskGate {
   isStopping(): boolean;
   /** Rate limit and budget; the reservation `id` is on disk when this answers ok. */
   admitTask(address: string, id: string, cap: bigint): { readonly ok: true } | { readonly ok: false; readonly status: 429 | 503; readonly error: string; readonly detail: string };
-  /** Ends the reservation `id`, counting `spent`. Only for a reservation that is held. */
-  settleTask(id: string, spent: bigint): void;
+  /**
+   * Ends the reservation `id`, counting `spent`. Only for a reservation that is held. `payment`: `unknown` when a
+   * paid step was started and the ledger could not be read (it counts toward the service's pause after repeated
+   * ambiguous endings), `known` when the ledger was read, `none` when no paid step was started.
+   */
+  settleTask(id: string, spent: bigint, payment?: "none" | "known" | "unknown"): void;
   /** Task reservations a previous process left unsettled. */
   unresolvedTasks(): { readonly id: string; readonly amount: bigint }[];
   /** Puts a job behind every queued run and job. Refused when the queue is full or the service is stopping. */
@@ -92,12 +96,13 @@ export interface TaskGate {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-export function cliAgentSteps(options: { readonly repoRoot: string; readonly env: Env; readonly timeoutMs: number; readonly exec?: Exec }): AgentSteps {
+export function cliAgentSteps(options: { readonly repoRoot: string; readonly env: Env; readonly timeoutMs: number; readonly exec?: Exec; readonly onCleanupFailure?: () => void }): AgentSteps {
   const exec = options.exec ?? nodeExec;
   const requesterCli = path.join(options.repoRoot, "agents/requester/src/cli.ts");
   const workerCli = path.join(options.repoRoot, "agents/worker/src/cli.ts");
   const run = async (cli: string, env: Record<string, string>, args: readonly string[]): Promise<StepResult> => {
-    const result = await exec(process.execPath, ["--import", "tsx", cli, ...args], { cwd: options.repoRoot, env, timeoutMs: options.timeoutMs });
+    // The same supervised process groups, timeouts and bounded cleanup as the scenario runs' tools.
+    const result = await exec(process.execPath, ["--import", "tsx", cli, ...args], { cwd: options.repoRoot, env, timeoutMs: options.timeoutMs, ...(options.onCleanupFailure === undefined ? {} : { onCleanupFailure: options.onCleanupFailure }) });
     let json: unknown;
     try {
       json = JSON.parse(result.stdout) as unknown;
@@ -278,9 +283,11 @@ export class AgentTasks {
         const hadMandate = existsSync(path.join(dirs.requesterHome, "mandate.json"));
         const closed = hadMandate ? await this.#decide(dirs, undefined, id) : { verdict: undefined, consumed: undefined, reportHtml: undefined };
         // No mandate: nothing can have been signed. A mandate whose ledger cannot be read: the whole reservation stays counted.
+        const unknown = hadMandate && closed.consumed === undefined;
         const spent = !hadMandate ? 0n : closed.consumed ?? held ?? 0n;
-        this.#publish(id, this.#recordOf({ id, instruction: "", closedBy: "recovered", verdict: closed.verdict, answer: "", spent, origin: this.#deps.config.publicOrigin, reportHtml: closed.reportHtml }), closed.reportHtml);
-        if (held !== undefined) this.#gate.settleTask(id, spent);
+        if (unknown) this.#keepEvidence(id, dirs, { reason: "service_restarted", reserved: (held ?? 0n).toString(), countedAsSpent: spent.toString() });
+        this.#publish(id, this.#recordOf({ id, instruction: "", closedBy: "recovered", verdict: closed.verdict, answer: "", spent, origin: this.#deps.config.publicOrigin, reportHtml: closed.reportHtml, paymentUnknown: unknown }), closed.reportHtml);
+        if (held !== undefined) this.#gate.settleTask(id, spent, !hadMandate ? "none" : unknown ? "unknown" : "known");
         this.#log("live: an agent task left open by an earlier process was closed from its own files");
       }
       rmSync(root, { recursive: true, force: true });
@@ -288,8 +295,9 @@ export class AgentTasks {
     // A reservation with no working files and no record: nothing shows what happened to it, so it stays counted.
     for (const [id, amount] of unresolved) {
       const stored = this.record(id);
-      this.#gate.settleTask(id, BigInt(match(isRecord(stored) && isRecord(stored["summary"]) ? stored["summary"]["spent"] : undefined, DIGITS) ?? amount.toString()));
-      this.#log("live: an agent task reservation without working files was counted as spent");
+      const known = match(isRecord(stored) && isRecord(stored["summary"]) ? stored["summary"]["spent"] : undefined, DIGITS);
+      this.#gate.settleTask(id, BigInt(known ?? amount.toString()), known === undefined ? "unknown" : "known");
+      this.#log("live: an agent task reservation without working files was resolved (counted as spent unless its record says otherwise)");
     }
     rmSync(this.#workDir, { recursive: true, force: true });
     privateDir(this.#workDir);
@@ -611,17 +619,32 @@ export class AgentTasks {
     const closed = await this.#decide(task.dirs, doc, task.id);
     // Nothing reserved in the ledger proves nothing signed. An unreadable ledger after a paid step was started
     // proves nothing: the whole reservation stays counted.
+    const unknown = task.planAttempted && closed.consumed === undefined;
     const spent = !task.planAttempted ? 0n : closed.consumed ?? task.reserved;
     const origin = this.#deps.config.publicOrigin || callerOrigin;
-    const record = this.#recordOf({ id: task.id, instruction: task.instruction, closedBy: how, verdict: closed.verdict, answer: typeof doc?.["answer"] === "string" ? doc["answer"] : "", spent, origin, reportHtml: closed.reportHtml, paymentUnknown: task.planAttempted && closed.consumed === undefined });
+    const record = this.#recordOf({ id: task.id, instruction: task.instruction, closedBy: how, verdict: closed.verdict, answer: typeof doc?.["answer"] === "string" ? doc["answer"] : "", spent, origin, reportHtml: closed.reportHtml, paymentUnknown: unknown });
+    // What there is of a task whose payment status could not be established is kept, privately, for the operator.
+    if (unknown) this.#keepEvidence(task.id, task.dirs, { reason: `task_${how}`, reserved: task.reserved.toString(), countedAsSpent: spent.toString(), requests: task.requests });
     // Order: the public record first (durably), then the budget, then the private files. A crash in between is
     // found by `recover()` with the record on disk.
     const stored = this.#publish(task.id, record, closed.reportHtml);
-    this.#gate.settleTask(task.id, spent);
+    this.#gate.settleTask(task.id, spent, !task.planAttempted ? "none" : unknown ? "unknown" : "known");
     this.#open.delete(task.id);
     // The private working files (call keys, the hand-off with the payment credential) are not kept.
     rmSync(task.dirs.root, { recursive: true, force: true });
     return { ok: true, value: stored };
+  }
+
+  /** Keeps, privately, the ledger and a note of a task whose payment status could not be established. */
+  #keepEvidence(id: string, dirs: RunDirs, note: Record<string, unknown>): void {
+    try {
+      const dir = privateDir(path.join(this.#deps.config.dataDir, "evidence", id));
+      const ledger = path.join(dirs.requesterHome, "ledger.jsonl");
+      if (existsSync(ledger)) copyFileSync(ledger, path.join(dir, "ledger.jsonl"));
+      writePrivateJson(path.join(dir, "state.json"), { id, kind: "agent-task", at: new Date(this.#now()).toISOString(), ...note });
+    } catch {
+      this.#log("live: evidence of an unresolved agent task could not be kept");
+    }
   }
 
   /** The public record of a closed task. Calls, counts and amounts come from the requester's verdict (its ledger). */
@@ -707,12 +730,9 @@ export class AgentTasks {
     }
     const dir = path.join(this.#tasksDir, id);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (report !== undefined) {
-      // Written beside its final name and renamed: a reader sees the whole report or none.
-      const temp = path.join(dir, `report.html.tmp-${process.pid}`);
-      writeFileSync(temp, report, { mode: 0o600 });
-      renameSync(temp, path.join(dir, "report.html"));
-    }
+    // Durable write (temporary file, fsync, rename): a reader sees the whole report or none.
+    if (report !== undefined) writePrivate(path.join(dir, "report.html"), report);
+    else rmSync(path.join(dir, "report.html"), { force: true });
     writePrivateJson(path.join(dir, "record.json"), out);
     return out;
   }

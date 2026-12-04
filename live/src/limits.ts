@@ -72,7 +72,8 @@ export type BudgetTrouble = "missing" | "unreadable" | "unwritable" | "clock_beh
 const dayOf = (nowMs: number): string => new Date(nowMs).toISOString().slice(0, 10);
 const AMOUNT = /^[0-9]{1,30}$/;
 const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
-const RESERVATION_ID = /^[0-9a-f]{12}$/;
+/** A scenario run's id (12 hex characters) or an agent task's id (24). Both spend from this one budget. */
+const RESERVATION_ID = /^(?:[0-9a-f]{12}|[0-9a-f]{24})$/;
 
 interface Loaded {
   readonly day: string;
@@ -120,7 +121,7 @@ export type InitResult = { readonly ok: true } | { readonly ok: false; readonly 
 export function initializeBudget(dataDir: string, nowMs: number, write: (file: string, state: BudgetState) => void = writePrivateJson): InitResult {
   const file = path.join(dataDir, "budget.json");
   if (existsSync(file)) return { ok: false, reason: "budget_exists" };
-  for (const name of ["runs", "work", "evidence", "recovery"]) {
+  for (const name of ["runs", "work", "evidence", "recovery", "agent-work", "tasks"]) {
     const dir = path.join(dataDir, name);
     try {
       if (existsSync(dir) && readdirSync(dir).length > 0) return { ok: false, reason: "data_directory_in_use" };

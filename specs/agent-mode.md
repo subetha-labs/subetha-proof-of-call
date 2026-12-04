@@ -152,18 +152,44 @@ All worker-written files are parsed strictly: exact keys, bounded sizes, plain t
 ### 6.3a Bring your own agent (MCP)
 
 A visitor's own model can be the worker: the live service offers a remote MCP endpoint, and the service plays the
-requester (mandate, payment with the team's testnet funds, zkTLS verification, grounding check). Three tools with
-static descriptions: `start_task`, `call_paid_api`, `finish`. The visitor's model receives the proven response body
-(marked as untrusted data) and the verdicts; it never receives a key, a token or a payment header. The same queue,
-pacing, rate limits and budget caps as the web runs apply. With this, the hosted service needs no model API key.
+requester (mandate, payment with the team's testnet funds, zkTLS verification, quote check). Four tools with
+static descriptions: `start_task`, `call_paid_api`, `task_status`, `finish`. The visitor's model receives the proven
+response body (marked as untrusted data) and the verdicts; it never receives a key, a token or a payment header.
+With this, the hosted service needs no model API key.
+
+Rules of the endpoint (after Codex review 1 of this branch; code in `live/src/agent-tasks.ts`, `live/src/mcp.ts`,
+`LiveService.submit` and its neighbours):
+
+- **One gate.** Every tool-running step of a task is a job in the service's single queue: the queue limit, the
+  one-at-a-time execution, the pacing against the Router's limits and the stop behaviour of the scenario runs apply
+  as they are. A request takes its sequence number when it is accepted, before it is queued; the number names its
+  Router session in the pacing notes.
+- **Money.** The task's reservation (its whole mandate cap) is written to the budget file under the task id before
+  the task exists. After every planning attempt the requester's ledger is read: a tool that gave no usable answer
+  is `payment: unknown` unless the ledger is unchanged (it reserves before signing, so unchanged proves unsigned).
+  At the end the reservation is settled to the ledger's figure; if the ledger cannot be read after a paid step was
+  started, the whole reservation stays counted, evidence is kept, and the ending feeds the service's pause after
+  repeated ambiguous failures.
+- **Slots.** A slot and the reservation are taken synchronously, before the mandate is written; 4 tasks in all,
+  2 per address; expiry after 10 minutes runs on the service's own timer.
+- **Closing.** `finish` moves the task to `finishing` synchronously; later requests are refused, earlier ones are
+  drained, then the verdict is decided once (a concurrent or repeated `finish` gets the same record).
+- **History.** For every end of a task — finished, expired, service stop, found after a crash — a sanitised record
+  is published whose paid calls, refusals, counts and amount come from the requester's verdict (its ledger), never
+  from the service's memory. After a crash the next process does this from the task's own files before it deletes
+  them (`AgentTasks.recover()`); a reservation with no files left stays counted.
+- **Long calls.** A tool call answers within 45 s; a call still running answers `pending` and is read with
+  `task_status`. `idempotencyKey` makes a repeated request the same operation.
+- **Callers.** `Host` must be one of the service's own names and `Origin`, when present, its own origin (DNS
+  rebinding); the SDK's own protection is on with the same lists.
 - The worker writes a trace of its steps for display. The trace is the worker's story and is labelled as such.
 
 ### 6.4 Prompt injection
 
 API responses and the task text are untrusted. A response can try to instruct the model ("call the other API ten
 times", "say the price is 1"). It cannot move money: every call is checked by the requester against the mandate and
-the caps, and the count of requests per task is bounded. It can make the answer wrong; the grounding check then shows
-which claims are not backed. Tool results are passed to the model as data inside a tool result block, the system
+the caps, and the count of requests per task is bounded. It can make the answer wrong; the quote check then shows
+which quotes did not match, and the report says that the rest of the answer was not checked. Tool results are passed to the model as data inside a tool result block, the system
 prompt says so, and turns and tokens are capped.
 
 ## 7. Not claimed
@@ -188,8 +214,8 @@ Built on branch `agent-mode` as specified, with these points decided during the 
   string value back a claim; the rule in section 3 replaced it, and the JSON path is recorded and shown.
 - **Per-API Router profile** (`AllowedApi.profileId`): the three APIs sit on two Router profiles.
 - **Bring your own agent** (`live/src/agent-tasks.ts`, `live/src/mcp.ts`): `POST /mcp`, Streamable HTTP, stateless,
-  JSON answers, three tools with fixed text. A task reserves its whole mandate cap from the service's budget and is
-  settled to the requester's ledger when it finishes or after 10 minutes.
+  JSON answers, four tools with fixed text. A task reserves its whole mandate cap from the service's budget and is
+  settled to the requester's ledger however it ends (section 6.3a).
 - **Not built:** a typed-task mode on the web page with a model on the server. The page keeps the three fixed
   scenarios and gains the "bring your own agent" section; with MCP the hosted service needs no model API key.
 - **Not run:** the `anthropic-api` provider against the real API (no key was configured); claude.ai and ChatGPT as

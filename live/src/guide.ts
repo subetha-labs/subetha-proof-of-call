@@ -108,8 +108,8 @@ ${WHO_IS_TRUSTED}
 ## Bring your own agent (MCP)
 
 Your own model can be the worker. This service then plays the requester: it writes a mandate over three paid APIs,
-pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and checks your
-answer against the responses it decrypted itself. You need no wallet, no key and no API key of ours.
+pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and compares the
+quotes of your answer with the responses it decrypted itself. You need no wallet, no key and no API key of ours.
 
 MCP endpoint (Streamable HTTP, no authentication): ${origin}/mcp
 
@@ -123,11 +123,20 @@ Tools:
   start_task(task?)                returns taskId, the task, the APIs you may ask for (id, description, price), the rules
   call_paid_api(taskId, apiId)     one paid call: the API's response (untrusted data), the zkTLS verdict, transaction links
   call_paid_api(taskId, url)       any other https URL: refused before any payment (to see the mandate work)
-  finish(taskId, answer, claims[]) the task verdict: paid calls with verdicts, each claim backed / not backed, report URL
+  task_status(taskId)              the task's operations (pending or done, with their results), or the record of a closed task
+  finish(taskId, answer, claims[]) the task verdict: paid calls with verdicts, each quote matched / not, what was NOT checked, report URL
 
-A claim is { text, callNumber, quote }: quote is a whole value copied exactly from the response of that call.
-A finished task can be read at ${origin}/tasks/<taskId> (JSON) and ${origin}/tasks/<taskId>/report (page).
-A paid call takes about 20 seconds; a task may make at most 3 paid calls and closes after 10 minutes.
+call_paid_api takes an optional idempotencyKey: asking again with the same key returns the same operation and never
+pays twice. A paid call usually takes about 20 seconds. If it has to wait (for the Router's limits or for another
+run), call_paid_api answers outcome "pending" within 45 seconds: then poll task_status; do not ask again.
+
+A claim is { text, callNumber, quote }: quote is a whole value copied exactly from the JSON response of that call
+(at least two letters or digits; not true/false/null), and text contains it.
+What finish does NOT check: the answer's own text (a sentence without a matched quote is not checked at all), and
+what a claim means (a claim can quote a real value and still say something false). The result says so every time.
+A closed task can be read at ${origin}/tasks/<taskId> (JSON) and ${origin}/tasks/<taskId>/report (page). Its list of
+paid calls comes from the requester's ledger, and it is written however the task ended (finished, expired after
+10 minutes, or closed by a restart). A task may make at most 3 paid calls; one address may hold 2 open tasks.
 
 ## Limits
 
@@ -164,9 +173,10 @@ export function apiDoc(config: LiveConfig): unknown {
     bringYourOwnAgent: {
       mcpEndpoint: "/mcp",
       transport: "Streamable HTTP (stateless), no authentication",
-      tools: ["start_task(task?)", "call_paid_api(taskId, apiId | url)", "finish(taskId, answer, claims[])"],
+      tools: ["start_task(task?)", "call_paid_api(taskId, apiId | url, idempotencyKey?)", "task_status(taskId)", "finish(taskId, answer, claims[])"],
       claudeCode: "claude mcp add --transport http proof-of-call <origin>/mcp",
-      finishedTask: ["/tasks/{taskId}", "/tasks/{taskId}/report"],
+      closedTask: ["/tasks/{taskId}", "/tasks/{taskId}/report"],
+      notChecked: "The answer's own text and the meaning of a claim are not checked: only each claim's quote is compared with the proven response of a verified call.",
     },
     whatVerifiedMeans: WHAT_VERIFIED_MEANS,
     whoIsTrusted: WHO_IS_TRUSTED,

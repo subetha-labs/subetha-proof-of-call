@@ -33,7 +33,8 @@ import { privateDir, readJson, writePrivateJson } from "../packages/runtime/src/
 import { agentWorld, HOSTILE_RESPONSE, type AgentWorld } from "./agent-doubles.js";
 import { CANARY } from "./fakes.js";
 import { PAY_TO } from "./helpers.js";
-import { doubles, initBudget, testConfig, type Clock, type Doubles } from "./live-doubles.js";
+import { initializeBudget } from "../live/src/limits.js";
+import { doubles, testConfig, type Clock, type Doubles } from "./live-doubles.js";
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "live", "public");
 const APIS: readonly (ApiChoice & { readonly description: string })[] = [
@@ -63,9 +64,9 @@ async function until(condition: () => boolean): Promise<void> {
 /** What a test can make the steps do, and what it can see of them. */
 interface Hooks {
   /** Held before the task's mandate is written. */
-  beforePrepare?: () => Promise<void>;
+  beforePrepare?: (() => Promise<void>) | undefined;
   /** Held before a paid plan-call does anything. */
-  beforePlan?: () => Promise<void>;
+  beforePlan?: (() => Promise<void>) | undefined;
   /** The plan-call runs for real (reserves, signs, purchases) and its answer is lost: no JSON at all. */
   planAnswerLost?: boolean;
   /** The ledger tool fails. */
@@ -167,7 +168,8 @@ interface Booted {
 /** A service and its agent tasks on the data directory of the test (a second call is "the next process"). */
 function build(overrides: Partial<LiveConfig> = {}, options: { toolWaitMs?: number } = {}): Booted {
   const config = testConfig(root, overrides);
-  initBudget(config);
+  // The one-time step of a new deployment; "the next process" finds the file there.
+  if (!existsSync(path.join(root, "budget.json"))) expect(initializeBudget(root, clock.ms)).toEqual({ ok: true });
   const guard = outputGuard([root, os.tmpdir(), FORBIDDEN, ...Object.values(CANARY).filter((value) => value !== CANARY.response)]);
   const service = new LiveService({ config, steps: web.steps, now: () => clock.ms, sleep: async (ms) => void (clock.ms += ms), guard });
   const agentTasks = new AgentTasks({ config, service, steps: inProcessSteps(), apis: APIS, guard, now: () => clock.ms, noTimer: true, toolWaitMs: options.toolWaitMs ?? 8_000 });
@@ -262,7 +264,9 @@ describe("a visitor's own agent as the worker, over MCP", () => {
     for (const term of ["payTo", "priv-a-x402-get", PAY_TO]) expect(begun.text.includes(term)).toBe(false);
 
     const eth = await tool("call_paid_api", { taskId, apiId: "eth-snapshot" });
-    expect(eth.value).toMatchObject({ operation: "op-1", callNumber: 1, outcome: "verified", zkTlsVerified: true, paid: "11000", payment: "settlement_confirmed", paidCallsLeft: 2 });
+    expect(eth.value).toMatchObject({ operation: "op-1", callNumber: 1, outcome: "verified", zkTlsVerified: true, paid: "11000", paidCallsLeft: 2 });
+    // `settlement_confirmed` needs a transaction reference from the Router; without one the payment is only known as signed.
+    expect(["signed", "settlement_confirmed"]).toContain(eth.value.payment);
     expect(eth.value.response).toMatchObject({ untrustedData: true });
     expect(eth.value.response.text.includes("1548.2")).toBe(true);
 
@@ -292,7 +296,8 @@ describe("a visitor's own agent as the worker, over MCP", () => {
     expect(finished.value.claims.map((claim: { status: string }) => claim.status)).toEqual(["backed", "backed", "quote_not_in_response"]);
     // The history is the requester's: paid calls from its ledger, refusals from its ledger.
     expect(finished.value.calls.map((call: { callNumber: number; outcome: string; paid: string }) => [call.callNumber, call.outcome, call.paid])).toEqual([[1, "verified", "11000"], [2, "verified", "11000"]]);
-    expect(finished.value.calls.every((call: { inboundTxUrl?: string }) => /^https:\/\/sepolia\.basescan\.org\/tx\/0x[0-9a-f]{64}$/.test(call.inboundTxUrl ?? ""))).toBe(true);
+    expect(finished.value.calls.every((call: { inboundTxUrl?: string }) => call.inboundTxUrl === undefined || /^https:\/\/sepolia\.basescan\.org\/tx\/0x[0-9a-f]{64}$/.test(call.inboundTxUrl))).toBe(true);
+    expect(finished.value.calls.every((call: { paymentId?: string }) => /^pay-[0-9]+$/.test(call.paymentId ?? ""))).toBe(true);
     expect(finished.value.refusals).toEqual([{ api: "GET https://evil.example.com/drain", outcome: "refused_before_payment", reason: "api_not_allowed" }]);
     // What was not checked comes back with the result, not in a document somewhere else.
     expect(finished.value.notChecked).toEqual([...TASK_NOT_CHECKED]);
@@ -509,6 +514,49 @@ describe("one execution gate for scenario runs and agent tasks", () => {
     expect(done.value.outcome === "verified" || done.value.outcome === "pending").toBe(true);
     // The refused request did not use up a request number or a call.
     expect(hooks.plans).toBe(1);
+  });
+
+  it("a stop request cancels a queued request unpaid; the one that has reached its paid step finishes", async () => {
+    await boot({}, { toolWaitMs: 30 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    const gate = defer();
+    hooks.beforePlan = () => gate.promise;
+    expect((await tool("call_paid_api", { taskId, apiId: "eth-snapshot", idempotencyKey: "in-flight" })).value.outcome).toBe("pending");
+    await until(() => hooks.plans === 1);
+    expect((await tool("call_paid_api", { taskId, apiId: "sol-snapshot", idempotencyKey: "queued" })).value.outcome).toBe("pending");
+    live.stop();
+    // Nothing new is taken from here on.
+    expect((await tool("call_paid_api", { taskId, apiId: "hello" })).value.error).toBe("demo_stopping");
+    expect((await tool("start_task", {})).value.error).toBe("demo_stopping");
+    gate.resolve();
+    await live.idle();
+    const state = (await tasks.status(taskId)) as { ok: true; value: { operations: { operation: string; state: string; outcome: string; reason?: string; paid?: unknown }[] } };
+    const byKey = new Map(state.value.operations.map((op) => [op.operation, op]));
+    expect(byKey.get("in-flight")).toMatchObject({ state: "done", outcome: "verified" });
+    expect(byKey.get("queued")).toMatchObject({ state: "done", outcome: "failed", reason: "service_stopping", paid: false, payment: "none" });
+    expect(world.router.counts.sign).toBe(1);
+    expect(hooks.plans).toBe(1);
+    await tasks.stop();
+    expect(tasks.record(taskId)).toMatchObject({ closedBy: "shutdown", summary: { paidCalls: 1, spent: "11000" } });
+  });
+
+  it("tasks whose payment status cannot be established count toward the same pause as runs", async () => {
+    await boot({ ambiguousLimit: 2 });
+    for (let round = 0; round < 2; round += 1) {
+      const taskId: string = (await tool("start_task", {})).value.taskId;
+      hooks.planAnswerLost = true;
+      hooks.ledgerFails = true;
+      hooks.finishFails = true;
+      await tool("call_paid_api", { taskId, apiId: "eth-snapshot" });
+      expect((await tool("finish", { taskId, answer: "x", claims: [] })).value.summary).toMatchObject({ spent: "24000", payment: "unknown" });
+      // What there is was kept for the operator, privately.
+      expect(existsSync(path.join(root, "evidence", taskId, "state.json"))).toBe(true);
+    }
+    hooks.planAnswerLost = false;
+    hooks.ledgerFails = false;
+    hooks.finishFails = false;
+    expect((await tool("start_task", {})).value.error).toBe("paid_runs_paused");
+    expect(live.create({ scenario: "verified", api: "eth-snapshot" }, "198.51.100.7")).toMatchObject({ ok: false, error: "paid_runs_paused" });
   });
 
   it("the open-task slots are taken before anything is awaited, and one address cannot hold them all", async () => {

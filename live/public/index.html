@@ -57,14 +57,14 @@
   <section aria-labelledby="byo-heading">
     <h2 id="byo-heading">Bring your own agent</h2>
     <div class="panel">
-      <p>Let your own model be the worker. This service is the requester: it writes a mandate over three paid APIs, pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and checks your agent's answer against the responses it decrypted itself. No wallet, no key.</p>
+      <p>Let your own model be the worker. This service is the requester: it writes a mandate over three paid APIs, pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and compares the quotes of your agent's answer with the responses it decrypted itself. No wallet, no key.</p>
       <p>MCP endpoint (Streamable HTTP, no authentication): <code>/mcp</code> on this address.</p>
       <ul>
         <li><strong>Claude Code:</strong> <code>claude mcp add --transport http proof-of-call &lt;this address&gt;/mcp</code>, then ask it to “use the proof-of-call tools: start a task, do it, and show me the report link”.</li>
         <li><strong>Claude (Pro or Max):</strong> Customize → Connectors → “+ Add” → “Add custom connector”, and paste the address ending in <code>/mcp</code>.</li>
         <li><strong>Other MCP clients:</strong> add a remote MCP server with that address.</li>
       </ul>
-      <p class="meta">Your agent gets the task, the list of paid APIs and the rules; each paid call returns the API's response and its zkTLS verdict; finishing returns which of its claims are backed by a proven response, with a report page. Exact commands: <a href="/llms.txt">/llms.txt</a>.</p>
+      <p class="meta">Your agent gets the task, the list of paid APIs and the rules; each paid call returns the API's response and its zkTLS verdict; finishing returns which of its quotes matched a proven response, what was not checked (the answer's own text, and what a claim means), and a report page. Exact commands: <a href="/llms.txt">/llms.txt</a>.</p>
     </div>
   </section>
 

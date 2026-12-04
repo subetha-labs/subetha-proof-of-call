@@ -48,9 +48,11 @@ host yet (see "Known gaps").
    }
 
    demo.example.org {
-       # Oversized bodies are refused at the proxy.
+       # Oversized bodies are refused at the proxy. 16KB is the size of the largest MCP message (`/mcp`, a
+       # tool call with an answer and its claims); the service itself still caps `/api/runs` at 2 KB.
+       # With agent tasks off (`LIVE_AGENT_TASKS=0`), 4KB is enough.
        request_body {
-           max_size 4KB
+           max_size 16KB
        }
        reverse_proxy 127.0.0.1:8600 {
            # Replace (not append to) whatever the client sent.
@@ -159,10 +161,10 @@ The service itself (all optional):
 | Name | Default | For |
 |---|---|---|
 | `LIVE_HOST`, `LIVE_PORT` | `127.0.0.1`, `8600` | where it listens |
-| `LIVE_PUBLIC_ORIGIN` | empty | the public origin written into `/llms.txt` (e.g. `https://demo.example.org`) |
+| `LIVE_PUBLIC_ORIGIN` | empty | the public origin written into `/llms.txt` (e.g. `https://demo.example.org`). **Required for `/mcp` behind a reverse proxy**: the endpoint answers only to its own loopback names and to this origin's host (and refuses any other `Host` or `Origin` with 403) |
 | `LIVE_DATA_DIR` | `runtime/live` in the repository | records, reports, budget |
 | `LIVE_DISABLED` | unset | `1` = kill switch: no new run is accepted; old runs stay readable |
-| `LIVE_AGENT_TASKS` | on | `0` = no MCP endpoint (`/mcp`, `/tasks/...` answer 404). On, a visitor's own model can be the worker; tasks spend from the same budget |
+| `LIVE_AGENT_TASKS` | on | `0` = no MCP endpoint (`/mcp`, `/tasks/...` answer 404), and reservations of tasks an earlier process left open are counted as spent at start. On, a visitor's own model can be the worker; tasks use the same queue, pacing, budget, rate limits and pause as the runs, and tasks left open by an earlier process are closed from their own files before the service listens |
 | `LIVE_DAILY_BUDGET_ATOMIC` | `600000` (0.6 test USDC) | paid runs stop for the UTC day at this spend |
 | `LIVE_LIFETIME_BUDGET_ATOMIC` | `3000000` (3 test USDC) | paid runs stop for good at this spend |
 | `LIVE_RUNS_PER_IP_PER_HOUR`, `LIVE_RUNS_PER_IP_PER_DAY` | `6`, `20` | per-address limits |

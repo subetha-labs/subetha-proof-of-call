@@ -121,8 +121,8 @@ scenarios through the page and with `curl` as `/llms.txt` describes. It is **not
 `POST /mcp` is a remote MCP endpoint (Streamable HTTP, stateless, no authentication). A visitor's own model connects
 as an MCP client and plays the **worker**; this service plays the **requester**: it writes a mandate over three paid
 APIs, pays with the team's test funds for each call it approves, has each call witnessed by the Router's zkTLS
-Verifier, and checks the answer against the responses it decrypted itself. The visitor's model never receives a key,
-a token or a payment header. Turn it off with `LIVE_AGENT_TASKS=0`.
+Verifier, and compares the quotes of the answer with the responses it decrypted itself. The visitor's model never
+receives a key, a token or a payment header. Turn it off with `LIVE_AGENT_TASKS=0`.
 
 | Client | How to connect |
 |---|---|
@@ -132,10 +132,33 @@ a token or a payment header. Turn it off with `LIVE_AGENT_TASKS=0`.
 
 Then ask the model, for example: "Use the proof-of-call tools: start a task, do it, and show me the report link."
 
-Tools: `start_task(task?)`, `call_paid_api(taskId, apiId | url)`, `finish(taskId, answer, claims[])`. A finished task
-is at `/tasks/<taskId>` (JSON) and `/tasks/<taskId>/report` (page). Tasks share the queue pacing, the per-address
-rate limit and the daily and lifetime budget of the scenario runs; a task reserves its whole mandate cap (24,000 at
-today's prices) and returns what it did not spend. A paid call takes about 20 seconds; some MCP clients time out a
-tool call after 60 seconds, which a call that has to wait for the Router's limits can exceed.
+Tools: `start_task(task?)`, `call_paid_api(taskId, apiId | url, idempotencyKey?)`, `task_status(taskId)`,
+`finish(taskId, answer, claims[])`. A closed task is at `/tasks/<taskId>` (JSON) and `/tasks/<taskId>/report` (page).
+
+How it is held to the same rules as the scenario runs (Codex review 1 of the agent-mode branch, all applied):
+
+- **One execution gate.** Every step of a task that runs a tool goes through the service's single queue
+  (`LiveService.submit`): the same queue limit, one thing at a time, the same pacing against the Router's limits,
+  the same stop behaviour (a queued request is cancelled unpaid; one that has reached its paid step finishes).
+- **One budget.** A task reserves its whole mandate cap (24,000 at today's prices) under its own id, on disk, before
+  it exists. It is settled to what the requester's **ledger** says — read after every planning attempt and at the
+  end. A tool that signs and then gives no answer is "payment status unknown", never "nothing was paid"; if the
+  ledger cannot be read after a paid step was started, the whole reservation stays counted, the evidence is kept
+  under `evidence/<taskId>/`, and the ending counts toward the pause after repeated ambiguous failures.
+- **Slots.** At most 4 tasks hold a slot (taken before anything is awaited), 2 per address; a task expires after
+  10 minutes on the service's own timer.
+- **Closing.** `finish` turns the task to "finishing" at once: later requests are refused, requests accepted
+  earlier end first, then the verdict is taken; a second `finish` returns the same record. Every end of a task —
+  finished, expired, service stop, or found by the next process after a crash (`AgentTasks.recover()`, before any
+  working file is deleted) — publishes a record whose paid calls come from the requester's ledger and verdicts.
+- **Long calls.** `call_paid_api` answers within 45 seconds; a call still running answers `pending`, and
+  `task_status` returns its result later. With an `idempotencyKey`, asking again is the same operation, not a
+  second payment.
+- **Who may call.** `/mcp` accepts only requests whose `Host` is one of the service's own names (loopback with its
+  port, and the host of `LIVE_PUBLIC_ORIGIN`) and whose `Origin`, if a browser sent one, is the service's own; the
+  MCP SDK's DNS-rebinding protection is on with the same lists. **Behind a reverse proxy, set
+  `LIVE_PUBLIC_ORIGIN`**, or every MCP request is refused with `host_not_allowed`.
+- **What is not checked** is part of every result: the answer's own text, and what a claim means (`notChecked`,
+  `uncheckedSentences`, `nonClaims`, and the box at the top of the report).
 
 Specification: `specs/agent-mode.md`. Test: `tests/live-mcp.test.ts` (the official MCP client SDK against this server).
