@@ -1,4 +1,4 @@
-import { NON_CLAIMS, VERDICT_VERSION, type Amounts, type LocalChecks, type RouterChecks, type TlsMode, type Verdict, type WorkResult } from "../../../packages/protocol/src/index.js";
+import { NON_CLAIMS, parseProofCheck, VERDICT_VERSION, type Amounts, type LocalChecks, type ProofCheck, type RouterChecks, type TlsMode, type Verdict, type WorkResult } from "../../../packages/protocol/src/index.js";
 
 /** What the requester expects, from its own records only. */
 export interface Expectation {
@@ -73,6 +73,26 @@ export function failedRouterCheck(checks: RouterChecks): string | undefined {
  * requester's own decryption. Nothing the worker says is an input: of the work result, only the response digest
  * attached to the deliverable is read, and only for the separate `referencesResponse` field.
  */
+/** The per-call verdict with the discriminated proof check of witness design section 3 (stored in `verdict.json`). */
+export type RequesterVerdict = Verdict & { readonly proofCheck?: ProofCheck };
+
+/**
+ * The proof-check predicate (witness design 3, 6.3). Accepts exactly the two forms of `ProofCheck`:
+ * - `requester` (D2-A): the lab binary on R verified the proof before decrypting;
+ * - `router` (D2-B): the Router's authenticated status for THIS purchase named the attested bundle digest, and that
+ *   digest equals sha256 of the bytes R attested and decrypted.
+ * Returns a fixed reason code, or undefined when the check holds.
+ */
+export function proofCheckFailure(check: unknown, context: { readonly paymentId: string; readonly decrypt: DecryptOutcome; readonly decryptedBundleSha256?: string }): string | undefined {
+  const parsed = parseProofCheck(check);
+  if (!parsed.ok) return "proof_check_invalid";
+  const value = parsed.value;
+  if (value.by === "requester") return context.decrypt.verifiedBundleBeforeDecrypt ? undefined : "decrypt_failed";
+  if (value.paymentId !== context.paymentId) return "router_bundle_unbound";
+  if (context.decryptedBundleSha256 === undefined || value.attestedBundleSha256 !== context.decryptedBundleSha256) return "router_bundle_unbound";
+  return undefined;
+}
+
 export function decideVerdict(input: {
   readonly expect: Expectation;
   readonly earlyReason?: string;
@@ -80,8 +100,18 @@ export function decideVerdict(input: {
   readonly decrypt?: DecryptOutcome;
   readonly result?: WorkResult;
   readonly alreadyVerified: boolean;
-}): Verdict {
+  /**
+   * Which party checked the proof. Absent: the D2-A form is derived from the binary's own statement (today's local
+   * flow). A router form needs `decryptedBundleSha256`.
+   */
+  readonly proofCheck?: ProofCheck;
+  /** sha256 of the exact bundle bytes R attested and decrypted. */
+  readonly decryptedBundleSha256?: string;
+  /** A failed bundle-digest binding (witness 6.3, `router_bundle_unbound`), checked before decryption. */
+  readonly bindingFailure?: string;
+}): RequesterVerdict {
   const { expect, router, decrypt, result } = input;
+  const proofCheck: ProofCheck | undefined = input.proofCheck ?? (decrypt?.verifiedBundleBeforeDecrypt === true ? { by: "requester", verifiedBundleBeforeDecrypt: true } : undefined);
   const local: LocalChecks | undefined =
     decrypt === undefined
       ? undefined
@@ -99,7 +129,13 @@ export function decideVerdict(input: {
   else {
     const failed = failedRouterCheck(router);
     if (failed !== undefined) reason = failed;
-    else if (decrypt === undefined || !decrypt.ok || !decrypt.verifiedBundleBeforeDecrypt || decrypt.responseSha256 === undefined) reason = "decrypt_failed";
+    else if (input.bindingFailure !== undefined) reason = input.bindingFailure;
+    else if (decrypt === undefined || !decrypt.ok || decrypt.responseSha256 === undefined) reason = "decrypt_failed";
+    else if (proofCheck === undefined) reason = "decrypt_failed";
+    else {
+      const failure = proofCheckFailure(proofCheck, { paymentId: expect.paymentId, decrypt, ...(input.decryptedBundleSha256 === undefined ? {} : { decryptedBundleSha256: input.decryptedBundleSha256 }) });
+      if (failure !== undefined) reason = failure;
+    }
   }
 
   const verified = reason === null;
@@ -113,6 +149,7 @@ export function decideVerdict(input: {
     verified,
     ...(router === undefined ? {} : { router }),
     ...(local === undefined ? {} : { local }),
+    ...(verified && proofCheck !== undefined ? { proofCheck } : {}),
     deliverable: {
       present: result !== undefined && result.deliverable.text.length > 0,
       referencesResponse: verified && claimedDigest !== undefined && claimedDigest === decrypt?.responseSha256,

@@ -16,6 +16,11 @@ export type LedgerEvent =
   | { readonly type: "call_signed"; readonly callNumber: number }
   | { readonly type: "call_purchase"; readonly callNumber: number; readonly outcome: string; readonly reason?: string }
   | { readonly type: "call_handed_over"; readonly callNumber: number }
+  /**
+   * Witness design 6.1: the durable execution request. `requested` is written before the request is sent; the
+   * outcome (`started`, `exists`, `unknown`, `refused`) after the answer. Never a second purchase.
+   */
+  | { readonly type: "call_execution"; readonly callNumber: number; readonly outcome: "requested" | "started" | "exists" | "unknown" | "refused"; readonly idempotencyKey: string; readonly reason?: string }
   | { readonly type: "call_verdict"; readonly callNumber: number; readonly orderId: string; readonly verified: boolean; readonly unverifiedReason?: string; readonly routerStatus?: string };
 
 export type LedgerLine = LedgerEvent & { readonly at: string };
