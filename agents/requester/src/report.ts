@@ -322,7 +322,8 @@ function bar(label: string, valueText: string, width: number, tone: string): str
   return `<div class="meter"><div class="meter-head"><span>${label}</span><span>${valueText}</span></div><div class="track"><div class="fill ${tone}" style="width:${width.toFixed(1)}%"></div></div></div>`;
 }
 
-const STYLE = `
+/** The page style, shared with the task report of agent mode. */
+export const STYLE = `
 :root{color-scheme:light}
 *{box-sizing:border-box}
 body{margin:0;background:#f6f7f9;color:#14181f;font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}

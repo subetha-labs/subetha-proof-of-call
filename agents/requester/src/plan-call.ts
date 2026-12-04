@@ -6,7 +6,7 @@ import { deriveOrderId, HANDOFF_VERSION, parseMandate, type HandoffPackage, type
 import { privateDir, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
-import { checkQuote, expiryRefusal, precheck, type IntentFacts } from "./policy.js";
+import { checkQuote, expiryRefusal, precheck, profileOf, type IntentFacts } from "./policy.js";
 import type { Handover, PrivateQuote, RouterPort } from "./router.js";
 
 /** What the requester tells the human before it signs anything (requirements FR-D9). */
@@ -136,7 +136,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     const requestId = `dlg-${mandate.taskId}-${callNumber}-${Buffer.from(random(4)).toString("hex")}`;
 
     // 3. Quote. The Router reads the upstream price without paying.
-    const quoted = await deps.router.privateQuote({ profileId: mandate.profileId, requestId, intentB64: intentBytes.toString("base64") });
+    const quoted = await deps.router.privateQuote({ profileId: profileOf(mandate, api), requestId, intentB64: intentBytes.toString("base64") });
     if (!quoted.ok) {
       discard();
       appendLedger(ledgerFile, { type: "call_refused", reason: `quote_failed:${quoted.error}`, host: api.host, path: api.path }, now);

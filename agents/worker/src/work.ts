@@ -25,7 +25,16 @@ export interface WorkOptions {
   readonly skipApi?: boolean;
 }
 
-export type WorkResultOutcome = { readonly ok: true; readonly result: WorkResult; readonly resultFile: string } | { readonly ok: false; readonly stage: "input" | "session" | "prove"; readonly reason: string };
+export type WorkResultOutcome =
+  | { readonly ok: true; readonly result: WorkResult; readonly resultFile: string; /** The response bytes the worker read in its own session (agent mode gives them to the model). Never written by `work`. */ readonly response?: Buffer }
+  | { readonly ok: false; readonly stage: "input" | "session" | "prove"; readonly reason: string };
+
+/** What the worker accepted to do: a task id, the task in words, and the APIs a hand-off may name. */
+export interface AcceptedTask {
+  readonly taskId: string;
+  readonly instruction: string;
+  readonly apis: readonly ApiTarget[];
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -129,10 +138,18 @@ export function finalOrderMismatch(order: unknown, api: ApiTarget): "unreadable"
  * a call - success or failure - neither its private copy nor the copy in the shared hand-off directory remains.
  */
 export async function work(deps: WorkDeps, options: WorkOptions): Promise<WorkResultOutcome> {
-  const now = deps.now ?? Date.now;
-  const log = deps.log ?? (() => undefined);
   const task = parseTask(readJson(options.taskFile));
   if (!task.ok) return { ok: false, stage: "input", reason: `task_invalid:${task.reason}` };
+  return workOnCall(deps, { taskId: task.value.taskId, instruction: task.value.instruction, apis: [task.value.api] }, options);
+}
+
+/**
+ * The same steps for a task that may name several APIs (agent mode): the hand-off must be for one of them, and the
+ * final order is checked against that one.
+ */
+export async function workOnCall(deps: WorkDeps, accepted: AcceptedTask, options: Omit<WorkOptions, "taskFile">): Promise<WorkResultOutcome> {
+  const now = deps.now ?? Date.now;
+  const log = deps.log ?? (() => undefined);
   const handoff = parseHandoff(readJson(path.join(options.handoffCallDir, "handoff.json")));
   if (!handoff.ok) return { ok: false, stage: "input", reason: `handoff_invalid:${handoff.reason}` };
   const pkg = handoff.value;
@@ -141,12 +158,14 @@ export async function work(deps: WorkDeps, options: WorkOptions): Promise<WorkRe
 
   try {
     // The worker executes only the API named in the task it accepted.
-    if (pkg.taskId !== task.value.taskId || !sameApi(pkg.api, task.value.api)) return { ok: false, stage: "input", reason: "handoff_target_differs_from_task" };
+    const api = accepted.apis.find((entry) => sameApi(pkg.api, entry));
+    if (pkg.taskId !== accepted.taskId || api === undefined) return { ok: false, stage: "input", reason: "handoff_target_differs_from_task" };
+    const task = { value: { taskId: accepted.taskId, instruction: accepted.instruction, api } };
 
     const resultFile = path.join(options.handoffCallDir, "result.json");
-    const finish = (result: WorkResult): WorkResultOutcome => {
+    const finish = (result: WorkResult, response?: Buffer): WorkResultOutcome => {
       writePrivateJson(resultFile, result);
-      return { ok: true, result, resultFile };
+      return { ok: true, result, resultFile, ...(response === undefined ? {} : { response }) };
     };
 
     if (options.skipApi === true) {
@@ -194,7 +213,7 @@ export async function work(deps: WorkDeps, options: WorkOptions): Promise<WorkRe
     const payloadHex = isRecord(secret) && typeof secret["payload_hex"] === "string" && /^([0-9a-f]{2})*$/.test(secret["payload_hex"]) ? secret["payload_hex"] : undefined;
     const response = payloadHex === undefined ? undefined : Buffer.from(payloadHex, "hex");
     const text = response === undefined ? `Task "${task.value.instruction.slice(0, 120)}": the API was called; the response could not be read back.` : reportOf(task.value.instruction, pkg.api.host, pkg.api.path, response);
-    return finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, bundleFile: "bundle.json", deliverable: { text, ...(response === undefined ? {} : { responseSha256: sha256Hex(response) }) } });
+    return finish({ version: WORK_RESULT_VERSION, taskId: pkg.taskId, callNumber: pkg.callNumber, bundleFile: "bundle.json", deliverable: { text, ...(response === undefined ? {} : { responseSha256: sha256Hex(response) }) } }, response);
   } finally {
     // The bearer payment header does not outlive the worker's handling of this call, whatever the outcome: neither
     // the worker's private copy nor the copy in the shared hand-off directory. The requester keeps its own final

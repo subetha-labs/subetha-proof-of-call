@@ -8,19 +8,28 @@
  *   ledger     print the budget summary
  *   report     write a human-readable HTML report (from this home, or from an evidence file with --evidence)
  *
+ * Agent mode (specs/agent-mode.md): `mandate --apis-file` for several APIs, then
+ *   agent-task   write the task and the set of APIs the worker may ask for
+ *   serve-task   answer the worker's requests for paid calls, verify each call, decide the task verdict
+ *   verify-task  decide the task verdict again from this home
+ *   task-report  write the HTML page of the task
+ *
  * Secrets come from the environment only and are never printed (see router.ts for the variable names).
  */
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { MANDATE_VERSION, parseMandate, TASK_VERSION, type Trust } from "../../../packages/protocol/src/index.js";
+import { MANDATE_VERSION, parseAgentTask, parseMandate, TASK_VERSION, type TaskVerdict, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import { labFromEnv } from "../../../packages/runtime/src/lab.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { loadMandate, planCall } from "./plan-call.js";
 import { renderReport, reportInputFromEvidence, reportInputFromHome } from "./report.js";
 import { routerFromEnv } from "./router.js";
+import { agentTaskOf, serveTask, type AgentApiSpec } from "./serve-task.js";
+import { readTrace, renderTaskReport } from "./task-report.js";
+import { verifyTask } from "./task-verdict.js";
 import { verifyCall } from "./verify.js";
 
 function argOf(args: readonly string[], name: string): string | undefined {
@@ -61,7 +70,15 @@ async function main(): Promise<void> {
       process.stderr.write("requester: this home already has a mandate; use a new --home for a new task\n");
       process.exit(1);
     }
-    const target = targetOf(need(args, "api"));
+    // Agent mode: `--apis-file` names a JSON file with the allowed APIs (each with its own upstream terms and, if it
+    // differs from --profile, its Router profile). Otherwise one API is given by the flags, as before.
+    const apisFile = argOf(args, "apis-file");
+    const target = apisFile === undefined ? targetOf(need(args, "api")) : undefined;
+    const fromFile = apisFile === undefined ? undefined : readJson(path.resolve(apisFile), 256 * 1024);
+    if (apisFile !== undefined && !Array.isArray(fromFile)) {
+      process.stderr.write("requester: --apis-file must be a JSON array of allowed APIs\n");
+      process.exit(1);
+    }
     const now = Date.now();
     const doc = {
       version: MANDATE_VERSION,
@@ -69,7 +86,14 @@ async function main(): Promise<void> {
       worker: need(args, "worker"),
       profileId: need(args, "profile"),
       inbound: { network: need(args, "inbound-network"), asset: need(args, "inbound-asset") },
-      allow: [{ method: target.method, host: target.host, path: target.path, upstream: { protocol: "x402", network: need(args, "upstream-network"), asset: need(args, "upstream-asset"), payTo: need(args, "upstream-pay-to"), maxAmount: need(args, "upstream-max") } }],
+      allow:
+        target === undefined
+          ? (fromFile as unknown[]).map((entry) => {
+              // Only the fields of an allowed API are taken; `id` and `description` are for the task envelope.
+              const api = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+              return { method: api["method"], host: api["host"], path: api["path"], upstream: api["upstream"], ...(api["profileId"] === undefined ? {} : { profileId: api["profileId"] }) };
+            })
+          : [{ method: target.method, host: target.host, path: target.path, upstream: { protocol: "x402", network: need(args, "upstream-network"), asset: need(args, "upstream-asset"), payTo: need(args, "upstream-pay-to"), maxAmount: need(args, "upstream-max") } }],
       perCallMaxTotal: need(args, "per-call-max"),
       totalMax: need(args, "total-max"),
       maxCalls: Number(need(args, "max-calls")),
@@ -100,6 +124,54 @@ async function main(): Promise<void> {
     const task = { version: TASK_VERSION, taskId: mandate.taskId, instruction: need(args, "instruction"), api: { method: api.method, host: api.host, port: 443, path: api.path } };
     writePrivateJson(path.join(handoffDir, "task.json"), task);
     out({ written: path.join(handoffDir, "task.json"), task });
+    return;
+  }
+
+  if (command === "agent-task") {
+    // Agent mode: the task in words and the set of APIs the worker may ask for. No budget and no payment term.
+    const mandate = loadMandate(home);
+    if (mandate === undefined) {
+      process.stderr.write("requester: no valid mandate in this home\n");
+      process.exit(1);
+    }
+    const apisFile = argOf(args, "apis-file");
+    const raw = apisFile === undefined ? [] : readJson(path.resolve(apisFile), 256 * 1024);
+    const describe: AgentApiSpec[] = [];
+    for (const entry of Array.isArray(raw) ? raw : []) {
+      if (typeof entry === "object" && entry !== null) {
+        const api = entry as Record<string, unknown>;
+        if (typeof api["id"] === "string" && typeof api["description"] === "string" && typeof api["host"] === "string" && typeof api["path"] === "string") describe.push({ id: api["id"], description: api["description"], host: api["host"], path: api["path"] });
+      }
+    }
+    const task = parseAgentTask(agentTaskOf(mandate, need(args, "instruction"), describe));
+    if (!task.ok) {
+      process.stderr.write(`requester: invalid task: ${task.reason}\n`);
+      process.exit(1);
+    }
+    privateDir(handoffDir);
+    writePrivateJson(path.join(handoffDir, "agent-task.json"), task.value);
+    out({ written: path.join(handoffDir, "agent-task.json"), task: task.value });
+    return;
+  }
+
+  if (command === "verify-task") {
+    // Decides the task verdict again from this home and the worker's answer. Asks nobody.
+    const result = verifyTask({ home, handoffDir });
+    out(result.ok ? { verdict: result.verdict, file: result.file } : result);
+    if (!result.ok) process.exit(1);
+    return;
+  }
+
+  if (command === "task-report") {
+    const mandate = loadMandate(home);
+    const verdict = readJson(path.join(home, "task-verdict.json"), 1024 * 1024);
+    const task = parseAgentTask(readJson(path.join(handoffDir, "agent-task.json")));
+    if (mandate === undefined || verdict === undefined) {
+      process.stderr.write("requester: no mandate or no task verdict in this home (run serve-task or verify-task first)\n");
+      process.exit(1);
+    }
+    writeFileSync(path.resolve(need(args, "out")), renderTaskReport({ mandate, verdict: verdict as TaskVerdict, instruction: task.ok ? task.value.instruction : "", trace: readTrace(handoffDir) }), { mode: 0o644 });
+    out({ written: argOf(args, "out") });
     return;
   }
 
@@ -138,7 +210,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "plan-call" || command === "verify") {
+  if (command === "plan-call" || command === "verify" || command === "serve-task") {
     const lab = labFromEnv(env);
     if (!lab.ok) {
       process.stderr.write(`requester: ${lab.reason}\n`);
@@ -148,6 +220,22 @@ async function main(): Promise<void> {
     if (!router.ok) {
       process.stderr.write(`requester: ${router.reason}\n`);
       process.exit(1);
+    }
+    if (command === "serve-task") {
+      // Agent mode: answer the worker's requests for paid calls until it returns its answer, then decide the task.
+      const trust = (argOf(args, "trust") ?? "mozilla") as Trust;
+      if (trust !== "mozilla" && trust !== "lab-fixture-ca") {
+        process.stderr.write("requester: --trust must be mozilla or lab-fixture-ca\n");
+        process.exit(2);
+      }
+      const idle = Number(argOf(args, "idle-seconds") ?? "180");
+      const result = await serveTask(
+        { router: router.router, lab: lab.lab, log, onEvent: (event) => log(`requester: event ${JSON.stringify(event)}`) },
+        { home, handoffDir, trust, idleTimeoutMs: (Number.isFinite(idle) && idle > 0 ? idle : 180) * 1000 },
+      );
+      out(result.ok ? { ended: result.ended, verdict: result.verdict, file: result.verdictFile } : result);
+      if (!result.ok) process.exit(1);
+      return;
     }
     if (command === "plan-call") {
       const mandate = loadMandate(home);
@@ -174,7 +262,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  process.stderr.write("usage: requester <mandate|task|plan-call|verify|ledger|report> [--home DIR] [--handoff DIR] …\n");
+  process.stderr.write("usage: requester <mandate|task|plan-call|verify|ledger|report|agent-task|serve-task|verify-task|task-report> [--home DIR] [--handoff DIR] …\n");
   process.exit(2);
 }
 
