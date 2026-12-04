@@ -14,7 +14,8 @@
     "requester": "tsx agents/requester/src/cli.ts",
     "worker": "tsx agents/worker/src/cli.ts",
     "live": "tsx live/src/main.ts",
-    "requester-mcp": "tsx agents/requester-mcp/src/server.ts"
+    "requester-mcp": "tsx agents/requester-mcp/src/server.ts",
+    "worker-service": "tsx agents/worker-service/src/main.ts"
   },
   "devDependencies": {
     "@types/node": "22.19.0",

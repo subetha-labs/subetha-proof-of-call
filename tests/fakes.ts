@@ -4,7 +4,7 @@
  * where real secrets would be, so tests can assert where those values do and do not travel.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import type { Handover, PrivateQuote, RouterPort } from "../agents/requester/src/router.js";
@@ -44,11 +44,14 @@ export function fakeLab(): FakeLab {
         const dir = argAfter(args, "--payer-dir");
         mkdirSync(dir, { recursive: true });
         writeFileSync(path.join(dir, "secret.json"), JSON.stringify({ sk: CANARY.grumpkinSecret }));
-        writeFileSync(path.join(dir, "order.json"), JSON.stringify({ order_id: argAfter(args, "--order-id"), payer_pk: { x: "11".repeat(32), y: "22".repeat(32) }, curve: "grumpkin", target: { host: argAfter(args, "--host"), port: 443, path: argAfter(args, "--path") }, request: { framing: "phase5-get-public-v1", method: "GET" } }));
+        writeFileSync(path.join(dir, "order.json"), JSON.stringify({ order_id: argAfter(args, "--order-id"), payer_pk: { x: "11".repeat(32), y: "22".repeat(32) }, curve: "grumpkin", target: { host: argAfter(args, "--host"), port: 443, path: argAfter(args, "--path") }, request: { framing: "phase5-get-public-v1", method: "GET", content_type: "", body_len: 0, body_commitment_hex: "", executor_header: "", max_executor_value_len: 0 } }));
       } else if (command === "payer-finalize-order") {
         const header = JSON.parse(readFileSync(argAfter(args, "--payment-header-file"), "utf8")) as { name: string; value: string };
         const intent = JSON.parse(readFileSync(argAfter(args, "--intent"), "utf8")) as { order: Record<string, unknown> & { request: Record<string, unknown> } };
-        writeFileSync(argAfter(args, "--out"), JSON.stringify({ ...intent.order, request: { ...intent.order.request, payment_header: { name: header.name, value: header.value } } }));
+        // Like the real binary: pretty-printed, in the lab's struct order, and it refuses to overwrite (design 4.4, 14.1 C2).
+        const out = argAfter(args, "--out");
+        if (existsSync(out)) return { code: 1 };
+        writeFileSync(out, JSON.stringify({ ...intent.order, request: { ...intent.order.request, payment_header: { name: header.name, value: header.value } } }, null, 2));
       } else if (command === "executor-session") {
         const exec = argAfter(args, "--executor-dir");
         mkdirSync(path.join(exec, "private"), { recursive: true });

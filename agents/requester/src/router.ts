@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { privateKeyToAccount } from "viem/accounts";
+
 /**
  * The requester's view of the SubEtha Router (pre-existing work). Only the requester talks to the Router API.
  *
@@ -42,6 +44,12 @@ export interface RouterPort {
   status(paymentId: string, ownerKey: string): Promise<StatusResult>;
   /** Signs the inbound x402 payment for the approved offer with the requester's funding key. Never called for the worker. */
   signInbound(offer: unknown): Promise<string>;
+  /**
+   * EIP-191 `personal_sign` with the same funding key (witness design 7.3), key read at signing time only. Only ever
+   * called with a text R built from its own records (the execution request). Optional: absent on doubles that do not
+   * take part in the witness flow.
+   */
+  signPersonal?(text: string): Promise<string>;
   /** The intent envelope bytes for an order produced by the lab's `payer-keygen`. */
   envelopeBytes(order: unknown, outbound: { protocol: string; network: string; asset: string; payTo: string; maxAmount: string }, inbound: { network: string; asset: string; maxTotal: string }): Buffer;
 }
@@ -86,6 +94,16 @@ export async function fetchStatus(
   if (!isRecord(body) || typeof body["status"] !== "string") return { found: false, reason: "projection_malformed" };
   if (body["paymentId"] !== paymentId) return { found: false, reason: "payment_id_mismatch" };
   return { found: true, projection: body };
+}
+
+/**
+ * EIP-191 signature of `text` with a funding key given as 0x-prefixed 32-byte hex. The key is used for this one
+ * signature and not kept; errors never include it.
+ */
+export async function signPersonalWithKey(key: string | undefined, text: string): Promise<string> {
+  if (key === undefined || !/^0x[0-9a-fA-F]{64}$/.test(key)) throw new Error("SUBETHA_PAYER_PRIVATE_KEY is not set or not a 32-byte hex key");
+  const account = privateKeyToAccount(key as `0x${string}`);
+  return account.signMessage({ message: text });
 }
 
 /**
@@ -169,6 +187,9 @@ export async function routerFromEnv(env: Readonly<Record<string, string | undefi
         if (!Number.isSafeInteger(chainId)) throw new Error("the offer network is not an EVM chain");
         const payer = (createX402Payer as (privateKey: string) => { credentialFor(offer: unknown, chainId: number): Promise<string> })(key);
         return payer.credentialFor(offer, chainId);
+      },
+      async signPersonal(text) {
+        return signPersonalWithKey(env["SUBETHA_PAYER_PRIVATE_KEY"], text);
       },
       envelopeBytes(order, outbound, inbound) {
         return (envelopeBytesOf as (order: unknown, outbound: unknown, inbound: unknown) => Buffer)(order, outbound, inbound);
