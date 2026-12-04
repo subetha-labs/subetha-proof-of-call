@@ -26,7 +26,7 @@ function resultOf(result: ToolResult, guard: OutputGuard): { content: { type: "t
   return { content: [{ type: "text", text }], ...(result.ok ? {} : { isError: true }) };
 }
 
-function serverFor(tasks: AgentTasks, guard: OutputGuard, address: string): McpServer {
+function serverFor(tasks: AgentTasks, guard: OutputGuard, address: string, origin: string): McpServer {
   const server = new McpServer({ name: "subetha-proof-of-call-live", version: "0.1.0" }, { instructions: MCP_INSTRUCTIONS });
   server.registerTool(
     "start_task",
@@ -67,14 +67,17 @@ function serverFor(tasks: AgentTasks, guard: OutputGuard, address: string): McpS
           .describe("One entry per fact taken from an API response."),
       },
     },
-    async ({ taskId, answer, claims }) => resultOf(await tasks.finish(taskId, answer, claims), guard),
+    async ({ taskId, answer, claims }) => resultOf(await tasks.finish(taskId, answer, claims, origin), guard),
   );
   return server;
 }
 
 /** Handles one `POST /mcp`. `body` is the parsed JSON-RPC message. */
 export async function handleMcp(request: IncomingMessage, response: ServerResponse, body: unknown, deps: { readonly tasks: AgentTasks; readonly guard: OutputGuard; readonly address: string }): Promise<void> {
-  const server = serverFor(deps.tasks, deps.guard, deps.address);
+  // The host the caller used, shape-checked, for links in results when no public origin is configured.
+  const host = request.headers.host ?? "";
+  const origin = /^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : "";
+  const server = serverFor(deps.tasks, deps.guard, deps.address, origin);
   // Stateless mode is `sessionIdGenerator: undefined` in the SDK's documentation; its type does not allow an explicit
   // `undefined` under `exactOptionalPropertyTypes`, hence the cast.
   const options = { sessionIdGenerator: undefined, enableJsonResponse: true } as unknown as ConstructorParameters<typeof StreamableHTTPServerTransport>[0];

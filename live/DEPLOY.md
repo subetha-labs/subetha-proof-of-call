@@ -162,6 +162,7 @@ The service itself (all optional):
 | `LIVE_PUBLIC_ORIGIN` | empty | the public origin written into `/llms.txt` (e.g. `https://demo.example.org`) |
 | `LIVE_DATA_DIR` | `runtime/live` in the repository | records, reports, budget |
 | `LIVE_DISABLED` | unset | `1` = kill switch: no new run is accepted; old runs stay readable |
+| `LIVE_AGENT_TASKS` | on | `0` = no MCP endpoint (`/mcp`, `/tasks/...` answer 404). On, a visitor's own model can be the worker; tasks spend from the same budget |
 | `LIVE_DAILY_BUDGET_ATOMIC` | `600000` (0.6 test USDC) | paid runs stop for the UTC day at this spend |
 | `LIVE_LIFETIME_BUDGET_ATOMIC` | `3000000` (3 test USDC) | paid runs stop for good at this spend |
 | `LIVE_RUNS_PER_IP_PER_HOUR`, `LIVE_RUNS_PER_IP_PER_DAY` | `6`, `20` | per-address limits |

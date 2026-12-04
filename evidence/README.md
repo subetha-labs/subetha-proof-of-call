@@ -106,3 +106,11 @@ Base Sepolia, 2026-12-04 (UTC 06:25–06:28), after the demo Router's inbound fa
 | `testnet-own-facilitator-back-20261204T062717Z` (verified call only) | own again | `verified: true`, paymentId `c80fe550-2100-4838-8b29-6a035c6ff943` | inbound [`0xc5b2b4ad…0f61`](https://sepolia.basescan.org/tx/0xc5b2b4addc983ad26438a83943b06994e0699c1a83b74481e108184a7b560f61), upstream [`0xb6ed4c92…736c`](https://sepolia.basescan.org/tx/0xb6ed4c9292362f74238c48cdfbcd6b801e579a9d422eab1503c8b1f5fca6736c) |
 
 The preflight's facilitator check answered GO for both facilitators. Each switch is a stop of the demo Router by its pid and a start with the other start script. Finality was not checked.
+
+## agent-mode-20261204.json
+
+Agent mode (branch `agent-mode`, `specs/agent-mode.md`): three testnet tasks in which the worker chose among three
+paid APIs — a scripted worker, a language model through Claude Code on the owner's machine, and Claude Code as an MCP
+client of the live service ("bring your own agent"). 6 paid calls, all verified; every claim of every answer backed
+by a proven response; one request for an API outside the mandate refused before payment. The two task reports are
+`agent-mode-report-model-20261204.html` and `agent-mode-report-mcp-20261204.html`.

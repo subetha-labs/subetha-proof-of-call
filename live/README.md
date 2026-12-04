@@ -115,3 +115,27 @@ each child process is given, and that a timed-out tool takes its child processes
 
 Run on this repository's development machine on 2026-12-04 against a local Router on Base Sepolia: all three
 scenarios through the page and with `curl` as `/llms.txt` describes. It is **not deployed** to a public host yet.
+
+## Bring your own agent (MCP)
+
+`POST /mcp` is a remote MCP endpoint (Streamable HTTP, stateless, no authentication). A visitor's own model connects
+as an MCP client and plays the **worker**; this service plays the **requester**: it writes a mandate over three paid
+APIs, pays with the team's test funds for each call it approves, has each call witnessed by the Router's zkTLS
+Verifier, and checks the answer against the responses it decrypted itself. The visitor's model never receives a key,
+a token or a payment header. Turn it off with `LIVE_AGENT_TASKS=0`.
+
+| Client | How to connect |
+|---|---|
+| Claude Code | `claude mcp add --transport http proof-of-call <origin>/mcp` (checked with Claude Code 2.1.334) |
+| Claude (web or desktop, Pro or Max) | Customize → Connectors → "+ Add" → "Add custom connector", paste `<origin>/mcp` (steps as in Anthropic's help article; not run by us) |
+| ChatGPT and other MCP clients | add a remote MCP server with `<origin>/mcp` (not run by us) |
+
+Then ask the model, for example: "Use the proof-of-call tools: start a task, do it, and show me the report link."
+
+Tools: `start_task(task?)`, `call_paid_api(taskId, apiId | url)`, `finish(taskId, answer, claims[])`. A finished task
+is at `/tasks/<taskId>` (JSON) and `/tasks/<taskId>/report` (page). Tasks share the queue pacing, the per-address
+rate limit and the daily and lifetime budget of the scenario runs; a task reserves its whole mandate cap (24,000 at
+today's prices) and returns what it did not spend. A paid call takes about 20 seconds; some MCP clients time out a
+tool call after 60 seconds, which a call that has to wait for the Router's limits can exceed.
+
+Specification: `specs/agent-mode.md`. Test: `tests/live-mcp.test.ts` (the official MCP client SDK against this server).

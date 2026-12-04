@@ -180,7 +180,9 @@ describe("a visitor's own agent as the worker, over MCP", () => {
     expect(finished.value).toMatchObject({ decided: true, grounding: "partial", summary: { paidCalls: 2, verifiedCalls: 2, claims: 3, backedClaims: 2, spent: "22000" }, unbackedNumbers: ["9999.5"] });
     expect(finished.value.claims.map((claim: { status: string }) => claim.status)).toEqual(["backed", "backed", "quote_not_in_response"]);
     expect(finished.value.calls.map((call: { outcome: string }) => call.outcome)).toEqual(["verified", "refused_before_payment", "verified"]);
-    expect(finished.value.reportUrl).toBe(`/tasks/${taskId}/report`);
+    // No public origin is configured in this test: the links use the host the client reached.
+    expect(finished.value.reportUrl).toBe(`${base}/tasks/${taskId}/report`);
+    expect(started.value.mandate.note).toContain("Router's fee");
 
     // The record and the report are served; the private working files are gone; nothing carries a secret.
     const record = await (await fetch(`${base}/tasks/${taskId}`)).json();

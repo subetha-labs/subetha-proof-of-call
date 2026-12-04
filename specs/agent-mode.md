@@ -164,3 +164,25 @@ Scripted worker, test doubles for the Router and the lab binary: an honest run o
 a request for an API outside the mandate; a fabricated value; a claim that cites a call that never happened; an answer
 from memory with no call; the budget running out mid-task; a call that comes back unverified; a hostile API response;
 quote and token tricks. Existing tests stay as they are.
+
+## 9. Implementation notes (2026-12-04)
+
+Built on branch `agent-mode` as specified, with these points decided during the work:
+
+- **One loop for every model provider.** `claude-cli` and `anthropic-api` both answer with one JSON action per turn
+  (`agents/worker/src/brains.ts`); the API provider uses structured output with the same schema instead of native
+  tool use, so there is one loop and one parser to test.
+- **Quotes are whole JSON values.** The first rule (whole token anywhere in the response) let text planted inside a
+  string value back a claim; the rule in section 3 replaced it, and the JSON path is recorded and shown.
+- **Per-API Router profile** (`AllowedApi.profileId`): the three APIs sit on two Router profiles.
+- **Bring your own agent** (`live/src/agent-tasks.ts`, `live/src/mcp.ts`): `POST /mcp`, Streamable HTTP, stateless,
+  JSON answers, three tools with fixed text. A task reserves its whole mandate cap from the service's budget and is
+  settled to the requester's ledger when it finishes or after 10 minutes.
+- **Not built:** a typed-task mode on the web page with a model on the server. The page keeps the three fixed
+  scenarios and gains the "bring your own agent" section; with MCP the hosted service needs no model API key.
+- **Not run:** the `anthropic-api` provider against the real API (no key was configured); claude.ai and ChatGPT as
+  MCP clients; any public deployment.
+
+Live runs on Base Sepolia are recorded in `evidence/agent-mode-20261204.json` (scripted worker, a model through
+Claude Code on the owner's machine, and Claude Code as an MCP client of the live service): 6 paid calls, 6 verified,
+every claim backed in all three.

@@ -241,7 +241,7 @@ export class AgentTasks {
         taskId: id,
         task: text,
         apis: this.apisView(),
-        mandate: { maxPaidCalls: TASK_MAX_CALLS, totalCap: reserved.toString(), asset: "test USDC on Base Sepolia (smallest unit, 6 decimals)", expiresInSeconds: Math.floor(TASK_TTL_MS / 1000) },
+        mandate: { maxPaidCalls: TASK_MAX_CALLS, totalCap: reserved.toString(), asset: "test USDC on Base Sepolia (smallest unit, 6 decimals)", expiresInSeconds: Math.floor(TASK_TTL_MS / 1000), note: "price is what the API charges for one call. The requester pays that plus the Router's fee (about 1000 per call), so a call's `paid` is a little more than its price." },
         rules: TASK_RULES,
       },
     };
@@ -338,7 +338,8 @@ export class AgentTasks {
     });
   }
 
-  async finish(taskId: unknown, answer: unknown, claims: unknown): Promise<ToolResult> {
+  /** `origin`: where the caller reached this service, for the links of the result when no public origin is configured. */
+  async finish(taskId: unknown, answer: unknown, claims: unknown, callerOrigin = ""): Promise<ToolResult> {
     const task = this.#taskOf(taskId);
     if (task === undefined) return { ok: false, error: "unknown_task", detail: "No open task with this id." };
     const cleanClaims: { text: string; callNumber: number; quote: string }[] = [];
@@ -359,7 +360,7 @@ export class AgentTasks {
     const consumed = match(summary["consumed"], DIGITS);
     // The requester's ledger is the authority on what was spent.
     if (consumed !== undefined) task.spent = BigInt(consumed);
-    const origin = this.#deps.config.publicOrigin;
+    const origin = this.#deps.config.publicOrigin || callerOrigin;
     const record = {
       taskId: task.id,
       task: task.instruction,
