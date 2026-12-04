@@ -304,6 +304,15 @@ describe("the quote rule", () => {
     expect(jsonLeaves('{"a":"q\\"uote","n":null}')).toEqual([{ path: "a", text: 'q"uote' }, { path: "n", text: "null" }]);
   });
 
+  it("a number of the answer counts as present whatever its sign; a claim's quote does not", () => {
+    const mandate = setUp();
+    const calls = [{ callNumber: 1, api: { method: "GET" as const, host: "api.example.com", port: 443 as const, path: "/v1/eth/snapshot" }, paymentId: "pay-1", total: "11000", verified: true, unverifiedReason: null, response: Buffer.from(ETH_RESPONSE) }];
+    const answer = { version: "subetha-agent-answer-v1" as const, taskId: "task-1", answer: "ETH fell 2.54% (40.5 in absolute terms) to 1548.2; I expect 9999.5 next.", claims: [{ text: "ETH fell 2.54%", callNumber: 1, quote: "2.54" }] };
+    const verdict = decideTaskVerdict({ mandate, ledger: [], calls, answer });
+    expect(verdict.unbackedNumbers).toEqual(["9999.5"]);
+    expect(verdict.claims.map((claim) => claim.status)).toEqual(["quote_not_in_response"]);
+  });
+
   it("finds the standalone numbers of a text", () => {
     expect(numbersIn("ETH is 1548.2 (24h change -2.54%), 2 APIs, call 12, volume 2497496284.76").sort()).toEqual(["1548.2", "2.54", "2497496284.76"]);
     expect(numbersIn("v1 x402 sha256 abc123")).toEqual([]);

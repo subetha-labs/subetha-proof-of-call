@@ -60,7 +60,8 @@ A task verdict is three separate statements. None of them takes a statement of t
    - `quote` occurs literally in `text`.
    Otherwise the claim is shown with the reason it is not backed. In addition, every number written in the answer or
    in a claim (three or more characters, not attached to a letter) that appears in no verified response is listed as
-   an **unbacked number**. The answer's free text is shown as the worker's own words.
+   an **unbacked number**. This check ignores the sign ("fell 1.60%" for a response's `-1.60` is fine); a claim's
+   quote does not. The answer's free text is shown as the worker's own words.
 
    Grounding is `full` when there is at least one claim, every claim is backed, there is no unbacked number and every
    paid call is verified; `none` when no claim is backed; `partial` otherwise.

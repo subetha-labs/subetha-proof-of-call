@@ -198,7 +198,9 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
   const claims = (answer?.claims ?? []).map((claim) => ({ ...claim, ...statusOf(claim, byNumber) }));
   const verifiedText = input.calls.filter((call) => call.verified && call.response !== undefined).map((call) => call.response!.toString("utf8"));
   const written = answer === undefined ? [] : numbersIn([answer.answer, ...answer.claims.map((claim) => claim.text)].join("\n"));
-  const unbackedNumbers = written.filter((value) => !verifiedText.some((text) => occursAsToken(text, value)));
+  // A number counts as present whatever its sign: "fell 1.60%" is a fair way to state a response's "-1.60". (Claims
+  // are stricter: a claim's quote must be the value exactly, sign included.)
+  const unbackedNumbers = written.filter((value) => !verifiedText.some((text) => occursAsToken(text, value) || occursAsToken(text, `-${value}`) || occursAsToken(text, `+${value}`)));
   const summary = summarize(input.ledger);
   const verifiedCalls = input.calls.filter((call) => call.verified).length;
   const backedClaims = claims.filter((claim) => claim.status === "backed").length;
