@@ -1,7 +1,8 @@
 import { appendFileSync, existsSync } from "node:fs";
 import path from "node:path";
 
-import { AGENT_ANSWER_VERSION, CALL_REQUEST_VERSION, parseAgentTask, parseCallReply, type AgentAnswer, type AgentApi, type AnswerClaim, type ApiTarget } from "../../../packages/protocol/src/index.js";
+import { AGENT_ANSWER_VERSION, CALL_REQUEST_VERSION, parseAgentTask, parseCallReply, type AgentAnswer, type AnswerClaim, type ApiTarget } from "../../../packages/protocol/src/index.js";
+import type { CallPort } from "../../../packages/protocol/src/witness.js";
 import { privateDir, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { workOnCall } from "./work.js";
@@ -20,9 +21,24 @@ export type CallOutcome =
   | { readonly ok: true; readonly callNumber: number; readonly apiId: string; readonly responseText: string }
   | { readonly ok: false; readonly reason: string; readonly callNumber?: number };
 
+/**
+ * An API as a brain sees it. In the local flow the task names the target (method, host, path); in the witness flow
+ * (design 9) the task carries only an id and a description, and the target stays with the requester.
+ */
+export interface BrainApi {
+  readonly id: string;
+  readonly description: string;
+  readonly method?: ApiTarget["method"];
+  readonly host?: string;
+  readonly port?: number;
+  readonly path?: string;
+}
+
+export type { CallPort };
+
 export interface BrainContext {
   readonly instruction: string;
-  readonly apis: readonly AgentApi[];
+  readonly apis: readonly BrainApi[];
   readonly maxCalls: number;
   /** Ask for one paid call to an API of the task, by id. */
   callApi(apiId: string): Promise<CallOutcome>;
@@ -30,6 +46,8 @@ export interface BrainContext {
   callTarget(target: ApiTarget): Promise<CallOutcome>;
   /** One line of the worker's own story of what it is doing. Shown as the worker's words, never trusted. */
   note(line: string): void;
+  /** Set by the worker service: once aborted (task closed, wall time, shutdown) a brain starts no further turn. */
+  readonly signal?: AbortSignal;
 }
 
 export interface Brain {
@@ -114,16 +132,20 @@ export async function runAgent(deps: AgentDeps, options: AgentOptions): Promise<
     return { ok: true, callNumber, apiId, responseText: responseTextOf(done.response) };
   };
 
-  const context: BrainContext = {
-    instruction: task.value.instruction,
-    apis: task.value.apis,
-    maxCalls: task.value.maxCalls,
+  // The file-based `CallPort` (design 9): the local flow's existing code path.
+  const filePort: CallPort = {
     async callApi(apiId) {
       const api = task.value.apis.find((entry) => entry.id === apiId);
       // An id the task does not have never becomes a request: the brain is told so and no file is written.
       if (api === undefined) return { ok: false, reason: "unknown_api_id" };
       return callTarget({ method: api.method, host: api.host, port: api.port, path: api.path }, api.id);
     },
+  };
+  const context: BrainContext = {
+    instruction: task.value.instruction,
+    apis: task.value.apis,
+    maxCalls: task.value.maxCalls,
+    callApi: (apiId) => filePort.callApi(apiId),
     callTarget: (target) => callTarget(target, "other"),
     note,
   };
@@ -145,6 +167,39 @@ export async function runAgent(deps: AgentDeps, options: AgentOptions): Promise<
   const answerFile = path.join(options.handoffDir, "answer.json");
   writePrivateJson(answerFile, answer);
   return { ok: true, answer, answerFile, requests: seq };
+}
+
+/**
+ * Runs a brain against a `CallPort` instead of hand-off files (design 9, the worker service). Arbitrary targets are
+ * never offered: `callTarget` answers `unknown_api_id` without asking anyone. A throwing brain gets the same fixed
+ * line as in `runAgent`. The result is unsanitized; the caller cleans and bounds it before signing.
+ */
+export async function runBrainWithPort(
+  brain: Brain,
+  task: { readonly instruction: string; readonly apis: readonly BrainApi[]; readonly maxCalls: number },
+  port: CallPort,
+  note: (line: string) => void = () => undefined,
+  signal?: AbortSignal,
+): Promise<{ readonly answer: string; readonly claims: readonly AnswerClaim[] }> {
+  const context: BrainContext = {
+    instruction: task.instruction,
+    apis: task.apis,
+    maxCalls: task.maxCalls,
+    callApi: async (apiId) => {
+      if (signal?.aborted === true) return { ok: false, reason: "task_closed" };
+      if (!task.apis.some((api) => api.id === apiId)) return { ok: false, reason: "unknown_api_id" };
+      return port.callApi(apiId);
+    },
+    callTarget: async () => ({ ok: false, reason: "unknown_api_id" }),
+    note,
+    ...(signal === undefined ? {} : { signal }),
+  };
+  try {
+    return await brain.run(context);
+  } catch {
+    // Error text of a model client can carry request details: a fixed line only.
+    return { answer: "The worker could not finish the task.", claims: [] };
+  }
 }
 
 /** One step of a scripted brain. */
