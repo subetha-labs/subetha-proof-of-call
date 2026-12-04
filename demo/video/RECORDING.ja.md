@@ -58,16 +58,34 @@ export DEMO_PROFILE=priv-a-x402-get
 export DEMO_API_HOST=provider-x402-base.subethalabs.com
 export DEMO_API_PATH=/v1/eth/snapshot
 export DEMO_UPSTREAM_PAY_TO=0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1
+export DEMO_UPSTREAM_MAX=10000
+export DEMO_PER_CALL_MAX=11000
+export DEMO_TOTAL_MAX=30000
+export DEMO_INBOUND_FACILITATOR_URL=https://facilitator.payai.network
+export DEMO_ROUTER_OUTBOUND_ADDRESS=0x8763Ce96FFacE4C7A92D40B049704632785b2b19
 ```
 
-`DEMO_PROFILE` の値は Router の記録からの推定で、この手順ではまだ流していない。違っていれば Router が署名の前に断り、支払いは起きない。
+下の 5 行は、録画の前の確認（preflight）が読む値。
 
 ### 動作の確認
 
-- ローカルの Router が動いていること（`curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8510/health` が `401` を返せば起動している）。
-- requester の test ウォレットに、1 テイクぶんの test USDC があること（下の表）。
-- 支払いの範囲を [REHEARSAL.md](REHEARSAL.md) に書き足してから始める。
-- 本番の録画の直前に、録画なしで 1 テイク流す。受信の決済は第三者の facilitator を通るので、そこが止まっていると `plan-call` が通らない。
+1. 支払いの範囲を [REHEARSAL.md](REHEARSAL.md) に書き足す。
+2. requester の端末で preflight を流す（支払いは起きない。手元の `runtime/<名前>` に試験用の鍵とログを作るだけ。`<名前>` は毎回新しくする）。`preflight: GO` の行が出て、最後の JSON が `"ok":true` で、コマンドが成功で終わっていれば進む。`NO-GO` の行が 1 つでもあれば理由が出るので、録画を始めない。Router、API の 402、上限、時計、requester と Router の残高、受信の決済の facilitator を確かめている。
+
+   ```sh
+   npx tsx demo/preflight.ts runtime/<名前> --live
+   ```
+
+3. 録画なしで 1 テイク流し、`verified: true` と `verified: false` を見る。
+4. **3 分待ってから**録画を始める。
+
+### Router の上限（守らないと断られる）
+
+- Router への見積もり（quote）は、同じ呼び出し元から、同じ分（時計の分）に 3 回まで。1 テイクで 2 回使う（D3 と D6 の `plan-call`。D2 は手元の検査で断られるので数えない）。
+- zkTLS のセッションは同時に 2 つまで。API を呼ばない worker の呼び出し（D6）は、セッションを 180 秒持ち続ける。
+- だから、**テイクとテイクの間は 3 分あける**（リハーサルの後も同じ）。2 つのテイクを同時に流さない。
+- 断られたときの表示は 2 通り。`rate_limited` は署名の前で、支払いは起きていない。`private_capacity` は署名の後だが、Router は決済せず、資金は動かない。どちらも 3 分待ってから新しい `<run>` でやり直す。
+- 失敗の場面ごとの「何が見えるか・支払ったか・どう戻すか」は [../RELIABILITY.md](../RELIABILITY.md) にある。
 
 | API | 1 回の呼び出し | 1 テイク（2 回） | mandate の値 |
 |---|---|---|---|

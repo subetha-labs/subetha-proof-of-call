@@ -44,14 +44,37 @@ Also measured, read-only: `curl https://router.subethalabs.com/x402/v1/handover`
 
 ### What the times mean for the script
 
-Every terminal scene finishes on screen well inside the time its narration takes (the longest wait is about 4.5 s; the shortest narration of a paid scene is about 13 s). So the voice decides the length of every scene, no wait needs cutting, and nothing needs speeding up. The planned total is 3:35 at the author's measured reading pace.
+Every terminal scene finishes on screen well inside the time its narration takes (the longest wait is about 4.5 s; the shortest narration of a paid scene is about 13 s). So the voice decides the length of every scene, no wait needs cutting, and nothing needs speeding up. The planned total is 3:39 at the author's measured reading pace.
 
 ## Take 2 — scope note (written before the take)
 
 Second of the three takes in the scope above, against the own provider `GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot`: at most 2 paid calls of 0.011 test USDC each (API price 0.01 + Router fee 0.001), mandate caps 11000 per call and 30000 in total. Paid by the requester's test wallet to the local demo Router; the Router pays the provider's recipient `0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1`.
 
+## Take 2 — 2026-12-04 06:20 UTC, the own provider
+
+Before the take: `npx tsx demo/preflight.ts <scratch dir> --live` printed `GO` on every check and `preflight: GO` (Router up and the profile listed, the API's 402 asks 10000 to the mandated recipient, caps, clock, both balances, the inbound facilitator). Then the commands of [RECORDING.ja.md](RECORDING.ja.md) as written, with the worker's report text of commit `41906c0` (it quotes values of the response).
+
+| Scene | Result on screen | Machine time |
+|---|---|---|
+| D1 | `MANDATE created`: `GET provider-x402-base.subethalabs.com/v1/eth/snapshot`, at most 0.011 test USDC per call, 0.03 in total, 3 calls; `TASK written for the worker`: "Get the ETH mark price from the specified API and report it in one line." | 0.5 s and 0.4 s |
+| D2 | `refused before any payment: api_not_allowed`; `payment signed: no` | 0.9 s |
+| D3 | `CALL 1 paid and handed over`, 0.011 test USDC (API price 0.01 + Router fee 0.001); the hand-off directory holds `handoff.json` and `order_final.json` | about 4 s |
+| D4 | `proof bundle: bundle.json`; report: "… answered markPx = 1556.7, prevDayPx = 1603.5, dayNtlVlm = 2566910974.9324817657, change24h.absolute = -46.8, change24h.percent = -2.91." (seven rows at this width) | 4.6 s |
+| D5 | `call 1 VERIFIED`; `verified: true`, `delivered_private`, every check `yes` | 4.7 s |
+| D6 | `CALL 2 paid and handed over` (3.8 s); `proof bundle: none`, "done (the API was not called)" (0.4 s); `call 2 UNVERIFIED (no_bundle)`, `verified: false` (0.6 s); ledger: calls paid 2 of 3, calls proven 1, spent 0.022 of 0.03 test USDC (0.4 s) | about 5 s in all |
+| R1 | `requester report` wrote the page; `txlinks 1` printed the two links below | under 1 s |
+
+Transactions (Base Sepolia; finality not checked):
+
+- Call 1, requester to Router: [`0xb868c7d5…f77d`](https://sepolia.basescan.org/tx/0xb868c7d557a5e67a240054922918956698cb3fbfd7fad932b85d3fb0027cf77d)
+- Call 1, Router to the API: [`0x8cb8f743…4697`](https://sepolia.basescan.org/tx/0x8cb8f7433720d78c0f9b5a962317570c66b1ef46125f91bbb524e6844bc14697)
+- Call 2, requester to Router: [`0xc3965898…8c2a`](https://sepolia.basescan.org/tx/0xc3965898995fcde495824ec6c6d3b902f56eb2a7d2a483bf824322901a428c2a)
+
+Spent in this take: 0.022 test USDC by the requester (calls 3 and 4 of the 6 in the scope).
+
+Times from the reliability runs of the same day ([../RELIABILITY.md](../RELIABILITY.md), `evidence/reliability-20261204.json`): the longest single step seen was 7.7 s. Plan for 8 s per step; every terminal scene is longer than that.
+
 ## Not rehearsed yet
 
-- The own provider (`provider-x402-base.subethalabs.com/v1/eth/snapshot`) with these commands, including the worker that skips the API. Its verified call is on record from the launcher (`evidence/testnet-own-provider-20261204T051146Z.json`).
 - The live `node buy.mjs buy` of scene H1 (a purchase on the public Router). Its record is the example-client run in `evidence/README.md` (router 200 in about 4.5 s).
 - The assembly script (`build.py`) was run end to end with placeholder inputs only (a tone and a test pattern): it produced a 1920×1080, 30 fps video of 3:35 with burned-in subtitles. It has not been run with real recordings.

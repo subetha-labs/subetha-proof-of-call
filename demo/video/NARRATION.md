@@ -2,7 +2,7 @@
 
 The same lines as [../VIDEO-SCRIPT.md](../VIDEO-SCRIPT.md), one scene per block, each with a Japanese gloss for the reader. Read the English lines only. Leave about two seconds of silence between scenes.
 
-399 words. At about 1.95 words per second this is close to 3 minutes 25 seconds of speech.
+406 words. At about 1.95 words per second this is close to 3 minutes 30 seconds of speech.
 
 ---
 
@@ -26,9 +26,9 @@ The same lines as [../VIDEO-SCRIPT.md](../VIDEO-SCRIPT.md), one scene per block,
 
 ## D1 — the mandate
 
-> On the left is the requester. Its mandate allows one API, with a cap per call, a cap in total, and three calls in fifteen minutes.
+> On the left is the requester. Its mandate allows one API, with a cap per call, a cap in total, and three calls in fifteen minutes. The task: report the ETH mark price.
 
-*左が requester です。mandate が許すのは 1 つの API で、1 回あたりの上限、合計の上限、15 分のうちに 3 回まで、と決めています。*
+*左が requester です。mandate が許すのは 1 つの API で、1 回あたりの上限、合計の上限、15 分のうちに 3 回まで、と決めています。task は、ETH の mark price を報告することです。*
 
 ## D2 — the refused call
 
@@ -44,9 +44,9 @@ The same lines as [../VIDEO-SCRIPT.md](../VIDEO-SCRIPT.md), one scene per block,
 
 ## D4 — the worker
 
-> On the right is the worker. It calls the API through the Verifier, produces a zkTLS proof of that session, and writes its report.
+> On the right is the worker. It calls the API through the Verifier, produces a zkTLS proof of that session, and reports the price.
 
-*右が worker です。Verifier を通して API を呼び、そのセッションの zkTLS の証明を作り、報告を書きます。*
+*右が worker です。Verifier を通して API を呼び、そのセッションの zkTLS の証明を作り、価格を報告します。*
 
 ## D5 — the verdict
 
