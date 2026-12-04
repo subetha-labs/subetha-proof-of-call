@@ -10,7 +10,8 @@ Everything recorded lives in demo/video/takes/ (not tracked):
     takes/out/                  the result: proof-of-call-demo.mp4, subtitles-en.srt, qa.json
 
 `split` cuts one or more voice recordings at the silences between scenes (about two seconds) and writes one file
-per scene, in the order of demo/video/NARRATION.md. It prints each scene's length so that a wrong cut is visible.
+per scene, in the order of the narration sheet (demo/video/NARRATION.md, or the file named by VIDEO_NARRATION,
+for example VIDEO_NARRATION=NARRATION-v2.md). It prints each scene's length so that a wrong cut is visible.
 
 `build` makes one video segment per scene and joins them:
     card scene   the card is shown for as long as the voice of that scene lasts
@@ -38,7 +39,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TAKES = Path(os.environ.get("VIDEO_TAKES_DIR", HERE / "takes")).resolve()  # the override is for testing this script
 OUT = TAKES / "out"
-SCENES = ["C1", "C2", "C3", "D1", "D2", "D3", "D4", "D5", "D6", "R1", "C4", "H1", "C5"]
+# The narration sheet decides the scenes and their order. VIDEO_NARRATION=NARRATION-v2.md selects the second version.
+NARRATION_FILE = HERE / os.environ.get("VIDEO_NARRATION", "NARRATION.md")
 WIDTH, HEIGHT, FPS, RATE = 1920, 1080, 30, 48000
 LEAD, TAIL = 0.30, 0.45  # silence before and after the voice of a scene, in seconds
 
@@ -56,15 +58,19 @@ def duration(path):
 
 
 def narration():
-    """Scene id -> the English lines of NARRATION.md."""
-    text = (HERE / "NARRATION.md").read_text()
-    blocks = re.split(r"(?m)^## ([A-Z]\d) — .*$", text)
+    """Scene id -> the English lines of the narration sheet, in script order."""
+    text = NARRATION_FILE.read_text()
+    blocks = re.split(r"(?m)^## ([A-Z]\d+) — .*$", text)
     lines = {}
     for i in range(1, len(blocks), 2):
         quoted = [line[2:].strip() for line in blocks[i + 1].splitlines() if line.startswith("> ")]
+        assert quoted and blocks[i] not in lines, blocks[i]
         lines[blocks[i]] = " ".join(quoted)
-    assert list(lines) == SCENES, list(lines)
+    assert lines, f"no scenes found in {NARRATION_FILE.name}"
     return lines
+
+
+SCENES = list(narration())
 
 
 def split(files):
