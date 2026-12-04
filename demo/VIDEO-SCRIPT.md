@@ -18,9 +18,24 @@ Before recording: the Router is running with a private profile; both terminals h
 
 Keep on screen at least once: a refused call, a verified verdict, and an unverified verdict. Do not show any terminal with environment variables printed.
 
+## Commands on screen
+
+Names as they are now: the project is **SubEtha Proof of Call**, the tools are `npm run requester -- …` and `npm run worker -- …`, and the shared directory is `AGENT_HANDOFF_DIR` (the requester also has `AGENT_REQUESTER_HOME`, the worker `AGENT_WORKER_HOME`). Set the variables before recording, off camera.
+
+| Row | Terminal | Command |
+|---|---|---|
+| 0:40 | left | `npm run requester -- mandate --task demo-1 --worker agent-b --profile "$DEMO_PROFILE" --api "GET:${DEMO_API_HOST}${DEMO_API_PATH}" … --upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3 --ttl-seconds 900` (full line in `demo/README.md`), then `npm run requester -- task --instruction "…"` |
+| 1:00 | left | `npm run requester -- plan-call --api "GET:not-allowed.example.com/v1/anything"` |
+| 1:20 | left | `npm run requester -- plan-call`, then `ls "$AGENT_HANDOFF_DIR"` |
+| 1:50 | right | `npm run worker -- work --call 1` |
+| 2:20 | left | `npm run requester -- verify --call 1` |
+| 2:50 | left, right, left | `npm run requester -- plan-call` / `npm run worker -- work --call 2 --skip-api` / `npm run requester -- verify --call 2`, then `npm run requester -- ledger` |
+
+A dry run without narration is one command, `demo/run-testnet.sh`; it prints the same steps in one terminal. Use it to rehearse, and record the two-terminal version.
+
 ## Values that worked on testnet (2026-12-04)
 
-The run recorded in `evidence/testnet-20261204-proof-of-call.json` used the third-party test API `GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello` (0.001 USDC) with `--upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3`. Each call costs the requester 0.002 test USDC, including the cheating-worker call.
+The latest full run of this sequence is `evidence/testnet-full-20261204T040842Z.json` (refused call, verified call, unverified call; about 30 s of machine time in total). The run recorded in `evidence/testnet-20261204-proof-of-call.json` used the third-party test API `GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello` (0.001 USDC) with `--upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3`. Each call costs the requester 0.002 test USDC, including the cheating-worker call.
 
 Timings to plan the recording around: `plan-call` about 4 s, `work` about 5 s, `verify` about 4 s. After the cheating-worker call the Router keeps the session open until its deadline (3 minutes); `verify --call 2` already prints `unverified (no_bundle)` before that, so there is no need to wait on camera.
 

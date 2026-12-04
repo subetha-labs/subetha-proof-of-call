@@ -29,7 +29,7 @@ demo/run-testnet.sh    # Base Sepolia test USDC, public PKI; real testnet transf
 
 Both run the same steps ([run-demo.sh](run-demo.sh)) and write the verdicts and the budget summary to `evidence/`. The script starts the worker with an **empty environment** except the two lab variables, so the worker process has no Router credentials and no funding key.
 
-The steps below were run by hand on Base Sepolia on 2026-12-04 (see `evidence/testnet-20261204-proof-of-call.json`). `run-demo.sh` wraps the same commands. The launcher `demo/run-testnet.sh` was run end to end on Base Sepolia on 2026-12-04 with `DEMO_SECOND_CALL=0` and only `SUBETHA_ZKTLS_LAB_DIR` set for the lab (see `evidence/testnet-rerun-20261204T033448Z.json`); its cheating-worker branch and `demo/run-local.sh` have not been run.
+The steps below were run by hand on Base Sepolia on 2026-12-04 (see `evidence/testnet-20261204-proof-of-call.json`). `run-demo.sh` wraps the same commands. The launcher `demo/run-testnet.sh` was run end to end on Base Sepolia on 2026-12-04 with `DEMO_SECOND_CALL=0` and only `SUBETHA_ZKTLS_LAB_DIR` set for the lab (see `evidence/testnet-rerun-20261204T033448Z.json`); the full sequence with the cheating-worker branch ran afterwards (`evidence/testnet-full-20261204T040842Z.json`). `demo/run-local.sh` has not been run.
 
 ### What the testnet run needs besides the variables
 

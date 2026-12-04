@@ -25,7 +25,10 @@ The Router's credential-handover entry was specified and built in the Router rep
 | `router-credential-handover/reviews/ch-req-review1..5(-prompt).md` | Five rounds of independent requirements review (Codex CLI, `gpt-6-astra`): prompts and outputs |
 | `router-credential-handover/reviews/ch-design-review1..4(-prompt).md` | Four rounds of design review: prompts and outputs |
 | `router-credential-handover/reviews/ch-tasks-review1(-prompt).md` | Task breakdown review |
+| `router-credential-handover/credential-handover-tasks.md` | Task breakdown v1.1 with the execution record (commits per task, test results, review outcomes) |
+| `router-credential-handover/credential-handover-acceptance.md` | How to try the entry locally, the buyer's response table, the recipient rule, and the record of the testnet USDC purchase |
 | `router-credential-handover/reviews/ch-impl-review1(-prompt).md` | Implementation review 1 (config, store, vault, adapters, rail) |
+| `router-credential-handover/reviews/ch-impl-review2(-prompt).md` | Implementation review 2 (core, HTTP, composition, wire tests): REVISE with three findings; two applied, one declined with the reason recorded in the tasks document |
 | `router-credential-handover/reviews/impl-brief.md` | The brief given to the implementation agents |
 
 Local absolute paths in these copies were replaced by `<router-repo>` or `<local-path>`; nothing else was edited.

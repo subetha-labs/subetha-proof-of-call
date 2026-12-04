@@ -78,7 +78,7 @@ Whether Continuity-track projects are eligible for each partner prize is **unver
 
 - [ ] Track selected on the dashboard (Continuity)
 - [ ] Pre-existing work disclosed in writing to ETHGlobal and in the description
-- [ ] This repository public, with commit history across the event
+- [x] This repository public, with commit history across the event (<https://github.com/subetha-labs/subetha-proof-of-call>)
 - [ ] Router changes made during the event public (branch or pull request linked below)
 - [ ] `specs/` contains the requirements, design, tasks, prompts and review records
 - [ ] `docs/AI-USAGE.md` complete
@@ -87,7 +87,7 @@ Whether Continuity-track projects are eligible for each partner prize is **unver
 - [ ] Up to 3 partner prizes chosen, with the per-partner write-up and any required `FEEDBACK.md`
 - [ ] Submitted before 2026-12-06 17:00 UTC
 
-## Pre-existing work disclosure (commit references filled from the local repositories on 2026-12-04; three lines are marked `TO FILL AT SUBMISSION`)
+## Pre-existing work disclosure (commit references filled from the local repositories on 2026-12-04)
 
 This project extends existing open-source work by the same author.
 
@@ -105,24 +105,27 @@ This project extends existing open-source work by the same author.
 - **zkTLS lab binary** (`subetha-zktls-router`) — the TLSNotary-based prover/verifier and circuits the
   Router's private purchase uses. Version: lab `main` at commit `2e51fbb` (proxy-TLS mode in the `delivery`
   binary); the built binary's sha256 begins `610c7bca…`, as recorded in the requirements
-  (`specs/proof-of-call-requirements.ja.md`). The binary was not re-hashed when this file was written.
-  `TO FILL AT SUBMISSION: full sha256 of the delivery binary used for the recorded demo.`
+  (`specs/proof-of-call-requirements.ja.md`). The binary used for the recorded demo runs was hashed on
+  2026-12-04: sha256 `610c7bca5b3154ab86da721f18ed3dd5b1cc0d297da96996d8530c8b2a50e15f`.
 - **SubEtha protocol** — the Coordinator, the settle facilitator and zUSDC on testnets.
 
 **Built during the hackathon:**
 
 - In the Router repository, branch `task/credential-handover`, based on `5b0aef4`; its first commit is
-  `bac1314` (2026-12-03 19:41 UTC, after hacking started). The branch is **in progress**, so no final
-  commit is named here.
-  `TO FILL AT SUBMISSION: head commit of task/credential-handover.`
+  `bac1314` (2026-12-03 19:41 UTC, after hacking started). Head commit `265d312` when this section was
+  last updated (2026-12-04); the branch may advance until submission and is not merged.
   What it adds: a new
   entry where a standard x402 client pays the Router in USDC or zUSDC and receives an upstream payment
   credential instead of the upstream response, with its requirements, design, tasks and tests.
-  Status: in progress; it is not used by the Proof of Call flow below, because it does not verify that the
-  API was used.
+  Status: implemented and independently reviewed (two review rounds on the code, findings applied; records in
+  `specs/router-credential-handover/reviews/`). Run on Base Sepolia with USDC and the unmodified
+  `@x402/fetch` client (`evidence/testnet-20261204-handover.json`); the zUSDC path is covered by wire
+  tests with a synthetic Coordinator and has not been run on testnet. It is a separate entry from the
+  Proof of Call flow below, which uses the zkTLS purchase to verify that the API was used.
 - In this repository, all of it: first commit `6f11966` (2026-12-03 21:54 UTC), and `5c7919a` at the time
   this section was filled (2026-12-03 22:34 UTC); later commits are in the public history.
-  `TO FILL AT SUBMISSION: head commit of this repository.`
+  The head commit is the repository head at submission (`2a04270` was the head before the commit that
+  wrote this line).
   Contents: the agent-hires-agent Proof of Call flow built on the Router's pre-existing zkTLS private
   purchase (mandate and policy check before payment, task-bound order id, budget ledger, the split of the
   single-party purchase into a requester process and a worker process, the verdict), the demo, the

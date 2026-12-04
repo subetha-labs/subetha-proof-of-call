@@ -28,7 +28,8 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
   this is **[exists]**. Splitting it so that A pays and B executes is **[new]** (this repository).
 - A second, separate Router change was made during the event: a "credential handover" entry where a standard
   x402 client pays the Router and receives the upstream credential without any zkTLS verification. It lives in
-  the Router repository and is **not** what the Proof of Call flow uses, because it does not verify use. **[new]**
+  the Router repository (branch `task/credential-handover`, implemented and run on Base Sepolia with USDC)
+  and is a separate entry: the Proof of Call flow uses the zkTLS purchase, because that is what verifies use. **[new]**
 - Three amounts are kept apart in A's ledger and in every verdict: the upstream API price, the Router fee, and
   B's reward for the work. B's reward is recorded as 0: paying B is out of scope. **[new]** (recording) / **[planned]** (paying B)
 - No refund is promised anywhere. A payment can succeed without a credential being delivered; the Router

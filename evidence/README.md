@@ -53,3 +53,15 @@ The first attempt was refused before payment (`per_purchase_limit`): with USDC b
 ## testnet-rename-check-20261204T035008Z.json
 
 One run of `demo/run-testnet.sh` after the rename to Proof of Call (new environment variable names and order-id domain tag) and after a restart of the demo Router: the disallowed call was refused before any payment (`api_not_allowed`), and the allowed call was verified (`verified: true`, paymentId `f1349fdf-e0e6-417b-bd92-6e81959858d2`). The second call and the cheating-worker case were not run.
+
+## testnet-full-20261204T040842Z.json
+
+Base Sepolia, 2026-12-04 (UTC 04:08), written by `demo/run-testnet.sh` with its default sequence (cheating-worker branch on; `DEMO_UPSTREAM_MAX=1000`, `DEMO_PER_CALL_MAX=2000`, `DEMO_TOTAL_MAX=6000`), after the review fixes and the rename. Same pre-existing Router (unchanged at `66d1877`), TLS mode proxy, public PKI, same third-party test API.
+
+| Run | Result | Transactions |
+|---|---|---|
+| Call outside the mandate | Refused before payment (`api_not_allowed`); nothing signed | none |
+| Allowed call (call 1) | **verified**: every Router check true (`delivered_private`, intent, target, request line, status 200, receipt recorded, delivery proof, proxy mode); the requester decrypted the 326-byte response with its own key; the report references that response. paymentId `09b26563-ec2d-4124-b88d-16970355065c` | inbound [`0x30d67bde…85cb`](https://sepolia.basescan.org/tx/0x30d67bde304a4ffff6f6537cc600419bcb4c8cb9a9ed72b07f7d84f4cb7d85cb), outbound [`0xc174ed85…ebd8`](https://sepolia.basescan.org/tx/0xc174ed85fae23803a64a008302cb1cb5e3dbbe650651d00e19bab00820c5ebd8) |
+| Cheating worker (call 2) | **unverified** (`no_bundle`): the worker wrote a report without calling the API; at verification the Router still showed the session open (`awaiting_session`), with no delivery proof. paymentId `0808d343-1cd6-4001-868e-0b0edf6ff0cb` | inbound [`0xf509c8ae…ee6d`](https://sepolia.basescan.org/tx/0xf509c8aecdc5a9a6e059512e4f1137be835a74f1e0c89925b8184497843bee6d) |
+
+Ledger: 4000 atomic test USDC consumed of a 6000 total cap, one verified call of two.
