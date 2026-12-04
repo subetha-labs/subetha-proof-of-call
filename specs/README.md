@@ -15,6 +15,10 @@ The specification, prompt and review artifacts used to direct AI tools, as the e
 | `agent-mode.md` | Requirements and design of agent mode: a worker model chooses among the mandated APIs; per-call verdicts, the ledger-derived paid-call history, quote matching, and the public MCP worker endpoint |
 | `requester-agent.md` | Requirements and design of the requester MCP server (your own agent sets the mandate and hires a subagent), with the table of who runs the TLS session in each flow and what is and is not isolated |
 | `demo-concept.md` | How the demo is presented: the problem with the dry version, the chosen package ("Same answer. Different evidence."), exact first-screen copy, what may and may not be claimed, the video beat sheet, and the risk that a mark is read as "the answer is true". Built and live on the landing page |
+| `witness-requirements.md` | Requirements of design (c): SubEtha operates Router, TLS executor and loopback Verifier as an explicitly trusted witness; the requester toolkit, the walletless `/hire` page and an ENS-discovered worker; acceptance tests, claims and non-claims, open owner decisions D1–D4 |
+| `witness-design.md` | Its design: execution gateway endpoints and binding, execution state machine and recovery, requester transport, hire orchestrator and seq state machine, signing payloads, ENS resolver and fetch guard, worker service, file ownership lanes |
+| `witness-tasks.md` | Its ordered tasks with hours, lanes, the dependency-correct schedule and the cut line |
+| `reviews/witness-spec-review1..2(-prompt).md` | The two independent review rounds of those three documents |
 | `reviews/README.md` | **Index of the review loop**: every review round in order, with verdicts and what happened to the findings, and the two blind outside-judge tests |
 | `reviews/demo-concept-consult-prompt.md` | Prompt of the product consultation with Codex CLI (`gpt-6-astra`) on the demo concept (not a code review) |
 | `reviews/demo-concept-consult.md` | Its output: six independent concepts, a critique of the shortlist, a recommended package and beat sheet. `demo-concept.md` records what was taken and what was cut |

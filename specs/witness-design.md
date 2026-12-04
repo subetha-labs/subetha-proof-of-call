@@ -1,9 +1,9 @@
 # Witness (design c): design
 
-Status: v1.1, 2026-12-05. Implements [`witness-requirements.md`](witness-requirements.md) (ids in brackets refer to
-it). Tasks and lanes: [`witness-tasks.md`](witness-tasks.md). v1.1 applies the first independent review (section 16).
-Nothing here is built yet. Points that must be confirmed against the Router or the lab before the interfaces freeze
-are collected in section 14 and are task T1; C1, C2, C3, C5 and C7 **gate the freeze**.
+Status: v1.2, 2026-12-05. Implements [`witness-requirements.md`](witness-requirements.md) (ids in brackets refer to
+it). Tasks and lanes: [`witness-tasks.md`](witness-tasks.md). v1.1 and v1.2 apply the two independent review rounds
+(section 16). Nothing here is built yet. Points that must be confirmed against the Router, the lab or the host before
+the interfaces freeze are collected in section 14 and are task T1; C1, C2, C3, C5, C7 and C9 **gate the freeze**.
 
 ## 1. Components
 
@@ -147,6 +147,7 @@ type SeqState =
   | { state: "refused"; reason: string }                     // nothing reserved
   | { state: "planning"; callNumber: number }                // persisted BEFORE planCall can reserve or sign
   | { state: "call_ended"; callNumber: number; verified: boolean }
+  | { state: "supplying"; payload: SupplyResultInput }       // persisted whole BEFORE sending
   | { state: "supplied"; callNumber?: number; outcome: string; textSha256?: string };
 interface SeqRecord { seq: number; apiId: string /* immutable */; history: (SeqState & { at: string })[] }
 interface HireRecord {
@@ -191,7 +192,12 @@ redirects issued.
 
 ### 4.2 `POST /v1/executions`, in this order
 
-Each failure returns a fixed reason code and starts nothing.
+Each failure returns a fixed reason code and starts nothing. Steps 1–3 run without a lock. **Steps 4–12 are one
+admission transaction per `paymentId`**: they run under an in-process mutex keyed by `paymentId` (the store has a
+single owner process, 4.7), and the only durable effect is the atomic publication of the record in step 12. A failure
+or a crash before step 12 leaves nothing behind: the capacity unit taken in step 11 is returned, no signature is
+marked used, and the caller may retry with the same or a freshly signed request. A concurrent caller for the same
+purchase waits on the mutex and then sees either the published record (step 4) or nothing.
 
 1. Body parses strictly; principal headers present (`400` / `401`).
 2. Rate limits per principal and per IP (`429`).
@@ -207,14 +213,21 @@ Each failure returns a fixed reason code and starts nothing.
    purchase_not_executable` / `deadline_too_close`).
 8. `orderId` and `intentSha256` equal the purchase's (`409 order_mismatch`).
 9. Recover the EIP-191 signer of the section 7.3 text built **by the gateway** from the request fields and its own
-   origin; it must equal the purchase's inbound payer address (`403 payer_mismatch`). The signature digest goes into
-   a durable used-signature set (kept until its expiry); a reused signature → `403 signature_reused`.
+   origin; it must equal the purchase's inbound payer address (`403 payer_mismatch`). No separate used-signature
+   set: a signature names one purchase, and the purchase latch (one record per purchase) makes any replay of it
+   return the same record at step 4.
 10. Final order: the gateway reconstructs it (section 4.4); its sha256 must equal `finalOrderSha256` (`409
     final_order_mismatch`). Reconstruction impossible → `503 final_order_unavailable` (fail closed).
-11. **Capacity**: consume the slot (if `slotId`) or take a free capacity unit atomically (in memory, under the store's
-    single owner); none → `429 no_capacity`.
-12. Create the execution record in state `admitted` (exclusive create of a temp file, fsync, rename, fsync dir; the
-    capacity unit is recorded in it), then enqueue.
+11. **Capacity**: consume the slot (if `slotId`; its `principal`, `profileId` and `requestId` must equal the caller's
+    principal and `PurchaseFacts.profileId` / `requestId`, else `409 slot_mismatch`) or take a free unit from the
+    scheduler's reservation contract (4.5); none → `429 no_capacity`.
+12. Publish the execution record in state `admitted`: write `executions/<sha256(paymentId)>.json.tmp`, fsync,
+    rename to `executions/<sha256(paymentId)>.json`, fsync the directory (one file, so there is no
+    directory-without-record window); the reservation ticket is recorded in it. Then hand the ticket's job to the
+    scheduler, which cannot refuse a ticketed job.
+
+`GET /v1/executions/{paymentId}` answers, after step 3's ownership check: the view, or `404 execution_not_found`
+when the caller owns the purchase and no record is published. R treats that answer as authoritative (6.1).
 
 The Verifier address, TLS mode, target and deadlines used by the executor are taken from `PurchaseFacts`, never from
 the request; the request has no field for them and the strict parser refuses unknown keys [X-3]. The principal is
@@ -233,6 +246,8 @@ interface PurchaseFacts {
   tlsMode: "proxy" | "mpc";
   verifierAddress: string;                       // loopback address served for this purchase
   payer: string;                                 // inbound EIP-3009 `from`
+  profileId: string; requestId: string;          // of the quote, for slot binding (4.5)
+  attestedBundleSha256?: string;                 // after attest (C3)
   deadlines: { credentialExpiresAt: number; sessionBy: number };
 }
 interface RouterFactsPort { purchase(paymentId: string, caller: { principalId: string; token: string; ownerKey: string }): Promise<PurchaseFacts | "not_found"> }
@@ -262,11 +277,16 @@ if it fails, T1 records the finding and the design is revised before T2 starts.
 
 ### 4.5 Capacity and scheduler
 
-- Capacity pool: `CAPACITY` units (initially 2: one running proof, one waiting). A unit is held by an outstanding slot
-  or by a non-terminal execution record. Slots: bound to principal, `profileId` and `requestId`; single use; TTL =
-  quote validity + 60 s; at most one outstanding slot per principal; unconsumed slots return their unit at expiry.
-  Consumption at step 11 is atomic with record creation (same process, under the store owner).
-- On startup (section 5.3) every non-terminal record re-takes its unit before any new admission.
+- Capacity is owned by the **scheduler**, through a reservation contract: `reserve(kind)` returns a ticket or
+  `full`; a ticketed job is always accepted by `enqueue`; `release(ticket)` returns it. The witness may hold at most
+  `WITNESS_CAPACITY` tickets (initially 2: one running proof, one waiting); the live demo's own lab steps reserve
+  from the same scheduler, so the two never over-commit the host. A ticket is held by an outstanding slot or by a
+  non-terminal execution record.
+- Slots: bound to principal, `profileId` and `requestId`; single use; TTL = quote validity + 60 s; at most one
+  outstanding slot per principal; unconsumed slots release their ticket at expiry. At step 11 the slot's binding is
+  compared with `PurchaseFacts.profileId` / `requestId` and the caller's principal, and the slot's ticket moves into
+  the record published at step 12 (same process, under the per-payment mutex).
+- On startup (section 5.3) every non-terminal record re-takes its ticket before any new admission.
 - The scheduler owns **only executor and prover jobs**. Orchestration (a requester's hire loop, including the
   sponsored `/hire` requester) never runs inside the scheduler and never holds a unit while it waits for an
   execution, so it cannot deadlock on its own execution.
@@ -277,15 +297,29 @@ if it fails, T1 records the finding and the design is revised before T2 starts.
 - D1-B (resized Router host): the gateway runs standalone with the same `Scheduler` implemented by a small FIFO.
 
 ```ts
-interface Scheduler { enqueue(id: string, job: () => Promise<void>): "queued" | "full"; stopAdmission(): void; drain(): Promise<void> }
+interface Scheduler {
+  reserve(kind: "witness" | "live"): { ticket: string } | "full";
+  enqueue(ticket: string, job: () => Promise<void>): void;    // never refuses a ticketed job
+  release(ticket: string): void;
+  stopAdmission(): void; drain(): Promise<void>;
+}
 ```
 
 ### 4.6 Executor runner (`witness/src/executor.ts`)
 
 Mechanics of `workOnCall` (session then prove), without the worker's reporting: a private per-execution directory
-under a bounded tmpfs if configured (`WITNESS_TMP_DIR`), the executor started without a shell **as the leader of its
-own process group**, its pid, process-group id and process start time written to the execution record before it is
-awaited, core dumps off (`LimitCORE=0` in the service unit; `RLIMIT_CORE` 0 for the child), lab logs written
+under a bounded tmpfs if configured (`WITNESS_TMP_DIR`), the executor started without a shell, core dumps off.
+
+**Containment established before execution** (no unprotected spawn window): the gateway process runs as a service
+unit with `KillMode=control-group` (systemd), so when the gateway process dies, the service manager terminates every
+remaining process of the unit — every executor and every descendant, whether or not its pid was recorded — before
+the unit is started again; recovery (5.3) therefore only ever runs in a fresh unit with no child of the previous
+instance alive. In addition each execution's lab process runs in its own transient scope with a deterministic name
+derived from `paymentId` (`systemd-run --scope --unit=witness-exec-<hash>`), a name known and written to the record
+**before** spawning, so a single execution can be stopped and confirmed empty (`systemctl is-active` = inactive)
+without touching others. If the host is not under systemd (to be checked in T2c), the gateway runs under the live
+service's supervisor with the same rule: the supervisor kills the whole process group tree of a dead gateway and
+confirms it empty before restarting it. Further runner details: core dumps off (`LimitCORE=0` in the service unit; `RLIMIT_CORE` 0 for the child), lab logs written
 without bodies, session timeout from `sessionBy`. After `executor-prove`: the bundle is written to the store (temp,
 fsync, rename, fsync dir) together with its sha256, then the record moves to `bundle_ready`; then the per-execution
 directory (including `private/secret.json`, which holds `payload_hex`) is removed. Removal also happens on every
@@ -293,7 +327,8 @@ failure path [X-8].
 
 ### 4.7 Execution store, ownership and retention
 
-- Layout: `<data>/executions/<sha256(paymentId)>/execution.json` (record), `bundle.json` + `bundle.sha256`.
+- Layout: `<data>/executions/<sha256(paymentId)>.json` (record, published atomically), and
+  `<data>/bundles/<sha256(paymentId)>.json` + `.sha256` (ciphertext bundle and its digest).
 - **Single owner**: the gateway takes `<data>/owner.lock` by exclusive creation (the requester MCP server's rule: no
   automatic takeover; a stale lock is reported with the pid it names and removed by the operator while nothing runs).
 - Retention: a terminal record's bundle may be evicted after 7 days or when bundles exceed 500 MB (oldest terminal
@@ -325,20 +360,23 @@ failure path [X-8].
 - Key: `paymentId`. At most one record per purchase. A `POST` on an existing record returns it whatever its state
   (step 4 of 4.2: `200` when key and digest match, `409 execution_exists` with the same view otherwise). No second
   session in either case.
-- Concurrent `POST`s for one purchase: the record directory is created with exclusive creation; the loser reads and
-  returns the winner's record.
-- R persists the execution request (7.3 text, signature, expiry, idempotency key, slot) before sending, and on any
-  ambiguous outcome only `GET`s.
+- Concurrent `POST`s for one purchase: serialized by the per-payment mutex (4.2); the second sees the first's
+  published record at step 4, or, if the first failed before publication, runs its own admission.
+- R persists the execution request (7.3 text, signature, expiry, idempotency key, slot) before sending. On an
+  ambiguous outcome it `GET`s; on an authoritative `404 execution_not_found` (the request never arrived, or failed
+  before publication) it `POST`s the same request again, re-signed with a new expiry if the old one passed, same
+  idempotency key. If the original delivery arrives concurrently, the mutex and step 4 make both answers the same
+  record. A purchase is never repeated.
 
 ### 5.3 Restart recovery (deterministic)
 
 On start, after taking `owner.lock` and before admitting anything:
 
-1. **Fence the previous process's children**: for every non-terminal record with a recorded process group, if a
-   process with that pid and the recorded start time exists, send SIGTERM to the group, then SIGKILL after 10 s, and
-   wait until it is gone. If that cannot be confirmed, stay in admission-off mode and report (no recovery action).
-2. Remove temp files of incomplete record creation (`*.tmp`); a directory without `execution.json` is removed (the
-   request never got past step 12, so nothing was started and R's retry creates it again).
+1. **Confirm containment** (4.6): no process of the previous gateway instance is alive (fresh service unit), and every
+   `witness-exec-*` scope named by a non-terminal record is inactive; any active one is stopped and confirmed
+   inactive. If that cannot be confirmed, stay in admission-off mode and report; no recovery action and no cleanup.
+2. Remove `*.json.tmp` files of unpublished records (the admission never reached step 12: nothing was started, no
+   ticket is held, and R's retry after `404 execution_not_found` admits it again).
 3. Per record:
 
 | Found state | Action |
@@ -385,9 +423,22 @@ interface ExecutionTransport {
   slotId?, text, signature, expiresAtMs, lastView?, lastState, updatedAt }`, written (fsync) **before** the request
   is sent and updated after each answer. New ledger event `call_execution { callNumber, outcome, idempotencyKey }`
   with outcome `requested` (before sending) and `started` / `exists` / `unknown` / `refused` (after).
-- **Resume procedure** (on R start, per call with `call_handed_over` absent and `call_purchase awaiting_session`
-  present): if `execution.json` exists → `GET`; else, if the call's `sessionBy` is still ahead, build and persist the
-  request, then `POST`; the purchase is never repeated. Then `verify` as usual.
+- **Write order in `plan-call` (changed)**: on an `awaiting_session` purchase answer, R first writes the payment
+  header file, `release.json` and `call.json` with the deadlines (each fsynced), and only then appends
+  `call_purchase awaiting_session`. Finalize follows, then `execution.json`.
+- **Resume procedure** (on R start, per call; the purchase is never repeated in any state):
+
+| Ledger and files found | State | Action |
+|---|---|---|
+| `call_reserved`, no `call_signed` | reservation only | Nothing was signed: append `call_purchase not_signed (interrupted)`; the reservation stays counted (existing rule); the call ends not verified |
+| `call_signed`, no `call_purchase` | signed, outcome unknown | Read `GET /v1/purchases/{paymentId}` with the stored `ownerKey`. If the Router offers an idempotent re-read of the hand-over material for that purchase (C8), store it and continue as "confirmed"; otherwise append `call_purchase uncertain` with the status seen; the call ends not verified, payment uncertain |
+| `call_purchase awaiting_session`, artifacts present, no final order | confirmed, not finalized | Re-run finalize locally from the saved intent and header (deterministic, no network) |
+| final order present, no `execution.json` | finalized | If `sessionBy` is still ahead: build, persist and `POST` the execution request; else the call ends not verified (`session_deadline_passed`) |
+| `execution.json` present | requested | `GET`; on `404 execution_not_found` `POST` the same request (re-signed if expired); then `verify` |
+| `call_verdict` present | decided | Nothing |
+
+  Because of the write order, "awaiting_session without artifacts" cannot occur; if it is found anyway (a damaged
+  directory), the call ends `uncertain`, not verified, and is reported.
 - `verify`: `readWorkerOutput` is replaced by `transport.collect`; the rest (attest the exact collected bytes,
   status, record, decrypt, `decideVerdict`) is unchanged except the proof check (6.3).
 - **Locks**: `plan.lock` and `verify.lock` keep today's rule (exclusive creation, never taken over automatically, a
@@ -404,20 +455,25 @@ single owner process (`owner.lock`).
 1. Resolve (section 8), build `HireBinding` and `TaskBody`, generate nonce and `taskSecret`, write the hire record.
 2. `accept_task`; verify the acceptance (7.1). Invalid → end `worker_not_authenticated`, nothing paid [K-3].
 3. Loop until done, mandate expiry, request limit (`maxCalls + 4`), idle timeout or a transport failure of W:
-   `next_action` → on `call`, the **seq state machine**:
-   - `seq` must be last seq + 1, else `refused: seq_out_of_order` (counted) and supplied as such.
-   - A seq already recorded: same `apiId` → continue from its last persisted state (below); different `apiId` →
-     `refused: seq_conflict` without touching the recorded seq.
-   - New seq: persist `received` with the immutable `apiId` (fsync). Map `apiId` to the mandate's `AllowedApi`;
-     unknown → persist `refused: api_not_allowed`, supply.
-   - Persist `planning { callNumber = ledger calls + 1 }` (fsync) **before** `planCall`; `planCall` assigns the same
-     number under its plan lock (asserted; a difference ends the hire `internal_mismatch` before signing).
-   - `planCall` → `verifyCall` → persist `call_ended` → build the exact supplied text → `supply_result` → persist
-     `supplied` with `textSha256`.
-   - **Resume** of a seq after a crash: `received` → continue as new from the mapping step; `refused` → re-supply;
-     `planning` with no ledger line for that call number → nothing was reserved or signed, so plan it now;
-     `planning` with a ledger reservation → resume that call only (6.1 resume procedure, then verify); never a new
-     purchase for an existing seq; `call_ended` → re-supply; `supplied` → nothing.
+   `next_action` → on `call`, the **seq state machine**, checked in this order:
+   1. **Known seq first**: if the seq is already recorded — same `apiId` → continue from its last persisted state
+      (resume rules below; a normal retry of the current request lands here); different `apiId` → `refused:
+      seq_conflict` without touching the recorded seq. Neither consumes the request counter.
+   2. **Unseen seq**: it must be last recorded seq + 1, else `refused: seq_out_of_order` (consumes the counter, is not
+      recorded as a seq, and is answered without a `supply_result` for that number).
+   3. New seq (consumes the counter): persist `received` with the immutable `apiId` (fsync). Map `apiId` to the
+      mandate's `AllowedApi`; unknown → persist `refused: api_not_allowed`.
+   4. Persist `planning { callNumber = ledger calls + 1 }` (fsync) **before** `planCall`; `planCall` assigns the same
+      number under its plan lock (asserted; a difference ends the hire `internal_mismatch` before signing).
+   5. `planCall` → `verifyCall` → persist `call_ended`.
+   6. Build the exact `SupplyResultInput` and persist it whole as `supplying { payload }` (fsync) **before** sending;
+      `supply_result`; on acknowledgement persist `supplied`. A resend always sends the persisted payload byte for
+      byte, never a reconstruction.
+   - **Resume** of a seq after a crash: `received` → continue from step 3's mapping; `refused` → build, persist and
+     send its supply payload; `planning` with no ledger line for that call number → nothing was reserved or signed,
+     so plan it now; `planning` with a ledger line → resume that call only (6.1 resume table, then verify), never a
+     new purchase for an existing seq; `call_ended` → step 6; `supplying` → resend the persisted payload;
+     `supplied` → nothing.
 4. `get_result`; recompute `answerSha256`, `claimsSha256` and `suppliedSha256` from R's own hire record; verify the
    signature.
 5. `decideTaskVerdict` (unchanged) + the `worker` section; report.
@@ -431,8 +487,10 @@ the sha256 of exactly that text, and the hire record keeps the text itself, so t
 
 ### 6.3 Verification modes (D2) and proof check
 
-- **D2-A (binary on R)**: unchanged `payer-keygen`, `payer-finalize-order`, `payer-decrypt` with `--intent` and
-  `--release` on the exact attested bundle bytes; `proofCheck = { by: "requester", verifiedBundleBeforeDecrypt: true }`.
+- **D2-A (binary on R)**: before decrypting, R compares the sha256 of the bytes it holds with the gateway's digest
+  and with the Router's attested `bundleSha256` from the authenticated projection (C3, both modes); then unchanged
+  `payer-keygen`, `payer-finalize-order`, `payer-decrypt` with `--intent` and `--release` on exactly those bytes;
+  `proofCheck = { by: "requester", verifiedBundleBeforeDecrypt: true }`.
 - **D2-B (TS crypto, Router proof verification)**: `agents/requester/src/crypto/` implements Grumpkin key generation,
   the order structure of `payer-keygen`, finalize, and decrypt (Grumpkin ECDH → SHA-256 KDF → AES-128-CBC), checked
   by differential tests against the binary on recorded vectors (run by the author where the binary exists). Before
@@ -440,12 +498,13 @@ the sha256 of exactly that text, and the hire record keeps the text itself, so t
   principal and `ownerKey`, reachable from a remote R) to be terminal-verified for this purchase and to name the
   attested `bundleSha256`, equal to the sha256 of the bytes R attested and now decrypts; otherwise `not verified:
   router_bundle_unbound`. `proofCheck = { by: "router", paymentId, attestedBundleSha256 }`. R's outer checks (target,
-  intent digest, order id, release consistency where computable in TS) are kept. If the public projection lacks the
-  digest (C3), a Router change must add it to that authenticated public read (a loopback-only read does not help a
-  remote R).
+  intent digest, order id, release consistency where computable in TS) are kept.
 - Both modes: R attests and decrypts the same bytes, identified by sha256, which must equal the gateway's
-  `view.bundle.sha256`; the D2-A binary additionally verifies the proof. A whitespace-only change to the bundle is
-  therefore rejected in both modes by the digest binding [Q-5].
+  `view.bundle.sha256` **and** the Router's attested `bundleSha256` read from the authenticated public projection;
+  the D2-A binary additionally verifies the proof. A whitespace-only change to the bundle is therefore rejected in
+  both modes by the digest binding, against the digest fixed at attest time [Q-5]. If the public projection lacks
+  the attested digest (C3), a Router change must add it to that authenticated public read for **both** modes (a
+  loopback-only read does not help a remote R).
 
 ### 6.4 Requester MCP tools (`agents/requester-mcp/`)
 
@@ -574,9 +633,13 @@ the gateway's used-signature set stops reuse.
   identical, else `task_conflict`; `next_action` re-returns the current unsupplied request until it is supplied;
   `supply_result` for a supplied seq → `ok` if identical, else `supply_conflict`; for an unknown or future seq →
   `seq_unknown`; `get_result` → `waiting` until done, then the persisted signed result, unchanged, every time.
-- After a restart the brain is not resumed mid-thought: a task with an unsupplied request re-publishes it; a task whose
-  brain was running with nothing pending is ended with a fixed answer ("The worker restarted and could not finish the
-  task.") and signed, so R always gets a result.
+- After a restart the brain is not resumed mid-thought (there is no durable brain continuation). Rule: a task with
+  an unsupplied published request keeps re-publishing it through `next_action`; when R supplies it, W persists the
+  supplied result (so R's resend is acknowledged as identical), then immediately persists and signs the fixed
+  restart answer ("The worker restarted and could not finish the task.", no claims) over the full supplied
+  transcript, and `next_action` returns `done`. A task whose brain was running with nothing pending gets the same
+  fixed answer at once. So R always reaches a signed result, and every result it supplied is in the signed
+  transcript.
 - The brain runs `runAgent`'s loop with a `CallPort` instead of files: `callApi(apiId)` → publish `{seq, apiId}` for
   `next_action` → await `supply_result(seq)` (bounded wait) → return the supplied text (or the refusal) to the brain.
 - Limits: tasks open ≤ 4, per task turns ≤ `maxCalls + 3`, wall time ≤ the acceptance expiry + mandate expiry, tokens
@@ -663,11 +726,13 @@ receiving lane edits the file. `agents/worker/src/work.ts` stays unchanged (the 
 |---|---|---|---|
 | C1 | Does the caller-authorized `GET /v1/purchases/{id}` projection expose payer address, verifier address, intent bytes, issued header, deadlines? | 4.3 (b): caller-authorized lookup first, then a loopback-only facts read on the witness Router (T3b) | yes |
 | C2 | Is `payer-finalize-order` byte-deterministic from intent + issued header, and can S read the issued header? | Fail closed; revise the design (e.g. the facts read returns the exact final order the Router can build) before T2 | yes |
-| C3 | Does the authenticated public projection expose the attested `bundleSha256` after verification? (D2-B only) | Router change adding it to that public authenticated read; D2-B blocked until then | yes, if D2-B |
+| C3 | Does the authenticated public projection expose the attested `bundleSha256` after verification? (both modes) | Router change adding it to that public authenticated read (T3b); Q-5 cannot be met until then | yes |
 | C4 | Does `decideVerdict` require a worker work result for a verified call? | Answered by review 1: no; nothing to do | — |
 | C5 | Can `executor-session` / `executor-prove` run in a tmpfs work directory, and can prove be re-run from saved session output? | No re-prove: `session_done` / `proving` → `failed{interrupted}` on restart | yes |
 | C6 | Does the demo host's Router accept per-requester principals for outside users, or only the shared judge principal? | Shared principal for admission only; binding rests on owner key + payer signature (already the design) | no |
 | C7 | viem ENS reads by block hash (or number + hash re-check) with CCIP-Read off on Sepolia's Universal Resolver | Read the resolver contracts directly at the block | yes |
+| C8 | After a lost purchase answer, does the Router return the same hand-over material on an idempotent re-read (same `requestId`, same credential, or an authenticated read)? | The "signed, outcome unknown" state ends `uncertain`, not verified (6.1); no repurchase | no |
+| C9 | Is the demo host's live service under systemd (or a supervisor that kills a dead process's whole tree)? | Put the gateway under a systemd unit with `KillMode=control-group` as part of T2c / T10 | yes (for 4.6) |
 
 ## 15. Cut line
 
@@ -703,3 +768,20 @@ declined.
 | should: ownership gaps and schedule | 13 (ledger, task-verdict, types, lockfile), tasks schedule redrawn |
 | should: estimates, catalogue contradiction, C3 reachability | tasks totals, D2 asked during T1, 15, 6.3 |
 | should: test matrix | requirements section 4 (AT-3 named cases, AT-5 boundaries, AT-5b, AT-6 positive D2-B, AT-7 mutations, AT-11) |
+
+Round 2 (same reviewer) on v1.1: **REVISE**. Of round 1: musts 1, 2, 3, 6, 7 and nine shoulds resolved; musts 4, 5 and
+six shoulds partly. Seven musts and three shoulds remained or were new; all applied in v1.2, none declined. The
+instructions for this step allowed one re-review, so v1.2 was not reviewed again; its first check is the T1 review.
+
+| Finding (round 2) | Where applied (v1.2) |
+|---|---|
+| must: spawn window before the pid is recorded; descendants of an exited leader | 4.6 containment before execution (`KillMode=control-group`, deterministic per-execution scope written before spawn), 5.3 step 1, C9, AT-5 |
+| must: admission not one transaction (signature consumed early; loser sees a directory without a record) | 4.2 per-payment mutex over steps 4–12, used-signature set removed (purchase latch), single-file atomic publication, ticket returned on failure |
+| must: persisted-but-unsent execution request | 4.2 `404 execution_not_found` as authoritative, 5.2 and 6.1 re-`POST` of the same request, re-signed if expired |
+| must: purchase recovery assumed artifacts | 6.1 changed write order in `plan-call` and the resume table per state, C8, AT-5 |
+| must: duplicate seq hit the ordering check | 6.2 known seq first, counter rules |
+| must: worker continuation after a restart; R's supply payload not persisted | 3 `supplying` state, 6.2 step 6, 9 restart rule |
+| must: D2-A had no Router digest source | 6.3 both modes compare with the attested digest, C3 for both modes, T3b |
+| should: slot binding not checkable; scheduler `full` after reservation | 4.3 `profileId` / `requestId` in facts, 4.2 step 11, 4.5 ticket contract |
+| should: schedule dependency and D2-B budget | tasks: T4a0 adds `viem` first, elapsed vs person-hours, explicit D2-B scope reduction and transfer |
+| should: tests for the remaining windows | requirements AT-5, AT-5b, AT-7 |

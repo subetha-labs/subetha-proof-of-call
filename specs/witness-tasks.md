@@ -1,9 +1,9 @@
 # Witness (design c): tasks
 
-Status: v1.1, 2026-12-05. Implements [`witness-design.md`](witness-design.md). Lanes are the file-ownership lanes
+Status: v1.2, 2026-12-05. Implements [`witness-design.md`](witness-design.md). Lanes are the file-ownership lanes
 of design section 13 (A author, I infrastructure, R requester, W worker and ENS, U page and docs). Hours are
-estimates of focused work. v1.1 applies the first independent review (estimates recounted, schedule redrawn,
-ownership completed).
+estimates of focused work. v1.1 and v1.2 apply the two independent review rounds (estimates recounted, schedule
+redrawn dependency-correct, ownership completed, D2-B scope reduction made explicit).
 
 **Freeze: 2026-12-06 18:00 JST.** After the freeze: no new features, only fixes found by the acceptance runs. The
 remaining eight hours before the deadline (2026-12-07 02:00 JST) are the owner's video and submission.
@@ -16,18 +16,19 @@ not a passed test.
 
 | # | Task | Lane | Hours | Depends on | Requirements |
 |---|---|---|---:|---|---|
-| T1 ★ | **Freeze.** Answer design section 14 (C1, C2, C3 if D2-B, C5, C7 are gates) by reading the Router and running the lab locally; write `packages/protocol/src/witness.ts` (formats, strict parsers, signing-text and canonical-JSON builders with frozen test vectors, and the `ExecutionTransport`, `RouterFactsPort`, `Scheduler`, `CallPort`, `ProofCheck` signatures); revise the design where a gate answered "no". **Ask the owner for D2 now.** | A | 3 | — | all |
+| T1 ★ | **Freeze.** Answer design section 14 (C1, C2, C3, C5, C7, C9 are gates; C8 informs 6.1) by reading the Router and running the lab locally; write `packages/protocol/src/witness.ts` (formats, strict parsers, signing-text and canonical-JSON builders with frozen test vectors, and the `ExecutionTransport`, `RouterFactsPort`, `Scheduler`, `CallPort`, `ProofCheck` signatures); revise the design where a gate answered "no". **Ask the owner for D2 now.** | A | 3 | — | all |
 | T2a | Gateway HTTP surface: `POST /v1/executions` (steps 1–12 of design 4.2), `GET /v1/executions/{id}`, `GET /v1/witness`, fixed reason codes, used-signature set; against a `RouterFactsPort` double | I | 3 | T1 | X-1..X-3 |
-| T2b | Execution store and state machine: owner lock, exclusive creation, latch before spawn, idempotent `POST`, restart recovery with child fencing and publication recovery, tombstones and retention | I | 3 | T1 | X-4, X-5 |
-| T2c | Executor runner (process group, recorded pid/start time, tmpfs, no bodies in logs, cleanup on every path); capacity pool and slots *(slots cut-able)*; scheduler (FIFO + shared binding with `LiveService`'s lab step) and admission switch | I | 3.5 | T2b | X-6..X-9 |
+| T2b | Execution store and state machine: owner lock, per-payment admission transaction with single-file publication, latch before spawn, idempotent `POST`, `execution_not_found`, restart recovery (containment check, publication recovery), tombstones and retention | I | 3.5 | T1 | X-4, X-5 |
+| T2c | Executor runner (containment before spawn: service unit with control-group kill, deterministic per-execution scope; tmpfs; no bodies in logs; cleanup on every path); scheduler with the ticket contract (FIFO + shared binding with `LiveService`'s lab step), slots *(cut-able)* and admission switch | I | 3.5 | T2b | X-6..X-9 |
 | T3a | Router facts adapter, caller-authorized (design 4.3 (a)) | I | 1 | T1 | X-2, X-3 |
-| T3b | *Only if C1 (or C3 for D2-B) = no:* Router-repo branch: loopback facts read with ownership checked as in 4.3 (b); public projection gains `bundleSha256` if D2-B; own review | I | 3 | T1 | X-2, Q-4 |
-| T4a | `ExecutionTransport`; `LocalHandoffTransport` (plan-call step 8 and `readWorkerOutput` behind it, `WorkResult` kept; all existing tests green); `call_execution` ledger events; durable execution request and resume procedure; add `viem` for lane W | R | 3 | T1 | Q-1..Q-3 |
+| T3b | *Only if C1 or C3 = no:* Router-repo branch: loopback facts read with ownership checked as in 4.3 (b); the authenticated public projection gains the attested `bundleSha256` (both modes); own review | I | 3 | T1 | X-2, Q-4, Q-5 |
+| T4a0 | Add `viem` (and any other new dependency the lanes need) to `package.json` and the lockfile, first thing after T1 | R | 0.5 | T1 | — |
+| T4a | `ExecutionTransport`; `LocalHandoffTransport` (plan-call step 8 and `readWorkerOutput` behind it, `WorkResult` kept; all existing tests green); changed artifact-write order in `plan-call`; `call_execution` ledger events; durable execution request and the resume table of design 6.1 | R | 3.5 | T4a0 | Q-1..Q-3 |
 | T4b | `WitnessTransport` (7.3 text from R's own record, start, collect with digest check, ambiguity → `GET` only) | R | 2 | T4a | Q-3, X-5 |
 | T4c | `ProofCheck` in `verdict.ts` and both predicate branches with cross-mode tests; D2-A path; D2-B *(if chosen)* TS crypto, Router-bound digest, differential tests | R | A: 1.5 / B: +8–10 | T4a, D2 | Q-4, Q-5 |
 | T4d | Packaging: vendored Router client with MIT notice, `packages/toolkit` (`poc setup`, `poc mcp`, `poc audit`), catalogue client; D2-A binary installer with pinned checksums | R | 3 (+1 D2-A) | T4b | P-1..P-3, Q-8 |
-| T5a | ENS resolver port: block-hash pinning or re-check, CCIP-Read off, MCP endpoint required, refusals; `safe-fetch` with address normalization and pinned transport, socket-destination tests | W | 3 | T1, T4a (viem) | N-1..N-5 |
-| T5b | Signing: acceptance and answer texts (protocol builders), sign/verify with viem, mutation tests for every line | W | 1.5 | T1 | K-2, K-3, K-6 |
+| T5a | ENS resolver port: block-hash pinning or re-check, CCIP-Read off, MCP endpoint required, refusals; `safe-fetch` with address normalization and pinned transport, socket-destination tests | W | 3 | T1, T4a0 (viem) | N-1..N-5 |
+| T5b | Signing: acceptance and answer texts (protocol builders), sign/verify with viem, mutation tests for every line | W | 1.5 | T1, T4a0 (viem) | K-2, K-3, K-6 |
 | T5c | Worker service: MCP tools with idempotent semantics, persisted task store, restart rule, `CallPort` in `agent.ts`, brains reused, limits, no-call brain | W | 4.5 | T5b | K-1..K-8 |
 | T6 | Hire orchestrator with the seq state machine and resume; `audit.ts` (read-only audit); requester MCP tool changes | R | 4.5 | T4b, T4c, T5a, T5b | Q-6, Q-7, Q-9, G-4 |
 | T7 ★ | Integration 1: one real R→S call from the owner's laptop against the gateway on the demo host (admission off for others, SSH tunnel); then one real R→W→S hire with the ENS worker | A | 4 | T2*, T3a(/b), T4b, T5c, T6, D3 | AT-1, AT-7, AT-9 |
@@ -37,31 +38,42 @@ not a passed test.
 | T11 ★ | Final review round (whole diff), evidence files, review records | A | 2 | T10, T9 | — |
 | T12 | Contingency, freeze | — | 3–5 | — | — |
 
-**Totals (D2-A, without T3b and contingency):** A 14 (T1 3, T7 4, T10 5, T11 2), I 10.5 (plus its share of T10,
-counted once under A), R 15, W 9, U 4.5 → about **53 person-hours** (review 1 counted about 48 on draft v1; v1.1 added
-recovery, audit and test work). With T3b +3; with D2-B +8–10 on lane R. This fits the ~35 elapsed hours only with
-three implementation lanes in parallel, and only if D2 is decided during T1.
+**Person-hours (D2-A, without T3b and contingency):** A 14 (T1 3, T7 4, T10 5, T11 2), I 11 + 5 (its own share
+of T10) = 16, R 16, W 9, U 4.5 → about **60 person-hours**. With T3b +3; with D2-B +8–10 on lane R. Person-hours
+are not elapsed hours: the elapsed plan below fits about 35 hours only with three implementation lanes in parallel
+and only if D2 is decided during T1.
 
-## Schedule (elapsed hours from start; dependency-correct)
+## Schedule (elapsed hours from start; dependency-correct, D2-A)
 
 ```
- 0 ───3─── T1 freeze (A); owner asked for D2
- 3 ─┬─ I: T2a 3 ─ T2b 3 ─ T2c 3.5 ─ T3a 1 (─ T3b 3)                    → 13.5 (16.5)  [elapsed]
-    ├─ R: T4a 3 ─ T4b 2 ─ T4c 1.5 ─ T6 4.5 ─ T4d 4                       → 18   (D2-B: 26+)
-    └─ W: T5b 1.5 ─ T5a 3 ─ T5c 4.5                                     → 12, then fixes / helps T4d
-18 ───4─── T7 integration (A; lanes on fixes)                           → 22
-22 ───3─── T8 /hire (U)                                                 → 25
-25 ───5─── T10 deployment + failure tests (A + I)  ∥  T9 docs (U, 1.5)  → 30
-30 ───2─── T11 review                                                   → 32
-32 ───3─── T12 contingency                                              → 35 = freeze
+ 0.0 ─ T1 freeze (A, 3h); owner asked for D2
+ 3.0 ─ R: T4a0 0.5
+ 3.0 ─ I: T2a 3 ─ T2b 3.5 ─ T2c 3.5 ─ T3a 1 (─ T3b 3)      ends 14.0 (17.0)
+ 3.5 ─ R: T4a 3.5 ─ T4b 2 ─ T4c 1.5 ─ T6 4.5 ─ T4d 4        ends 19.0   (critical path)
+ 3.5 ─ W: T5b 1.5 ─ T5a 3 ─ T5c 4.5                         ends 12.5, then fixes
+19.0 ─ T7 integration (A, 4h; lanes on fixes)               ends 23.0
+23.0 ─ T8 /hire (U, 3h)                                     ends 26.0
+26.0 ─ T10 deployment + failure tests (A + I, 5h) ∥ T9 docs (U, 1.5h)   ends 31.0
+31.0 ─ T11 review (A, 2h)                                   ends 33.0
+33.0 ─ T12 contingency                                       2h left before the 35h freeze
 ```
 
-The critical path is lane R (T4a → T4b → T4c → T6) into T7, T8, T10, T11. Consequences:
+T6 needs T5a and T5b (done at 8.0) and T4c (done at 10.5): it starts at 10.5 on lane R. T4d can run on lane W after
+T5c (from 12.5) instead of on R; that **ownership transfer of `packages/toolkit/**` and `packages/router-client/**`
+to W** is recorded in the execution record before W edits them, and brings lane R's end to 15.0 and T7's start to
+15.0 (about 4h more contingency).
 
-- D1 defaults to branch A (demo host) for building; D1-B would add 6–10 infrastructure hours and is effectively
-  outside this budget.
-- D2-B moves the critical path past the freeze unless T4d moves to lane W after T5c and provider breadth, the second
-  worker name and slots are cut at once.
+Consequences:
+
+- D1 defaults to branch A (demo host) for building; D1-B would add 6–10 infrastructure hours and is outside this
+  budget.
+- **D2-B does not fit as scheduled.** R's crypto work (+8–10h) puts T7 at about 23–25 even with the T4d transfer,
+  and the serial T7 → T8 → T10 → T11 tail (14h) then ends at 37–39, past the freeze. If the owner chooses D2-B, the
+  scope is reduced at once, before T2: (1) the T4d transfer to W above; (2) T8 `/hire` reduced to the pinned no-call
+  contrast plus one live hire view (2h instead of 3); (3) T10 reduced to AT-2, AT-3 and AT-12 real, the remaining
+  real runs replaced by their doubles (3h instead of 5); (4) slots, the second worker name and the live catalogue
+  endpoint cut. That brings the tail to about 11h and the end to about 34–36: still at the edge, so the owner also
+  accepts that the contingency is gone.
 - Cut immediately (before T2): the second worker name, provider breadth beyond two APIs, the public record index,
   physical migration onto the existing Router host.
 

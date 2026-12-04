@@ -32,7 +32,11 @@ blocks the step; "should" is follow-up.
 | 17 | Requester-side MCP server after fixes | `requester-review2(-prompt).md` | REVISE | 1 / 2 | All 3 applied |
 | 18 | Requester-side MCP server, last round | `requester-review3(-prompt).md` | APPROVE | 0 / 0 | Merged (pull request #3) |
 
-Rounds 14 to 18 reviewed work in pull requests #2 and #3, both merged on 2026-12-04.
+| 19 | Witness (design c): requirements, design and tasks, draft v1 (no code) | `witness-spec-review1(-prompt).md` | REVISE | 7 / 13 | All 20 applied in v1.1 of `../witness-*.md` (fail-closed final order, ownership kept by the facts read, seq state machine, executor fencing, discriminated proof check, mapped-address SSRF guard, idempotency before admission, schedule recount) |
+| 20 | Witness specs v1.1, re-review | `witness-spec-review2(-prompt).md` | REVISE | 7 / 3 (round 1: 5 must and 9 should resolved, the rest partly) | All 10 applied in v1.2 (containment before spawn, admission as one transaction, re-POST after `execution_not_found`, purchase recovery per write boundary, seq lookup first, worker restart continuation, Router attested digest in both modes, slot binding, schedule). v1.2 not reviewed again; its first check is the T1 review |
+
+Rounds 14 to 18 reviewed work in pull requests #2 and #3, both merged on 2026-12-04. Rounds 19 and 20 took place on
+2026-12-05 on branch `task/witness-c`.
 
 In numbers: 14 review rounds on this repository's requirements, design and code (plus four on the video material and
 one demo consultation); two ended in APPROVE and two in APPROVE WITH CHANGES; the rounds with counted findings
