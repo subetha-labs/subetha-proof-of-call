@@ -38,7 +38,7 @@ ETHGlobal Tokyo の提出動画と同じ作り方にする。
 左（requester）:
 
 ```sh
-source demo/video/session.sh requester runtime/video-take-1 <env>
+source demo/video/session.sh requester runtime/video-take-1 <env> runtime/video-own-provider.sh
 ```
 
 右（worker）:
@@ -51,7 +51,7 @@ source demo/video/session.sh worker runtime/video-take-1 <env>
 
 右の端末は、**デモの変数を読み込んでいない新しいウインドウ**で開く。`session.sh worker` が `<env>` から取り出すのは zkTLS の lab の変数 3 つだけで、Router の認証情報と支払いの鍵は取り出さない（すでにその端末に入っている変数を消すことはしない）。worker のプロセス自体は `env -i` で起動され、受け取るのは `PATH`・`HOME`・worker の作業場所・受け渡しのディレクトリ・lab の変数だけ。
 
-別の API（自前の Provider など）を映すときは、`DEMO_PROFILE`・`DEMO_API_HOST`・`DEMO_API_PATH`・`DEMO_UPSTREAM_PAY_TO` を export するファイルを作り、requester の行の 4 番目の引数に渡す。自前の Provider の場合の中身（秘密の値は無い。`runtime/` の下に置けば Git の対象外）:
+**動画で映す API は自前の Provider**（`provider-x402-base.subethalabs.com/v1/eth/snapshot`、ETH の mark price と 24 時間の変化を返す有料 API、0.01 test USDC）。requester の行の 4 番目の引数は、デモの API をこの Provider に向けるファイルで、`DEMO_PROFILE`・`DEMO_API_HOST`・`DEMO_API_PATH`・`DEMO_UPSTREAM_PAY_TO` を export する。中身（秘密の値は無い。`runtime/` の下に置けば Git の対象外）:
 
 ```sh
 export DEMO_PROFILE=priv-a-x402-get
@@ -69,10 +69,10 @@ export DEMO_UPSTREAM_PAY_TO=0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1
 - 支払いの範囲を [REHEARSAL.md](REHEARSAL.md) に書き足してから始める。
 - 本番の録画の直前に、録画なしで 1 テイク流す。受信の決済は第三者の facilitator を通るので、そこが止まっていると `plan-call` が通らない。
 
-| 映す API | 1 回の呼び出し | 1 テイク（2 回） | mandate の値 |
+| API | 1 回の呼び出し | 1 テイク（2 回） | mandate の値 |
 |---|---|---|---|
-| 第三者の test API（`tollbooth-hello-testnet.sjwilliams8.workers.dev/hello`） | 0.002 test USDC | 0.004 | `--upstream-max 1000 --per-call-max 2000 --total-max 6000` |
-| 自前の Provider（`provider-x402-base.subethalabs.com/v1/eth/snapshot`） | 0.011 test USDC | 0.022 | `--upstream-max 10000 --per-call-max 11000 --total-max 30000` |
+| **自前の Provider**（動画で映す。`provider-x402-base.subethalabs.com/v1/eth/snapshot`） | 0.011 test USDC | 0.022 | `--upstream-max 10000 --per-call-max 11000 --total-max 30000` |
+| 第三者の test API（予備。`tollbooth-hello-testnet.sjwilliams8.workers.dev/hello`。4 番目の引数を付けずに `session.sh` を読み込む） | 0.002 test USDC | 0.004 | `--upstream-max 1000 --per-call-max 2000 --total-max 6000` |
 
 ## 2. 画面の録画
 
@@ -82,14 +82,14 @@ export DEMO_UPSTREAM_PAY_TO=0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1
 
 QuickTime で画面全体の収録を始め、次の順に実行する。
 
-**D1（左）** mandate と task。API と上限の値は、上の表から映す API のものを入れる。
+**D1（左）** mandate と task（自前の Provider の値。予備の API で撮るときは、`--api` と 3 つの上限を上の表の値に替える）。
 
 ```sh
-requester mandate --task demo-1 --worker agent-b --profile "$DEMO_PROFILE" --api GET:tollbooth-hello-testnet.sjwilliams8.workers.dev/hello --inbound-network $NET --inbound-asset $USDC --upstream-network $NET --upstream-asset $USDC --upstream-pay-to "$DEMO_UPSTREAM_PAY_TO" --upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3 --ttl-seconds 900 | brief
+requester mandate --task demo-1 --worker agent-b --profile "$DEMO_PROFILE" --api GET:provider-x402-base.subethalabs.com/v1/eth/snapshot --inbound-network $NET --inbound-asset $USDC --upstream-network $NET --upstream-asset $USDC --upstream-pay-to "$DEMO_UPSTREAM_PAY_TO" --upstream-max 10000 --per-call-max 11000 --total-max 30000 --max-calls 3 --ttl-seconds 900 | brief
 ```
 
 ```sh
-requester task --instruction "Get the reference value from the specified API and report it in one line." | brief
+requester task --instruction "Get the ETH mark price from the specified API and report it in one line." | brief
 ```
 
 **D2（左）** `clear` を打ってから、mandate に無い API。`REFUSED`、`payment signed: no` が出る。

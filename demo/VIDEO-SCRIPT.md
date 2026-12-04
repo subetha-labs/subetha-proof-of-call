@@ -32,12 +32,14 @@ If the recorded voice runs long, cut in this order: the live `buy` in H1 (keep t
 
 ## Commands on screen
 
+The API on screen is the author's own provider, `GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot` (an ETH perpetual snapshot: mark price and 24-hour change; 0.01 test USDC per call on Base Sepolia, plus the Router's fee of 0.001).
+
 `requester`, `worker` and `brief` are defined by `demo/video/session.sh`, which is sourced off camera. `requester` and `worker` are the same entry points as `npm run requester --` and `npm run worker --`; the worker starts with an empty environment except the zkTLS lab variables. `brief` (`demo/video/brief.mjs`) prints a short view of the command's JSON so that it can be read at video size; the full verdict is saved next to it and in `evidence/`.
 
 | Scene | Terminal | Command |
 |---|---|---|
-| D1 | left | `requester mandate --task demo-1 --worker agent-b --profile "$DEMO_PROFILE" --api GET:<host><path> --inbound-network $NET --inbound-asset $USDC --upstream-network $NET --upstream-asset $USDC --upstream-pay-to "$DEMO_UPSTREAM_PAY_TO" --upstream-max <n> --per-call-max <n> --total-max <n> --max-calls 3 --ttl-seconds 900 \| brief` |
-| D1 | left | `requester task --instruction "Get the reference value from the specified API and report it in one line." \| brief` |
+| D1 | left | `requester mandate --task demo-1 --worker agent-b --profile "$DEMO_PROFILE" --api GET:provider-x402-base.subethalabs.com/v1/eth/snapshot --inbound-network $NET --inbound-asset $USDC --upstream-network $NET --upstream-asset $USDC --upstream-pay-to "$DEMO_UPSTREAM_PAY_TO" --upstream-max 10000 --per-call-max 11000 --total-max 30000 --max-calls 3 --ttl-seconds 900 \| brief` |
+| D1 | left | `requester task --instruction "Get the ETH mark price from the specified API and report it in one line." \| brief` |
 | D2 | left | `requester plan-call --api GET:not-allowed.example.com/v1/anything \| brief` |
 | D3 | left | `requester plan-call \| brief`, then `ls $AGENT_HANDOFF_DIR/call-1` |
 | D4 | right | `worker work --call 1 \| brief` |
