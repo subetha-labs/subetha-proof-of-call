@@ -202,4 +202,30 @@ describe("containment check (5.3 step 1)", () => {
     expect(cgroupContainment(fs("100\n", "1:name=systemd:/x\n"))()).toEqual({ ok: false, reason: "cgroup_unreadable" });
     expect(cgroupContainment(fs("", "0::/system.slice/proof-of-call-live.service\n"))()).toEqual({ ok: false, reason: "cgroup_unreadable" });
   });
+  it("accepts this process's own descendants (the esbuild service tsx starts), and nothing whose ancestry does not reach it", () => {
+    const withStats = (procs: string, stats: Record<number, string>) => {
+      const base = fs(procs);
+      return {
+        ...base,
+        readFile: (file: string) => {
+          const match = /^\/proc\/([0-9]+)\/stat$/.exec(file);
+          if (match !== null) {
+            const stat = stats[Number(match[1])];
+            if (stat === undefined) throw new Error("ENOENT");
+            return stat;
+          }
+          return base.readFile(file);
+        },
+      };
+    };
+    // A child (ppid 100) and a grandchild whose command name holds a space and parentheses.
+    expect(cgroupContainment(withStats("100\n101\n102\n", { 101: "101 (esbuild) S 100 1 1", 102: "102 (a) (b c) S 101 1 1" }))()).toEqual({ ok: true });
+    // A leftover of a previous instance: re-parented to init (or a subreaper), not ours.
+    expect(cgroupContainment(withStats("100\n103\n", { 103: "103 (delivery) S 1 1 1" }))()).toEqual({ ok: false, reason: "cgroup_not_alone" });
+    expect(cgroupContainment(withStats("100\n104\n", { 104: "104 (node) S 999 1 1", 999: "999 (supervise) S 1 1 1" }))()).toEqual({ ok: false, reason: "cgroup_not_alone" });
+    // Ancestry that cannot be read fails closed.
+    expect(cgroupContainment(withStats("100\n105\n", {}))()).toEqual({ ok: false, reason: "cgroup_not_alone" });
+    // This process itself must be in the group.
+    expect(cgroupContainment(withStats("101\n", { 101: "101 (esbuild) S 100 1 1" }))()).toEqual({ ok: false, reason: "cgroup_not_alone" });
+  });
 });

@@ -32,6 +32,24 @@ export interface BuiltWitness {
   readonly scheduler: FifoScheduler;
 }
 
+/**
+ * Startup for D1-A, where the scheduler is shared with the live service's lab steps: containment check, owner lock and
+ * restart recovery (`gateway.start()`, design 5.3). Unless that succeeds, the shared scheduler is FENCED: nothing more
+ * runs through it — no witness job, and no live lab step either — because a process of a previous instance (or
+ * another owner of the store) may still be alive next to it. The caller then also mounts no listener and starts no
+ * maintenance (which would write to a store this process does not own). An operator looks, fixes, and restarts.
+ */
+export async function startShared(built: BuiltWitness): Promise<{ readonly ok: true; readonly recovered: Readonly<Record<string, number>> } | { readonly ok: false; readonly reason: string }> {
+  try {
+    const started = await built.gateway.start();
+    if (!started.ok) built.scheduler.fence();
+    return started;
+  } catch {
+    built.scheduler.fence();
+    return { ok: false, reason: "recovery_failed" };
+  }
+}
+
 /** Builds the gateway from the environment. Throws with a fixed message (naming the variable, never its value). */
 export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouterFacts; readonly containment?: ContainmentCheck; readonly scheduler?: FifoScheduler; readonly onFatal?: (reason: string) => void } = {}): BuiltWitness {
   const need = (name: string): string => {

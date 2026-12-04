@@ -26,6 +26,7 @@ export class FifoScheduler implements Scheduler {
   #admitting = true;
   #fenced = false;
   #idle: (() => void)[] = [];
+  #capacityWaiters: (() => void)[] = [];
 
   constructor(options: FifoSchedulerOptions) {
     if (!Number.isSafeInteger(options.capacity) || options.capacity < 1) throw new Error("scheduler capacity must be a positive integer");
@@ -61,7 +62,21 @@ export class FifoScheduler implements Scheduler {
   }
 
   release(ticket: string): void {
-    this.#tickets.delete(ticket);
+    if (this.#tickets.delete(ticket)) this.#wakeCapacity();
+  }
+
+  /**
+   * Resolves at the next change that may let a `reserve` succeed or makes waiting pointless: a ticket released, or a
+   * fence. The live service's lab step waits on this (D1-A shared binding) instead of polling.
+   */
+  whenCapacity(): Promise<void> {
+    return new Promise((resolve) => this.#capacityWaiters.push(resolve));
+  }
+
+  #wakeCapacity(): void {
+    const waiting = this.#capacityWaiters;
+    this.#capacityWaiters = [];
+    for (const resolve of waiting) resolve();
   }
 
   holds(ticket: string): boolean {
@@ -81,6 +96,7 @@ export class FifoScheduler implements Scheduler {
     this.#admitting = false;
     this.#queue.length = 0;
     if (!this.#running) this.#pump();
+    this.#wakeCapacity();
   }
 
   get fenced(): boolean {

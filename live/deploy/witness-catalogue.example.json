@@ -1,0 +1,7 @@
+{
+  "version": "2026-12-05.1",
+  "profiles": [
+    { "profileId": "priv-a-x402-get", "tlsMode": "proxy", "method": "GET" },
+    { "profileId": "priv-3p-x402-get", "tlsMode": "proxy", "method": "GET" }
+  ]
+}
