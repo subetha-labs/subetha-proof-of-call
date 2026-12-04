@@ -3,6 +3,7 @@ import path from "node:path";
 
 import {
   acceptanceText,
+  canonicalJson,
   answerSha256,
   answerText,
   answerTextFor,
@@ -25,8 +26,9 @@ import {
 } from "../../../packages/protocol/src/index.js";
 import { readBounded, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
-import { auditCall, signedBy, suppliedFromTexts, type CallAudit, type Derived } from "./audit.js";
+import { answerOptionFor, auditCall, auditTask, signedBy, suppliedFromTexts, type CallAudit, type Derived } from "./audit.js";
 import { childHomeOf, delegatedSectionOf, parseDelegatedAgentAnswer, readChildMandate, readChildResult, readTreeJournal } from "./child-verdict.js";
+import { hireRefusedText } from "./child-runner.js";
 import { readHire } from "./hire.js";
 import { readLedger, type LedgerLine } from "./ledger.js";
 import { callDirOf, loadMandate } from "./plan-call.js";
@@ -64,6 +66,7 @@ export interface DelegatedAuditReport {
   readonly children: readonly ChildAudit[];
   readonly root: {
     readonly calls: readonly CallAudit[];
+    readonly acceptanceValid: boolean | null;
     readonly answerSignatureValid: boolean | null;
     readonly quotesSaved?: string;
     readonly quotesRecomputed: string;
@@ -171,6 +174,12 @@ function acceptanceOf(home: string): string | undefined {
   }
 }
 
+/** The task secret R sent this node's worker (its hire input), or undefined. */
+function taskSecretOf(home: string): string | undefined {
+  const input = readJson(path.join(home, "hire-input.json"), 256 * 1024);
+  return isRecord(input) && typeof input["taskSecret"] === "string" ? input["taskSecret"] : undefined;
+}
+
 interface ChildWalk {
   readonly audit: ChildAudit;
   readonly fresh: RecordedCall[];
@@ -243,13 +252,24 @@ async function auditChild(lab: Lab, rootHome: string, state: TreeState, events: 
       if (result !== undefined && acceptanceValid !== result.acceptanceValid) out.push("child_acceptance_validity_differs");
     }
 
-    // The child's supplied transcript, rebuilt from the stored texts of R's own record of the child.
+    // The child's supplied transcript, rebuilt from R's own records of the child: its call seqs from the stored texts
+    // and its hire seqs from its `hire-seqs.json` (a child may not hire, but a hire it asked for is refused, journaled
+    // and supplied, and the child signs over that refusal row too).
     const supplied = suppliedFromTexts(hire!);
     if (!supplied.consistent) out.push("child_supplied_digest_mismatch");
+    const childSeqOut: string[] = [];
+    let hireRows: DelegatedSuppliedEntry[] = [];
+    try {
+      hireRows = auditHireSeqs(rootHome, state, events, childSeqOut, { home, taskId: childTaskId });
+    } catch {
+      childSeqOut.push("hire_seqs_evidence_unreadable");
+    }
+    out.push(...childSeqOut.map((code) => `child_${code}`));
+    const entries: DelegatedSuppliedEntry[] = [...supplied.entries.filter((entry) => !hireRows.some((row) => row.seq === entry.seq)), ...hireRows].sort((left, right) => left.seq - right.seq);
     if (result !== undefined) {
       let digest: string | undefined;
       try {
-        digest = suppliedSha256(supplied.entries);
+        digest = delegatedSuppliedSha256(entries);
       } catch {
         digest = undefined;
       }
@@ -267,7 +287,9 @@ async function auditChild(lab: Lab, rootHome: string, state: TreeState, events: 
       answerSignatureValid = false;
       if (signedAnswer !== undefined && acceptance !== undefined && supplied.complete) {
         try {
-          answerSignatureValid = await signedBy(answerTextFor(acceptance, { taskId: childTaskId, answer: signedAnswer.answer, claims: signedAnswer.claims }, supplied.entries), signedAnswer.signature, address);
+          // The delegated 7.2 text (equal to the witness text when no row is a hire row and no claim cites a child).
+          const text = answerText({ acceptanceSha256: sha256Hex(acceptance), taskId: childTaskId, answerSha256: answerSha256(signedAnswer.answer), claimsSha256: delegatedClaimsSha256(signedAnswer.claims), suppliedSha256: delegatedSuppliedSha256(entries) });
+          answerSignatureValid = await signedBy(text, signedAnswer.signature, address);
         } catch {
           answerSignatureValid = false;
         }
@@ -391,19 +413,16 @@ function readHireSeqs(home: string, taskId: string): { ok: true; seqs: SeqView[]
   return { ok: true, seqs };
 }
 
-/** Refusals that a parent's seq can receive without a journal line (checkHire `journal: false`). */
-const UNJOURNALED_REFUSALS = new Set(["hire_seq_conflict", "hire_action_invalid", "tree_path"]);
-
 /**
  * `hire-seqs.json` against the journal: each seq's action digest, its terminal decision (bound with the same child and
  * mandate digest, or refused with the same reason), `child_ended` with the same result digest, and a `child_result`
  * supply carrying that digest. Returns the delegated supplied entries of the hire seqs (acknowledged supplies only),
  * rebuilt from R's own records.
  */
-function auditHireSeqs(rootHome: string, state: TreeState, events: readonly TreeEvent[], out: string[]): DelegatedSuppliedEntry[] {
-  const taskId = state.rootTaskId;
+function auditHireSeqs(rootHome: string, state: TreeState, events: readonly TreeEvent[], out: string[], node: { readonly home: string; readonly taskId: string } = { home: rootHome, taskId: state.rootTaskId }): DelegatedSuppliedEntry[] {
+  const taskId = node.taskId;
   const supplied: DelegatedSuppliedEntry[] = [];
-  const read = readHireSeqs(rootHome, taskId);
+  const read = readHireSeqs(node.home, taskId);
   const decisions = [...state.hireSeqs.entries()].filter(([key]) => key.startsWith(`${taskId}\n`));
   if (read === undefined) {
     if (decisions.length > 0) out.push("hire_seqs_missing");
@@ -442,13 +461,11 @@ function auditHireSeqs(rootHome: string, state: TreeState, events: readonly Tree
       }
     }
     if (refused !== undefined) {
+      // Every refusal R records is journaled first (DH-4 decision: a conflicting action is never recorded or
+      // supplied as a `hire_seq_conflict` refusal; the parent's hire ends instead), with the same reason.
       const reason = refused["reason"];
-      if (decision === undefined) {
-        if (typeof reason !== "string" || !UNJOURNALED_REFUSALS.has(reason)) out.push(`hire_seq_refusal_not_in_journal:${seq}`);
-      } else if (decision.state !== "refused" || decision.reason !== reason) {
-        // A conflicting action at a used seq is refused without a journal line; the persisted decision stands.
-        if (reason !== "hire_seq_conflict") out.push(`hire_seq_refusal_differs_from_journal:${seq}`);
-      }
+      if (decision === undefined) out.push(`hire_seq_refusal_not_in_journal:${seq}`);
+      else if (decision.state !== "refused" || decision.reason !== reason) out.push(`hire_seq_refusal_differs_from_journal:${seq}`);
     }
     if (bound === undefined && refused === undefined && decision !== undefined) out.push(`hire_seq_decision_not_recorded:${seq}`);
     const childId = decision?.state === "bound" ? decision.childTaskId : undefined;
@@ -490,6 +507,12 @@ function auditHireSeqs(rootHome: string, state: TreeState, events: readonly Tree
       if (decision?.state === "bound") out.push(`hire_seq_refused_supply_for_bound_seq:${seq}`);
       const digest = value.text === undefined ? undefined : sha256Hex(value.text);
       if (value.textSha256 !== digest || (done["textSha256"] ?? undefined) !== digest) out.push(`hire_seq_refusal_text_differs:${seq}`);
+      // The whole payload is exactly what R writes for the journaled refusal (reason, fixed text, the node's secret).
+      const journaledReason = decision?.state === "refused" ? decision.reason : undefined;
+      const secret = taskSecretOf(node.home);
+      const text = journaledReason === undefined ? undefined : hireRefusedText(journaledReason);
+      const expected = text === undefined || secret === undefined ? undefined : { taskId, taskSecret: secret, seq, outcome: "refused", text, textSha256: sha256Hex(text), reason: journaledReason };
+      if (expected === undefined || canonicalJson(expected) !== canonicalJson(value)) out.push(`hire_seq_refusal_payload_differs:${seq}`);
       supplied.push({ seq, outcome: "refused", ...(digest === undefined ? {} : { textSha256: digest }) });
     } else out.push(`hire_seq_supply_outcome_invalid:${seq}`);
   }
@@ -551,6 +574,26 @@ export async function auditDelegated(deps: { readonly lab: Lab }, options: { rea
   const rawRecord = readHire(home);
   const record = rawRecord !== undefined && wellFormedHire(rawRecord) ? rawRecord : undefined;
   if (rawRecord !== undefined && record === undefined) rootOut.push("hire_record_malformed");
+  // W1's acceptance (7.1), re-verified against the pinned address from the text rebuilt from R's own hire input.
+  let acceptanceValid: boolean | null = null;
+  if (record !== undefined && record.worker.kind === "ens") {
+    const acceptance = acceptanceOf(home);
+    // Progress of the root: a result, a call seq, an own reservation, any hire record or any journaled hire decision
+    // or tree reservation (every reservation's path starts at the root), acknowledged or not.
+    const progress =
+      record.result !== undefined ||
+      record.seqs.length > 0 ||
+      hireSupplied.length > 0 ||
+      ledger.some((line) => line.type === "call_reserved") ||
+      existsSync(path.join(home, "hire-seqs.json")) ||
+      (journal.ok && (journal.state.hireSeqs.size > 0 || journal.state.reservations.size > 0));
+    if (record.acceptance !== undefined) {
+      acceptanceValid = acceptance !== undefined && record.acceptance.text === acceptance && (await signedBy(acceptance, record.acceptance.signature, record.worker.address));
+      if (record.acceptance.valid !== acceptanceValid) rootOut.push("acceptance_validity_differs");
+    } else if (progress) rootOut.push("acceptance_missing");
+    // Nothing is planned, hired or answered without a valid acceptance.
+    if (acceptanceValid !== true && progress) rootOut.push("progress_without_valid_acceptance");
+  }
   if (record !== undefined && record.worker.kind === "ens" && record.result !== undefined) {
     answerSignatureValid = false;
     const acceptance = acceptanceOf(home);
@@ -634,10 +677,40 @@ export async function auditDelegated(deps: { readonly lab: Lab }, options: { rea
     tree,
     hireSeqs: { disagreements: seqOut },
     children,
-    root: { calls: rootCalls, answerSignatureValid, ...(savedQuotes === undefined ? {} : { quotesSaved: savedQuotes }), quotesRecomputed: recomputed.summary.quotes, disagreements: rootOut },
+    root: { calls: rootCalls, acceptanceValid, answerSignatureValid, ...(savedQuotes === undefined ? {} : { quotesSaved: savedQuotes }), quotesRecomputed: recomputed.summary.quotes, disagreements: rootOut },
     disagreements,
   };
   const file = path.join(home, "audit-delegated.json");
   writePrivateJson(file, report);
   return { ok: true, report, file };
+}
+
+/**
+ * A delegated root home, from any persisted sign of it: the budget journal, or delegated terms of depth 0 in the hire
+ * input (written before anything is sent). A delegated root whose journal is gone is still audited as one, so the
+ * missing journal is reported instead of falling back to the default auditor.
+ */
+export function isDelegatedRoot(home: string): boolean {
+  if (existsSync(path.join(home, "tree.jsonl"))) return true;
+  const input = readJson(path.join(home, "hire-input.json"), 256 * 1024);
+  if (!isRecord(input)) return false;
+  const delegated = input["delegated"];
+  return isRecord(delegated) && delegated["depth"] === 0;
+}
+
+/**
+ * The audit of any finished task, as the requester MCP core and `poc audit` show it: `auditDelegated` for a delegated
+ * root (its tree, hire seqs, children and root), `auditTask` for every other task (unchanged).
+ */
+export async function auditAnyTask(deps: { readonly lab: Lab }, options: { readonly home: string; readonly handoffDir: string }): Promise<{ ok: true; disagreements: number; view: Record<string, unknown>; file: string } | { ok: false; reason: string }> {
+  if (isDelegatedRoot(options.home)) {
+    const audited = await auditDelegated(deps, { home: options.home });
+    if (!audited.ok) return audited;
+    const report = audited.report;
+    return { ok: true, disagreements: report.disagreements, file: audited.file, view: { mode: "delegated", disagreements: report.disagreements, tree: report.tree, hireSeqs: report.hireSeqs, children: report.children, root: report.root } };
+  }
+  const audited = await auditTask(deps, { home: options.home, ...answerOptionFor(options.home, options.handoffDir) });
+  if (!audited.ok) return audited;
+  const report = audited.report;
+  return { ok: true, disagreements: report.disagreements, file: audited.file, view: { disagreements: report.disagreements, calls: report.calls, ...(report.hire === undefined ? {} : { hire: report.hire }), ...(report.task === undefined ? {} : { task: report.task }) } };
 }

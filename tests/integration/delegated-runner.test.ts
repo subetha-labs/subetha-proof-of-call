@@ -3,10 +3,11 @@
  * doubles. W1 hires W2 through R; R resolves W2 by its configured name, runs W2's call with its own key under the
  * child task id, charges every ancestor before signing, and supplies W2's result to W1.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { auditDelegated } from "../../agents/requester/src/audit-children.js";
 import { childHomeOf, readHireSeqs, readTreeEvents, treeFile } from "../../agents/requester/src/budget-tree.js";
 import { hireWorker } from "../../agents/requester/src/hire.js";
 import { readLedger } from "../../agents/requester/src/ledger.js";
@@ -78,9 +79,14 @@ describe("nested hire: the whole loop on doubles", () => {
     expect(child.supplied[0]).toMatchObject({ seq: 1, outcome: "verified", callNumber: 1 });
     // hire-seqs history (spec 3.4).
     expect(readHireSeqs(d.world.home, "task-1").seqs[0]!.history.map((state) => state.state)).toEqual(["received", "bound", "child_started", "child_ended", "supplying", "supplied"]);
-    // R kept the whole answer (with the child claim) for R2, and today's answer file with W1's own claims only.
+    // R kept the whole answer (with the child claim): the delegated verdict and audit read worker-answer.json.
     expect(JSON.parse(readFileSync(path.join(d.world.home, "delegated-answer.json"), "utf8")).claims).toEqual(root.claims);
-    expect(JSON.parse(readFileSync(path.join(d.world.home, "worker-answer.json"), "utf8")).claims).toEqual([]);
+    expect(JSON.parse(readFileSync(path.join(d.world.home, "worker-answer.json"), "utf8")).claims).toEqual(root.claims);
+    // The delegated task verdict: W1's claim citing the child call is checked against R's record of that call.
+    const verdict = JSON.parse(readFileSync(path.join(d.world.home, "task-verdict.json"), "utf8"));
+    expect(verdict.delegated).toMatchObject({ version: "subetha-task-verdict-delegated-v1", rootTaskId: "task-1", problems: [] });
+    expect(verdict.delegated.children).toMatchObject([{ childTaskId, status: "answered", problems: [] }]);
+    expect(verdict.claims).toMatchObject([{ callNumber: 1, childTaskId }]);
   });
 
   it("option off: accept_task carries no `delegated` member, a hire action is not understood, no journal exists", async () => {
@@ -153,6 +159,64 @@ describe("acceptance test 1: refused hires (nothing resolved, nothing signed, re
     expect(child.supplied).toMatchObject([{ seq: 1, outcome: "refused", reason: "hire_not_allowed" }]);
     expect(tree.events.filter((event) => event.type === "child_refused")).toMatchObject([{ parentTaskId: childIdOf(1, action), reason: "hire_not_allowed" }]);
     expect(ports.resolved).toEqual([CHILD_NAME]);
+    // The audit rebuilds the child's transcript with its refused hire row: the child's signature checks out.
+    const audited = await auditDelegated({ lab: d.world.lab }, { home: d.world.home });
+    expect(audited.ok).toBe(true);
+    if (!audited.ok) return;
+    expect(audited.report.children).toMatchObject([{ childTaskId: childIdOf(1, action), answerSignatureValid: true, disagreements: [] }]);
+    expect(audited.report.disagreements).toBe(0);
+  });
+});
+
+describe("integration review: the delegated audit catches tampered root evidence", () => {
+  const edit = (file: string, change: (value: Record<string, unknown>) => Record<string, unknown>): void => writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>)));
+
+  it("W1's acceptance signature replaced while `valid: true` is kept: acceptance_validity_differs", async () => {
+    const action = hireActionOf({ seq: 1 });
+    const childTaskId = childIdOf(1, action);
+    root.script = [{ hire: action }, "done"];
+    root.claims = [{ text: "ETH is 3120.55 USDC", callNumber: 1, quote: "3120.55", childTaskId }];
+    child.script = [{ seq: 1, apiId: "eth-price" }, "done"];
+    child.claims = [{ text: "ETH is 3120.55 USDC", callNumber: 1, quote: "3120.55" }];
+    const { result } = await runRoot(d, root, ports);
+    expect(result.ok && result.ended).toBe("done");
+    const clean = await auditDelegated({ lab: d.world.lab }, { home: d.world.home });
+    expect(clean.ok && clean.report.disagreements).toBe(0);
+    expect(clean.ok && clean.report.root.acceptanceValid).toBe(true);
+    const other = await child.acceptTask(root.accepted!);
+    edit(path.join(d.world.home, "hire.json"), (value) => ({ ...value, acceptance: { ...(value["acceptance"] as Record<string, unknown>), signature: (other as { signature: string }).signature } }));
+    const tampered = await auditDelegated({ lab: d.world.lab }, { home: d.world.home });
+    expect(tampered.ok && tampered.report.root.disagreements).toContain("acceptance_validity_differs");
+  });
+
+  it("root acceptance removed after the child ran but before its result reached W1: acceptance_missing and progress_without_valid_acceptance", async () => {
+    root.script = [{ hire: hireActionOf({ seq: 1 }) }, "done"];
+    child.script = [{ seq: 1, apiId: "eth-price" }, "done"];
+    child.claims = [{ text: "ETH is 3120.55 USDC", callNumber: 1, quote: "3120.55" }];
+    root.throwAt = { tool: "supply_result", error: new Error("connection reset") };
+    const { result } = await runRoot(d, root, ports);
+    expect(result.ok && result.ended).toBe("worker_gone");
+    expect(root.supplied).toHaveLength(0);
+    edit(path.join(d.world.home, "hire.json"), (value) => {
+      const { acceptance: _gone, ...rest } = value;
+      return rest;
+    });
+    const tampered = await auditDelegated({ lab: d.world.lab }, { home: d.world.home });
+    expect(tampered.ok && tampered.report.root.disagreements).toEqual(expect.arrayContaining(["acceptance_missing", "progress_without_valid_acceptance"]));
+  });
+
+  it("a refusal payload whose reason differs from the journal (text and digests kept): hire_seq_refusal_payload_differs", async () => {
+    root.script = [{ hire: hireActionOf({ seq: 1, ensName: "evil.subetha-agents.eth" }) }, "done"];
+    const { result } = await runRoot(d, root, ports);
+    expect(result.ok && result.ended).toBe("done");
+    const clean = await auditDelegated({ lab: d.world.lab }, { home: d.world.home });
+    expect(clean.ok && clean.report.disagreements).toBe(0);
+    edit(path.join(d.world.home, "hire-seqs.json"), (value) => ({
+      ...value,
+      seqs: (value["seqs"] as { history: Record<string, unknown>[] }[]).map((entry) => ({ ...entry, history: entry.history.map((state) => (state["state"] === "supplying" ? { ...state, payload: { ...(state["payload"] as Record<string, unknown>), reason: "hire_children" } } : state)) })),
+    }));
+    const tampered = await auditDelegated({ lab: d.world.lab }, { home: d.world.home });
+    expect(tampered.ok && tampered.report.hireSeqs.disagreements).toContain("hire_seq_refusal_payload_differs:1");
   });
 });
 

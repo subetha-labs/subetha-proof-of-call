@@ -3,13 +3,11 @@ import { closeSync, existsSync, openSync, readFileSync, unlinkSync } from "node:
 import path from "node:path";
 
 import { pinnedFetch, type PinnedFetchOptions, type PinnedHost } from "../../../packages/identity/src/safe-fetch.js";
-import { recoverTextSigner, verifyAcceptance, verifyAnswer } from "../../../packages/identity/src/sign.js";
+import { verifyDelegatedAnswer } from "../../../packages/identity/src/delegated-sign.js";
+import { verifyAcceptance, verifyAnswer } from "../../../packages/identity/src/sign.js";
 import {
-  acceptanceSha256,
   acceptanceText,
-  answerText,
   delegatedClaimsSha256,
-  delegatedSuppliedSha256,
   DELEGATED_TERMS_VERSION,
   parseDelegatedNextAction,
   parseDelegatedTerms,
@@ -51,6 +49,7 @@ import { delegatedSuppliedOf, HireSeqs, type ChildPorts, type HireSeqEnd } from 
 import { appendLedger, readLedger } from "./ledger.js";
 import { callDirOf, loadMandate, planCall, resumeCall, type CallRecord } from "./plan-call.js";
 import type { RouterPort } from "./router.js";
+import { decideDelegatedTaskVerdict } from "./child-verdict.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
 import type { RequesterTransport } from "./transport-local.js";
 import { recordUnverified, verifyCall } from "./verify.js";
@@ -90,7 +89,7 @@ export interface HireDeps {
    * The signature checks (7.1, 7.2): lane W's `verifyAcceptance` / `verifyAnswer`, which rebuild the texts from R's
    * own values and require the RESOLVED address as signer. Replaceable only to observe them in tests.
    */
-  readonly signatures?: { readonly acceptance: typeof verifyAcceptance; readonly answer: typeof verifyAnswer };
+  readonly signatures?: { readonly acceptance: typeof verifyAcceptance; readonly answer: typeof verifyAnswer; readonly delegatedAnswer?: typeof verifyDelegatedAnswer };
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly randomBytes?: (size: number) => Uint8Array;
@@ -240,7 +239,7 @@ export class Hire {
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #random: (size: number) => Uint8Array;
   readonly #log: (line: string) => void;
-  readonly #signatures: { readonly acceptance: typeof verifyAcceptance; readonly answer: typeof verifyAnswer };
+  readonly #signatures: { readonly acceptance: typeof verifyAcceptance; readonly answer: typeof verifyAnswer; readonly delegatedAnswer: typeof verifyDelegatedAnswer };
   #record!: HireRecord;
   #input!: HireInput;
   /** Delegated mode: this task's hire seqs (`hire-seqs.json`) and its node of the tree. */
@@ -253,7 +252,7 @@ export class Hire {
     this.#sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     this.#random = deps.randomBytes ?? ((size: number) => nodeRandomBytes(size));
     this.#log = deps.log ?? (() => undefined);
-    this.#signatures = deps.signatures ?? { acceptance: verifyAcceptance, answer: verifyAnswer };
+    this.#signatures = { acceptance: deps.signatures?.acceptance ?? verifyAcceptance, answer: deps.signatures?.answer ?? verifyAnswer, delegatedAnswer: deps.signatures?.delegatedAnswer ?? verifyDelegatedAnswer };
   }
 
   #save(): void {
@@ -526,6 +525,11 @@ export class Hire {
         const continued = await this.#hireSeqs!.handle(hireAction.seq, hireAction, this.#parentPort());
         if (continued === "stopping") return STOPPING;
         if (continued === "task_closed") break;
+        // DH-4 (`hire_seq_conflict`): another action at a used hire seq. Nothing is journaled, written or supplied
+        // for it: the seq's persisted decision is the only payload ever supplied at that seq (W already holds it, or
+        // gets it byte for byte on resume), and a second, different payload at one seq would contradict it. W asking
+        // again at an answered seq is a broken or hostile worker, so the hire ends `seq_conflict`.
+        if (continued === "seq_conflict") this.#log(`requester: hire seq ${hireAction.seq}: hire_seq_conflict (the persisted decision stands; nothing supplied)`);
         if (continued !== undefined) return this.#end(continued);
         lastActivity = this.#now();
         continue;
@@ -760,9 +764,9 @@ export class Hire {
   /**
    * The signed result in delegated mode (DH-9): the 7.2 text with the delegated claims and supplied digests (equal to
    * witness.ts's when there are no child rows), rebuilt from R's own records (call seqs from the hire record, hire
-   * seqs from `hire-seqs.json`), signed by the resolved address. Claims citing a child call are kept apart from the
-   * task's own claims: `worker-answer.json` holds the own claims (today's verdict rules), `delegated-answer.json`
-   * the whole answer with every claim (R2's task verdict reads it).
+   * seqs from `hire-seqs.json`), signed by the resolved address. `worker-answer.json` and `delegated-answer.json`
+   * both keep the whole answer with every claim (a claim citing a child call keeps its `childTaskId`); the delegated
+   * task verdict and the delegated audit read `worker-answer.json`.
    */
   async #collectDelegatedResult(): Promise<HireResult> {
     const worker = this.#record.worker as EnsWorker;
@@ -800,10 +804,11 @@ export class Hire {
     if (reason === undefined) {
       try {
         const supplied = delegatedSuppliedOf(this.#record, this.#hireSeqs!.records);
-        const acceptance = acceptanceText(this.#input.hire, this.#input.task);
-        const text = answerText({ acceptanceSha256: acceptanceSha256(acceptance), taskId: result.taskId, answerSha256: answerSha256(result.answer), claimsSha256: claimsDigest, suppliedSha256: delegatedSuppliedSha256(supplied.entries) });
-        const signer = await recoverTextSigner(text, result.signature);
-        valid = supplied.consistent && signer !== undefined && signer === worker.address;
+        // Lane W's verifier (packages/identity/src/delegated-sign.ts): the delegated 7.2 text rebuilt from the
+        // acceptance text R verified, the result's answer and claims and R's OWN supplied rows; the signer must be
+        // the resolved address.
+        const check = await this.#signatures.delegatedAnswer(acceptanceText(this.#input.hire, this.#input.task), result, supplied.entries, worker.address);
+        valid = supplied.consistent && check.valid;
         if (!supplied.consistent) reason = "supplied_results_differ";
         else if (!valid) reason = "answer_signature_invalid";
       } catch {
@@ -815,9 +820,12 @@ export class Hire {
       result: { answerSha256: answerSha256(result.answer), claimsSha256: claimsDigest === "" ? claimsSha256([]) : claimsDigest, signature: result.signature, valid, ...(reason === undefined ? {} : { reason }) },
     };
     this.#save();
-    const ownClaims = result.claims.filter((claim) => claim.childTaskId === undefined).map((claim) => ({ text: claim.text, callNumber: claim.callNumber, quote: claim.quote }));
-    writePrivateJson(path.join(this.#options.home, "delegated-answer.json"), { version: "subetha-delegated-answer-v1", taskId: result.taskId, answer: result.answer, claims: result.claims });
-    writePrivateJson(path.join(this.#options.home, "worker-answer.json"), { version: AGENT_ANSWER_VERSION, taskId: result.taskId, answer: result.answer, claims: ownClaims });
+    // The whole answer, with every claim (a claim citing a child call keeps its `childTaskId`): the delegated task
+    // verdict (`decideDelegatedTaskVerdict`) checks such a claim against R's own record of that child call, and the
+    // delegated audit recomputes the claims digest from this file. `delegated-answer.json` keeps the same claims.
+    const claims = result.claims.map((claim) => ({ text: claim.text, callNumber: claim.callNumber, quote: claim.quote, ...(claim.childTaskId === undefined ? {} : { childTaskId: claim.childTaskId }) }));
+    writePrivateJson(path.join(this.#options.home, "delegated-answer.json"), { version: "subetha-delegated-answer-v1", taskId: result.taskId, answer: result.answer, claims });
+    writePrivateJson(path.join(this.#options.home, "worker-answer.json"), { version: AGENT_ANSWER_VERSION, taskId: result.taskId, answer: result.answer, claims });
     return this.#end("done");
   }
 
@@ -836,7 +844,11 @@ export class Hire {
     const answer = isRecord(answerRaw) && answerRaw["version"] === AGENT_ANSWER_VERSION ? (answerRaw as unknown as Parameters<typeof decideTaskVerdict>[0]["answer"]) : undefined;
     const record = this.#record;
     const witness = this.#deps.transport.kind === "witness" ? { ensWorker: record.worker.kind === "ens", ...(this.#deps.commonOperator === true ? { commonOperator: true } : {}) } : undefined;
-    const base = decideTaskVerdict({ mandate, ledger, calls: recordedCalls(home, ledger), ...(answer === undefined ? {} : { answer }), ...(witness === undefined ? {} : { witness }) });
+    const input = { mandate, ledger, calls: recordedCalls(home, ledger), ...(answer === undefined ? {} : { answer }), ...(witness === undefined ? {} : { witness }) };
+    // A delegated root (depth 0): the unchanged rules over every claim (one citing `(childTaskId, callNumber)` is
+    // checked against R's own record of that child call) plus the child section (DH-11). A child, and the default
+    // path, keep today's verdict.
+    const base = this.#input?.delegated?.depth === 0 ? decideDelegatedTaskVerdict({ ...input, rootHome: home }) : decideTaskVerdict(input);
     const worker: TaskVerdictWorker =
       record.worker.kind === "ens"
         ? {
@@ -921,12 +933,14 @@ export async function mcpWorkerClient(endpoint: string, pin: PinnedHost, fetchOp
 }
 
 /**
- * Whether a home holds a hire that has not ended. Nothing calls this yet: the requester MCP server does NOT resume
- * hires at start (its task list is in memory; after a restart `task_status`/`get_result` answer `unknown_task`, while
- * the hire's files stay in its data directory). Resuming from this check is left for after the hackathon freeze.
+ * Whether a home holds a hire that a later run would continue (`poc serve` resumes these at start, DS-2): one that has
+ * not ended, or one that ended `worker_gone` without a worker result (the same exception as `Hire.#run`: W may only
+ * have been unreachable).
  */
 export function unfinishedHire(home: string): boolean {
   if (!existsSync(hireFile(home))) return false;
   const input = readHireInput(home);
-  return input !== undefined && input.ended === undefined;
+  if (input === undefined) return false;
+  if (input.ended === undefined) return true;
+  return input.ended === "worker_gone" && readHire(home)?.result === undefined;
 }

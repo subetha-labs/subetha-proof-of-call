@@ -21,7 +21,8 @@ import path from "node:path";
 import { MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
-import { answerOptionFor, auditTask } from "../../requester/src/audit.js";
+import { auditAnyTask } from "../../requester/src/audit-children.js";
+import { isDelegatedVerdict, type TaskVerdictDelegated } from "../../requester/src/child-verdict.js";
 import { BudgetTree, childHomeOf, readHireSeqs, TreeCorruptError } from "../../requester/src/budget-tree.js";
 import { childPortsOf, type EnsHireSeam } from "../../requester/src/hire-ens.js";
 import { readHire, rootTermsOf, unfinishedHire, type EnsWorker, type HireApi, type HireDelegation } from "../../requester/src/hire.js";
@@ -310,6 +311,36 @@ export function containsSecret(text: string, secrets: readonly string[]): boolea
     for (const form of escapedForms(secret)) if (lower.includes(form)) return true;
   }
   return false;
+}
+
+/**
+ * The child section of a delegated root's verdict as `get_result` shows it (DH-11): every child's identity,
+ * attribution, its own claims checked against the calls R verified, its calls and its budget, plus the tree's usage
+ * per node (the root node is charged every call of the tree) and the refused hires. Worker prose goes through `text`.
+ */
+export function delegatedResultView(section: TaskVerdictDelegated, text: (value: string) => string): Record<string, unknown> {
+  return {
+    rootTaskId: section.rootTaskId,
+    note: section.note,
+    tree: section.tree,
+    children: section.children.map((child) => ({
+      childTaskId: child.childTaskId,
+      parentSeq: child.parentSeq,
+      ensName: child.ensName,
+      snapshot: child.snapshot,
+      status: child.status,
+      reason: child.reason,
+      attribution: child.attribution,
+      answerFromSubWorker: { untrusted: true, present: child.answer.present, text: text(child.answer.text) },
+      quotes: child.claims.map((claim) => ({ claim: text(claim.text), quote: text(claim.quote), childTaskId: child.childTaskId, callNumber: claim.callNumber, status: claim.status, where: claim.where })),
+      reservedCalls: child.calls.map((call) => ({ callNumber: call.callNumber, zkTlsVerdict: call.verified ? "verified" : "not_verified", ...(call.unverifiedReason === null ? {} : { reason: call.unverifiedReason }), totalAtomic: call.total, paymentId: call.paymentId, ...(call.responseSha256 === undefined ? {} : { provenResponseSha256: call.responseSha256 }) })),
+      summary: child.summary,
+      budget: child.budget,
+      problems: child.problems,
+    })),
+    refusedHires: section.refusedHires,
+    problems: section.problems,
+  };
 }
 
 export const WORK_ORDER_NOTE =
@@ -975,9 +1006,10 @@ export class RequesterCore {
     const task = this.#tasks.get(taskId);
     if (task === undefined) return fail("unknown_task", "No task with this id.");
     if (task.state === "queued" || task.state === "running") return fail("not_finished", "The task is still running; wait with task_status.");
-    const audited = await auditTask({ lab: this.#deps.lab }, { home: task.dirs.home, ...answerOptionFor(task.dirs.home, task.dirs.handoffDir) });
+    // A delegated root is audited with its child graph (auditDelegated); every other task as before (auditTask).
+    const audited = await auditAnyTask({ lab: this.#deps.lab }, { home: task.dirs.home, handoffDir: task.dirs.handoffDir });
     if (!audited.ok) return fail("audit_failed", audited.reason);
-    return this.#guard({ ok: true, value: { taskId: task.id, disagreements: audited.report.disagreements, calls: audited.report.calls, ...(audited.report.hire === undefined ? {} : { hire: audited.report.hire }), ...(audited.report.task === undefined ? {} : { task: audited.report.task }), note: "Re-derived from the requester's saved evidence only; nothing was asked of the Router or the worker, and nothing was added to the ledger." } });
+    return this.#guard({ ok: true, value: { taskId: task.id, ...audited.view, note: "Re-derived from the requester's saved evidence only; nothing was asked of the Router or the worker, and nothing was added to the ledger." } });
   }
 
   getResult(taskId: string): Result<Record<string, unknown>> {
@@ -993,11 +1025,23 @@ export class RequesterCore {
     } catch {
       return fail("books_unreadable", "The requester's ledger of this task could not be read.");
     }
-    const spent = { consumedAtomic: consumed, consumed: `${units6(consumed)} test USDC`, totalMaxAtomic: task.mandate.totalMax, perCallMaxAtomic: task.mandate.perCallMaxTotal, reservedCalls: calls, maxCalls: task.mandate.maxCalls };
+    const spent = {
+      consumedAtomic: consumed,
+      consumed: `${units6(consumed)} test USDC`,
+      totalMaxAtomic: task.mandate.totalMax,
+      perCallMaxAtomic: task.mandate.perCallMaxTotal,
+      reservedCalls: calls,
+      maxCalls: task.mandate.maxCalls,
+      // Delegated root: these figures are the root's own ledger; `delegated.tree` charges every call of the tree
+      // (the children's included) to the root node too.
+      ...(task.ens?.delegated === undefined ? {} : { scope: "root_ledger_only" }),
+    };
     const hire = task.ens === undefined ? {} : { hire: this.#hireView(task) };
     if (task.verdict === undefined) return this.#guard({ ok: true, value: { taskId: task.id, state: task.state, worker: this.#workerShown(task), failure: task.failure ?? "no_verdict", ...hire, spent, note: "No verdict could be decided for this task. Amounts come from the requester's ledger." } });
-    const { verdict, withheld } = this.#shown(task.verdict, [...this.#deps.secrets, ...this.#secretsOf(task)]);
-    const tx = (hash: string | undefined): string | undefined => (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? `https://sepolia.basescan.org/tx/${hash}` : undefined);
+    const secrets = [...this.#deps.secrets, ...this.#secretsOf(task)];
+    const { verdict, withheld } = this.#shown(task.verdict, secrets);
+    const delegatedView = isDelegatedVerdict(task.verdict) ? delegatedResultView(task.verdict.delegated, (value) => (containsSecret(value, secrets) ? WITHHELD_TEXT : value)) : undefined;
+    const tx =(hash: string | undefined): string | undefined => (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? `https://sepolia.basescan.org/tx/${hash}` : undefined);
     const report = task.reportWritten === true && existsSync(task.dirs.reportFile) ? { reportFile: path.relative(this.#deps.baseDir, task.dirs.reportFile), reportFileAbsolute: task.dirs.reportFile } : {};
     return this.#guard({
       ok: true,
@@ -1021,7 +1065,13 @@ export class RequesterCore {
           ...(call.responseSha256 === undefined ? {} : { provenResponseSha256: call.responseSha256 }),
         })),
         refusedBeforePayment: verdict.refusals.map((refusal) => ({ ...(refusal.host === undefined ? {} : { api: `https://${refusal.host}${refusal.path ?? ""}`.slice(0, 200) }), reason: refusal.reason })),
-        quotes: verdict.claims.map((claim) => ({ claim: claim.text, quote: claim.quote, callNumber: claim.callNumber, status: claim.status, where: claim.where })),
+        // A claim citing a sub-worker's call keeps its composite identity (childTaskId, callNumber): call 1 of a child
+        // is not the root's call 1.
+        quotes: verdict.claims.map((claim) => {
+          const childTaskId = (claim as { readonly childTaskId?: unknown }).childTaskId;
+          return { claim: claim.text, quote: claim.quote, ...(typeof childTaskId === "string" ? { childTaskId } : {}), callNumber: claim.callNumber, status: claim.status, where: claim.where };
+        }),
+        ...(delegatedView === undefined ? {} : { delegated: delegatedView }),
         summary: verdict.summary,
         uncheckedSentences: verdict.uncheckedSentences,
         notChecked: verdict.notChecked,

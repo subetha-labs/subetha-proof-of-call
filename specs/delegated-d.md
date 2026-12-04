@@ -53,7 +53,7 @@ Nothing W holds can spend; R signs every payment; SubEtha holds no prepaid balan
 | DH-1 | Delegated mode is an explicit option per root task (`delegated: { maxChildren, childNames }` on `hire_worker`, CLI flag on `poc serve submit`); off by default. |
 | DH-2 | R sends W the delegated terms (`DelegatedTerms`) as the `delegated` member of `accept_task`, only in delegated mode. |
 | DH-3 | W1 may emit `{kind:"hire", seq, ensName, instruction, apiIds, budget:{total, perCall, maxCalls, expiresAtMs}, maxDepth}`. Amounts are decimal atomic units of the mandate's inbound asset. It is a request; W supplies no URL, host, path, amount of a call, key or deadline of a call. |
-| DH-4 | R persists `child_bound` (or `child_refused`) for `(parentTaskId, seq, actionSha256)` **before** any network call for that seq (ENS resolution included). The first decision of a seq is terminal (`checkHire` → `HireDecision`): the same action again resumes the bound child, or re-supplies the persisted refusal with its original reason (no new journal line; an identical duplicate refusal line from a crash is idempotent); a different action at a used seq is answered `hire_seq_conflict` without a journal line, and the seq's persisted decision stands. Bound-after-refused, refused-after-bound and a refusal with another reason make the journal invalid. |
+| DH-4 | R persists `child_bound` (or `child_refused`) for `(parentTaskId, seq, actionSha256)` **before** any network call for that seq (ENS resolution included). The first decision of a seq is terminal (`checkHire` → `HireDecision`): the same action again resumes the bound child, or re-supplies the persisted refusal with its original reason (no new journal line; an identical duplicate refusal line from a crash is idempotent); a different action at a used seq is a `hire_seq_conflict`: no journal line, nothing written to the seq's record and nothing supplied, the seq's persisted decision stands, and R ends the parent's hire with `seq_conflict` (see the note below this table). Bound-after-refused, refused-after-bound and a refusal with another reason make the journal invalid. |
 | DH-5 | R refuses a hire (nothing resolved, nothing signed) unless: the parent may hire (`depth < maxDepth`, children < `maxChildren`), `ensName` is one of the configured child names, `apiIds` ⊆ parent's APIs, child expiry ≤ parent expiry, and the child budget fits every ancestor's per-call cap and **remaining** total and call count (`checkHire`). |
 | DH-6 | One child level: the root has depth 0, a child depth 1, and a child cannot hire (`maxDepth` of a hire action must be 0). Children run depth-first inside the active root job; at most one child runs at a time per root. |
 | DH-7 | R resolves the child name through the existing pinned ENS path (`hire-ens.ts`), hires W2 with a child mandate (`ChildMandate`, `childTaskId = childTaskIdOf(...)`), verifies W2's acceptance and final signature against W2's pinned address, and runs every W2 call with the unchanged `planCall` + witness transport + verification under the child task id. |
@@ -61,6 +61,24 @@ Nothing W holds can spend; R signs every payment; SubEtha holds no prepaid balan
 | DH-9 | W1's final signature (witness 7.2 text, unchanged) covers the child-result digest through `delegatedSuppliedSha256`; W1's claims may cite a child call as `(childTaskId, callNumber)`. |
 | DH-10 | No deadlock: W2 is never enqueued behind W1 on the MCP core's promise chain (`requester-mcp/src/core.ts`); W1's supply and wall deadlines are extended while its child runs (worker-service). Proven by a timeout test with doubles. |
 | DH-11 | A child's signed answer is attribution, not verification. The task verdict lists the child section with per-call verdicts; a claim of W1 that cites a child call is checked against R's decrypted response of that child call, exactly like an own call. |
+
+**DH-4 decision (integration, 2026-12-05).** v1 said a conflicting action at a used seq "is answered
+`hire_seq_conflict`" to the worker. The only channel from R to W for a seq is `supply_result`, and R always supplies
+a seq's persisted decision before asking W for anything new (pending seqs are resumed first). So when W shows a
+different action at a used seq, W has already been supplied (or will be re-supplied byte for byte) that seq's decision:
+W's service refuses a second, different payload at a supplied seq (`supply_conflict`), and a payload for an unsupplied
+seq would contradict the persisted decision in the transcript W signs. Supplying a `hire_seq_conflict` refusal is
+therefore either undeliverable or unsafe for the transcript. R instead writes nothing (no journal line, no seq-record
+state, no supply), logs `hire_seq_conflict`, and ends the parent's hire with `seq_conflict` (shown as the worker
+section's reason in the task verdict). The same end applies to a call at a hire seq and a hire at a call seq (DB-3).
+The audit requires every refusal recorded in `hire-seqs.json` to be journaled with the same reason (an unjournaled
+`hire_seq_conflict` refusal is a disagreement), matching `validateHireSeqs`.
+
+**Integration review (Codex CLI, `gpt-6-astra`, read-only).** `reviews/delegated-d-integrate-review1.md` REVISE
+(4 MUST, 2 SHOULD, 1 NIT: all applied except the subprocess-kill restart test), `review2` REVISE (1 MUST, 2 SHOULD:
+applied; socket-level restart after `worker_gone` added), `review3` REVISE (1 MUST applied: root acceptance progress
+also from hire records and the journal; 1 SHOULD open: a real process-kill restart test, beyond the exception-based
+crash tests of `delegated-recovery.test.ts`).
 
 ### 2.3 Budget tree (DB)
 
@@ -160,7 +178,8 @@ Doubles (`tests/integration/delegated-*.test.ts`, owned by R1 unless noted):
 1. Hire outside API set, over a per-call cap, over remaining total/calls, expiry after parent, depth > 0, too many
    children, a name not in `childNames` → refused, nothing resolved, nothing signed (refusal supplied to W1).
 2. Sibling and parent calls near exhaustion cannot exceed any ancestor; counters asserted independently per node.
-3. Repeated hire seq resumes; conflicting action at the same seq refused.
+3. Repeated hire seq resumes; conflicting action at the same seq is `hire_seq_conflict`: nothing journaled or
+   supplied, the persisted decision stands, the parent's hire ends `seq_conflict` (DH-4 decision).
 4. Crash after `child_bound`, after `child_refused` (before its supply), after `tree_reserved` but before
    `call_reserved` (DB-7 b: `reservation_interrupted`, still charged), after `call_reserved`, after child supply:
    restart of `poc serve` gives no second purchase, no second reservation and no second child (same `childTaskId`).

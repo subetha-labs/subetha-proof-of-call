@@ -335,6 +335,36 @@ describe("poc serve: stop and restart (DS-1, DS-2, acceptance test 4)", () => {
     expect(serveLockMessage(refused)).toContain("is NOT running now (a stale lock)");
     expect(existsSync(lockFile)).toBe(true);
   });
+
+  it("W1 unreachable after the child result was supplied: the hire ends worker_gone without a result, and a restart resumes it to done without a second purchase or child", async () => {
+    const { core } = await serve(newCore());
+    scriptNested();
+    const root = workers.get(ROOT_NAME)!;
+    root.throwAt = { tool: "get_result", error: new Error("connection reset") };
+    const hired = await ask("submit", { ...MANDATE, name: ROOT_NAME, task: "Report the ETH price, using a sub-worker.", delegated: { maxChildren: 1, childNames: [CHILD_NAME] } });
+    const taskId = String(hired["taskId"]);
+    await core.idle();
+    const first = await ask("task_status", { taskId });
+    expect(first["state"]).toBe("failed");
+    expect(world.router.counts.purchase).toBe(1);
+    expect(root.supplied).toHaveLength(1);
+    await handle!.stop();
+    handle = undefined;
+    client?.close();
+    client = undefined;
+
+    const restarted = newCore();
+    await serve(restarted);
+    expect(handle!.resumed).toEqual([taskId]);
+    await restarted.idle();
+    const status = await ask("task_status", { taskId });
+    expect(status["state"]).toBe("done");
+    expect(world.router.counts.purchase).toBe(1);
+    expect(resolutions).toEqual([ROOT_NAME, CHILD_NAME]);
+    expect(workers.get(CHILD_NAME)!.calls.filter((tool) => tool === "accept_task")).toHaveLength(1);
+    expect(root.supplied).toHaveLength(1);
+    expect(readTreeEvents(treeFile(path.join(baseDir, taskId, "requester-home"))).map((event) => event.type)).toEqual(["tree_root", "child_bound", "tree_reserved", "child_ended"]);
+  });
 });
 
 describe("poc serve: bounded log without secrets (DS-4)", () => {

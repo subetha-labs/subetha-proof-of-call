@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-import { answerOptionFor, auditTask } from "../../../agents/requester/src/audit.js";
+import { auditAnyTask } from "../../../agents/requester/src/audit-children.js";
 import { readConfig, tasksDir } from "./config.js";
 import { platformRefusal, trustedLab } from "./delivery.js";
 
@@ -40,11 +40,12 @@ export async function runAudit(dataDir: string, taskId: string | undefined, env:
     print(`poc audit: ${lab.reason}`);
     return false;
   }
-  const audited = await auditTask({ lab: lab.lab }, { home, ...answerOptionFor(home, path.join(dir, "handoff")) });
+  // A delegated root is audited with its child graph (auditDelegated); every other task as before (auditTask).
+  const audited = await auditAnyTask({ lab: lab.lab }, { home, handoffDir: path.join(dir, "handoff") });
   if (!audited.ok) {
     print(`poc audit: ${audited.reason}`);
     return false;
   }
-  print(JSON.stringify({ taskId, disagreements: audited.report.disagreements, calls: audited.report.calls, ...(audited.report.hire === undefined ? {} : { hire: audited.report.hire }), ...(audited.report.task === undefined ? {} : { task: audited.report.task }), file: audited.file }, null, 2));
-  return audited.report.disagreements === 0;
+  print(JSON.stringify({ taskId, ...audited.view, file: audited.file }, null, 2));
+  return audited.disagreements === 0;
 }

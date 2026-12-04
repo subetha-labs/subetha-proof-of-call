@@ -38,6 +38,7 @@ import {
 } from "../../packages/protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import { auditDelegated } from "../../agents/requester/src/audit-children.js";
+import { hireRefusedText } from "../../agents/requester/src/child-runner.js";
 import { decideDelegatedTaskVerdict, isDelegatedVerdict, parseDelegatedAgentAnswer, readTreeJournal } from "../../agents/requester/src/child-verdict.js";
 import { readLedger } from "../../agents/requester/src/ledger.js";
 import { loadMandate } from "../../agents/requester/src/plan-call.js";
@@ -240,7 +241,8 @@ async function delegatedHome(options: { readonly unresolved?: boolean } = {}): P
   ]);
 
   // R's records of W1's hire seqs.
-  const refusalText = "refused: hire_worker_not_allowed";
+  // Exactly the fixed text R's writer supplies (the audit rebuilds the whole refusal payload from the journal).
+  const refusalText = hireRefusedText("hire_worker_not_allowed");
   const childPayload = { taskId: ROOT, taskSecret: "cd".repeat(32), seq: 1, outcome: "child_result", child: childResult, childSha256: resultSha };
   const refusalPayload = { taskId: ROOT, taskSecret: "cd".repeat(32), seq: 2, outcome: "refused", text: refusalText, textSha256: sha(refusalText), reason: "hire_worker_not_allowed" };
   writePrivateJson(path.join(home, "hire-seqs.json"), {
