@@ -49,3 +49,7 @@ Base Sepolia, 2026-12-04 (UTC 03:38–03:43). Acceptance of the Router's credent
 Also checked: a second plain GET and a GET after a Router restart return the same value with no new journal rows; the status read needs the order value (404 without it) and never carries the header value; the header value is on disk only in the purchase's vault file, and the order value nowhere. All three transactions (including the top-up of the test buyer, [`0x81d53c3d…4a11`](https://sepolia.basescan.org/tx/0x81d53c3d0bfb81b34779917d5320b0f6a807b10ec779b8c6c5025960fcd44a11)) have status success; finality was not checked.
 
 The first attempt was refused before payment (`per_purchase_limit`): with USDC both legs fall in the same budget bucket, so the operator's per-purchase limit must cover inbound plus outbound. That was a configuration error of the run, not a code change.
+
+## testnet-rename-check-20261204T035008Z.json
+
+One run of `demo/run-testnet.sh` after the rename to Proof of Call (new environment variable names and order-id domain tag) and after a restart of the demo Router: the disallowed call was refused before any payment (`api_not_allowed`), and the allowed call was verified (`verified: true`, paymentId `f1349fdf-e0e6-417b-bd92-6e81959858d2`). The second call and the cheating-worker case were not run.
