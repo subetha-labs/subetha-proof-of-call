@@ -84,7 +84,7 @@ host yet (see "Known gaps").
      relying on it. Without it, the proxy's own connection handling is the only bound on connections per client.
 
    Check the address rule once from outside: a request with a made-up `X-Forwarded-For: 1.2.3.4` must still be
-   counted under your real address (start two more `refused` runs than `LIVE_RUNS_PER_IP_PER_HOUR` allows; the last
+   counted under your real address (start two more `refused` runs than `LIVE_FREE_RUNS_PER_IP_PER_HOUR` allows; the last
    ones answer 429 whatever the header says). No access log is needed; paths carry only run ids. If the proxy logs,
    it must not log request bodies.
 7. **A writable data directory** (`LIVE_DATA_DIR`), used by this service alone:
@@ -170,6 +170,9 @@ The service itself (all optional):
 | `LIVE_LIFETIME_BUDGET_ATOMIC` | `3000000` (3 test USDC) | paid runs stop for good at this spend |
 | `LIVE_RUNS_PER_IP_PER_HOUR`, `LIVE_RUNS_PER_IP_PER_DAY` | `6`, `20` | per-address limits |
 | `LIVE_RUNS_PER_HOUR` | `40` | limit for everyone together |
+| `LIVE_FREE_RUNS_PER_IP_PER_HOUR`, `LIVE_FREE_RUNS_PER_IP_PER_DAY`, `LIVE_FREE_RUNS_PER_HOUR` | `30`, `100`, `200` | the same three limits for runs that cost nothing (the `refused` scenario), counted in their own bucket |
+| `DEMO_ROUTER_INBOUND_RECIPIENT`, `DEMO_ROUTER_OUTBOUND_ADDRESS` | none | the Router's public addresses (where it receives the requester's payment; where it pays APIs from), as its operator states them. Shown in `/llms.txt`, `/api`, `/api/status`, each finished run and each report. The requester's own address is derived from the funding key at start (`DEMO_REQUESTER_ADDRESS` is used only when that fails); an address that is not stated is not shown |
+| `LIVE_PUBLISH_RESPONSE_ETH_SNAPSHOT`, `LIVE_PUBLISH_RESPONSE_HELLO` | on | publish the proven response body of a verified call (at most 8 KB, checked by the output guard, served as plain text with `nosniff`); set `0` for an API whose content must not be shown |
 | `LIVE_MAX_QUEUE` | `8` | runs that may wait |
 | `LIVE_RETAIN_RUNS` | `200` | finished runs kept on disk |
 | `LIVE_TRUST_PROXY` | unset | `1` = a reverse proxy on this host is in front: on loopback connections the client address is the last `X-Forwarded-For` entry. Needs a loopback `LIVE_HOST` |

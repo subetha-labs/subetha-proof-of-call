@@ -59,7 +59,15 @@ export interface Steps {
 type Env = Readonly<Record<string, string | undefined>>;
 
 /** What the requester process may see. */
-const REQUESTER_ENV = ["SUBETHA_ROUTER_DIR", "SUBETHA_ROUTER_URL", "SUBETHA_ROUTER_PRINCIPAL", "SUBETHA_ROUTER_TOKEN", "SUBETHA_PAYER_PRIVATE_KEY", "SUBETHA_ZKTLS_SRS_DAT", "SUBETHA_ZKTLS_DELIVERY_BIN", "SUBETHA_ZKTLS_LAB_DIR"] as const;
+const REQUESTER_ENV = ["SUBETHA_ROUTER_DIR", "SUBETHA_ROUTER_URL", "SUBETHA_ROUTER_PRINCIPAL", "SUBETHA_ROUTER_TOKEN", "SUBETHA_PAYER_PRIVATE_KEY", "SUBETHA_ZKTLS_SRS_DAT", "SUBETHA_ZKTLS_DELIVERY_BIN", "SUBETHA_ZKTLS_LAB_DIR", "PROOF_OF_CALL_REQUESTER_ADDRESS", "PROOF_OF_CALL_ROUTER_INBOUND_RECIPIENT", "PROOF_OF_CALL_ROUTER_OUTBOUND_ADDRESS"] as const;
+/** The names under which the parties' public addresses reach the requester's report (they are not secrets). */
+export function partyEnvOf(parties: { readonly requester?: string; readonly routerInbound?: string; readonly routerOutbound?: string } | undefined): Record<string, string> {
+  return {
+    ...(parties?.requester === undefined ? {} : { PROOF_OF_CALL_REQUESTER_ADDRESS: parties.requester }),
+    ...(parties?.routerInbound === undefined ? {} : { PROOF_OF_CALL_ROUTER_INBOUND_RECIPIENT: parties.routerInbound }),
+    ...(parties?.routerOutbound === undefined ? {} : { PROOF_OF_CALL_ROUTER_OUTBOUND_ADDRESS: parties.routerOutbound }),
+  };
+}
 /** What the worker process may see: the lab variables only. No Router credential, no funding key. */
 const WORKER_ENV = ["SUBETHA_ZKTLS_SRS_DAT", "SUBETHA_ZKTLS_DELIVERY_BIN", "SUBETHA_ZKTLS_LAB_DIR"] as const;
 

@@ -204,7 +204,7 @@ describe("running a scenario over HTTP", () => {
   });
 
   it("says which limit refused a run, with the right status and Retry-After", async () => {
-    await boot({ perIpPerHour: 1, dailyBudget: 5_000n });
+    await boot({ freePerIpPerHour: 1, dailyBudget: 5_000n });
     const budget = await post(JSON.stringify({ scenario: "verified" }));
     expect(budget.status).toBe(503);
     expect(((await budget.json()) as { error: string }).error).toBe("budget_exhausted_today");
@@ -212,6 +212,11 @@ describe("running a scenario over HTTP", () => {
     const limited = await post(JSON.stringify({ scenario: "refused" }));
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(3500);
+    // The wait is in the JSON body too, and the refusal says what the limit is.
+    const limitedBody = (await limited.json()) as { error: string; detail: string; retryAfterSeconds: number };
+    expect(limitedBody.error).toBe("rate_limited_address");
+    expect(limitedBody.retryAfterSeconds).toBe(Number(limited.headers.get("retry-after")));
+    expect(limitedBody.detail).toContain("1 an hour");
     const status = (await (await get("/api/status")).json()) as { paidRunsPossible: boolean; acceptingRuns: boolean };
     expect(status).toMatchObject({ acceptingRuns: true, paidRunsPossible: true });
   });
@@ -234,7 +239,7 @@ describe("request limits and unknown addresses", () => {
   });
 
   it("takes the caller's address from the last X-Forwarded-For hop only when told to trust the proxy", async () => {
-    await boot({ perIpPerHour: 1, trustProxy: true });
+    await boot({ freePerIpPerHour: 1, trustProxy: true });
     const from = (address: string): Promise<Response> => fetch(`${base}/api/runs`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": `203.0.113.99, ${address}` }, body: JSON.stringify({ scenario: "refused" }) });
     expect((await from("198.51.100.1")).status).toBe(202);
     expect((await from("198.51.100.1")).status).toBe(429);
@@ -258,7 +263,7 @@ describe("request limits and unknown addresses", () => {
     expect(clientAddressOf(undefined, "198.51.100.7", true)).toBe("unknown");
 
     // Over HTTP, without the proxy setting: rotating the header does not get a second run past the limit.
-    await boot({ perIpPerHour: 1 });
+    await boot({ freePerIpPerHour: 1 });
     const from = (address: string): Promise<Response> => fetch(`${base}/api/runs`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": address }, body: JSON.stringify({ scenario: "refused" }) });
     expect((await from("198.51.100.1")).status).toBe(202);
     expect((await from("198.51.100.2")).status).toBe(429);

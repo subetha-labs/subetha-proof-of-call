@@ -11,17 +11,17 @@
  * - `evidence/<id>/` — private: what is kept of a run whose payment status could not be established;
  * - `budget.json`, `paid-admission.json`, the usage file — the books.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { pacingOf } from "../../demo/preflight-live.js";
 import { privateDir, writePrivate, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
-import type { ApiChoice, LiveConfig } from "./config.js";
+import { rateLimitsOf, type ApiChoice, type LiveConfig } from "./config.js";
 import { NO_GUARD, type OutputGuard } from "./guard.js";
 import { Budget, RateLimiter, type BudgetState, type BudgetTrouble } from "./limits.js";
 import { paidRunTakes, SCENARIOS, type PaymentStatus, type QueueView, type RunRecord, type Scenario } from "./model.js";
-import { runScenario, stepsOf, type RunOutcome } from "./runner.js";
+import { DEFAULT_ASKED_API, runScenario, stepsOf, type RunOutcome } from "./runner.js";
 import type { RunDirs, Steps } from "./steps.js";
 
 export interface CreateInput {
@@ -45,6 +45,8 @@ export interface ServiceDeps {
   readonly log?: (line: string) => void;
   /** Checked before anything public is stored; fed with sensitive values the tools print. Default: forbids nothing. */
   readonly guard?: OutputGuard;
+  /** How often a running step notes that it is still going (default 10 s). */
+  readonly progressMs?: number;
   /** Test seam: how the budget file is written. */
   readonly writeBudget?: (file: string, state: BudgetState) => void;
   /** Test seam: how the private recovery state of a run is written. */
@@ -81,6 +83,9 @@ export function resumePaidRuns(dataDir: string): ResumeResult {
   }
 }
 
+/** The largest proven response body that is published with a run (the lab's own limit for a response is far below). */
+export const MAX_PUBLISHED_RESPONSE = 8 * 1024;
+
 /** The usage file is rewritten without its expired lines once it has this many. */
 const USAGE_COMPACT_LINES = 200;
 const USAGE_LINE = /^([0-9]{9,11}) (quote|open|close)(?: ([A-Za-z0-9._:-]{1,120}))?$/;
@@ -100,6 +105,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 export class LiveService {
   readonly #config: LiveConfig;
   readonly #steps: Steps;
+  readonly #progressMs: number | undefined;
   readonly #now: () => number;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #log: (line: string) => void;
@@ -118,6 +124,7 @@ export class LiveService {
   readonly #reserved = new Map<string, bigint>();
   readonly #subscribers = new Map<string, Set<(record: RunRecord) => void>>();
   readonly #rate: RateLimiter;
+  readonly #freeRate: RateLimiter;
   readonly #budget: Budget;
   readonly #guard: OutputGuard;
   readonly #writeRecovery: (file: string, state: RecoveryState) => void;
@@ -137,6 +144,7 @@ export class LiveService {
 
   constructor(deps: ServiceDeps) {
     this.#config = deps.config;
+    this.#progressMs = deps.progressMs;
     this.#steps = deps.steps;
     this.#now = deps.now ?? Date.now;
     this.#sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -153,6 +161,8 @@ export class LiveService {
     this.#workDir = path.join(this.#config.dataDir, "work");
     this.#admissionFile = path.join(this.#config.dataDir, "paid-admission.json");
     this.#rate = new RateLimiter(this.#config);
+    // Runs that cost nothing are counted on their own, more generously (see `rateLimitsOf`).
+    this.#freeRate = new RateLimiter(rateLimitsOf(this.#config).free);
     this.#admission = this.#loadAdmission();
     this.#budget = new Budget(path.join(this.#config.dataDir, "budget.json"), { daily: this.#config.dailyBudget, lifetime: this.#config.lifetimeBudget }, this.#now(), deps.writeBudget);
     const trouble = this.#budget.trouble(this.#now());
@@ -333,6 +343,8 @@ export class LiveService {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     // A published report belongs to a finished record that names it; a withheld record names none.
     if (candidate.withheld === true || (candidate.state === "done" && candidate.result?.reportPath === undefined)) rmSync(path.join(dir, "report.html"), { force: true });
+    // The same for the published response body.
+    if (candidate.withheld === true || (candidate.state === "done" && candidate.result?.responsePath === undefined)) rmSync(path.join(dir, "response.bin"), { force: true });
     writePrivate(path.join(dir, "record.json"), text);
     this.#public.set(record.id, candidate);
     return candidate;
@@ -391,10 +403,20 @@ export class LiveService {
       if (host === api.host && apiPath === api.path) return { ok: false, status: 400, error: "ask_is_the_allowed_api", detail: "That is the API the mandate allows, so it would not be refused. Use the verified scenario to call it." };
       askedApi = { method: "GET", host, path: apiPath };
     }
+    // A refused run with no API named asks for the built-in example, and the record says which one that is.
+    const askedExample = scenario === "refused" && askedApi === undefined;
+    if (askedExample) askedApi = { method: "GET", host: DEFAULT_ASKED_API.host, path: DEFAULT_ASKED_API.path };
 
     if (this.#queue.length >= this.#config.maxQueue) return { ok: false, status: 503, error: "queue_full", detail: "Too many runs are waiting. Try again in a few minutes.", retryAfterSeconds: 120 };
-    const rate = this.#rate.check(address, now);
-    if (!rate.ok) return { ok: false, status: 429, error: rate.reason, detail: rate.reason === "rate_limited_address" ? "This address has started the allowed number of runs for now." : "The demo has reached its hourly number of runs.", retryAfterSeconds: rate.retryAfterSeconds };
+    // Free runs (the refused scenario costs nothing) are counted in their own, more generous bucket.
+    const limiter = scenario === "refused" ? this.#freeRate : this.#rate;
+    const limits = rateLimitsOf(this.#config)[scenario === "refused" ? "free" : "paid"];
+    const rate = limiter.check(address, now);
+    if (!rate.ok) {
+      const kind = scenario === "refused" ? "free (refused-scenario) runs" : "paid runs";
+      const detail = rate.reason === "rate_limited_address" ? `This address has started the allowed number of ${kind} for now (${limits.perIpPerHour} an hour, ${limits.perIpPerDay} a day). Try again in ${rate.retryAfterSeconds} seconds.${scenario === "refused" ? "" : " The refused scenario costs nothing and is counted separately."}` : `The demo has reached its hourly number of ${kind} (${limits.globalPerHour}). Try again in ${rate.retryAfterSeconds} seconds.`;
+      return { ok: false, status: 429, error: rate.reason, detail, retryAfterSeconds: rate.retryAfterSeconds };
+    }
 
     const id = randomBytes(6).toString("hex");
     const cap = scenario === "refused" ? 0n : BigInt(api.perCallMax);
@@ -420,13 +442,14 @@ export class LiveService {
         return { ok: false, status: 503, error: "budget_unavailable", detail: "The service cannot account for its spending right now, so paid runs are off. The refused scenario costs nothing and still runs." };
       }
     }
-    this.#rate.record(address, now);
+    limiter.record(address, now);
 
     const record: RunRecord = {
       id,
       scenario,
       api: { key: api.key, method: "GET", host: api.host, path: api.path },
       ...(askedApi === undefined ? {} : { askedApi }),
+      ...(askedExample ? { askedApiIsExample: true } : {}),
       createdAt: new Date(now).toISOString(),
       state: "queued",
       steps: stepsOf(scenario),
@@ -618,6 +641,39 @@ export class LiveService {
     }
   }
 
+  /**
+   * The proven response of a verified call: the exact bytes the requester decrypted, published only when they are
+   * small, hash to the digest the verdict states, and pass the output guard. Answers the public path, or undefined.
+   */
+  #publishResponse(id: string, privateFile: string, sha256: string): string | undefined {
+    try {
+      const bytes = readFileSync(privateFile);
+      if (bytes.length === 0 || bytes.length > MAX_PUBLISHED_RESPONSE) return undefined;
+      if (createHash("sha256").update(bytes).digest("hex") !== sha256) return undefined;
+      // The body is the API's own content: checked like every other public text (in both encodings a secret could take).
+      if (!this.#guard.clean(bytes.toString("utf8")) || !this.#guard.clean(bytes.toString("latin1"))) {
+        this.#log("live: a proven response body was withheld by the output guard");
+        return undefined;
+      }
+      const dir = path.join(this.#runsDir, id);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writePrivate(path.join(dir, "response.bin"), bytes);
+      return `/runs/${id}/response`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The published proven response body of a run: only one the stored public record names is served. */
+  responseBody(id: string): Buffer | undefined {
+    if (!isRunId(id) || this.#public.get(id)?.result?.responsePath === undefined) return undefined;
+    try {
+      return readFileSync(path.join(this.#runsDir, id, "response.bin"));
+    } catch {
+      return undefined;
+    }
+  }
+
   async #run(record: RunRecord): Promise<void> {
     const api = this.#apiOf(record.api.key)!;
     const reserved = this.#reserved.get(record.id) ?? 0n;
@@ -683,6 +739,8 @@ export class LiveService {
             return undefined;
           },
           publishReport: (file) => this.#publishReport(record.id, file),
+          publishResponse: (file, sha256) => this.#publishResponse(record.id, file, sha256),
+          ...(this.#progressMs === undefined ? {} : { progressMs: this.#progressMs }),
         },
         record,
         api,

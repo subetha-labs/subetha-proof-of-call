@@ -3,8 +3,21 @@
  * and `/api` (the same facts as JSON). Both are generated from the configuration, so they never name an API or a
  * limit the service does not have.
  */
-import type { LiveConfig } from "./config.js";
+import { FEE_NOTE, RELAYER_NOTE } from "../../agents/requester/src/report.js";
+import { NON_CLAIMS } from "../../packages/protocol/src/index.js";
+import { rateLimitsOf, type LiveConfig } from "./config.js";
 import { paidRunTakes } from "./model.js";
+
+/** The parties' public addresses of this deployment, as lines of text (only what is known is listed). */
+export function partiesText(config: Pick<LiveConfig, "parties">): string {
+  const parties = config.parties ?? {};
+  const lines = [
+    parties.requester === undefined ? undefined : `Requester (pays the Router):            ${parties.requester}`,
+    parties.routerInbound === undefined ? undefined : `Router's inbound recipient:             ${parties.routerInbound}`,
+    parties.routerOutbound === undefined ? undefined : `Router's paying address (pays the API): ${parties.routerOutbound}`,
+  ].filter((line): line is string => line !== undefined);
+  return lines.length === 0 ? "The addresses of this deployment are not stated by its operator." : lines.join("\n");
+}
 
 /** Paid calls one agent task may make (the mandate of every task). */
 const TASK_CALLS = 3;
@@ -30,6 +43,7 @@ function base(config: LiveConfig): string {
  */
 export function llmsTxt(config: LiveConfig, requestOrigin?: string, typicalPaidSeconds?: number): string {
   const origin = base(config) !== "" ? base(config) : requestOrigin ?? "<this site>";
+  const limits = rateLimitsOf(config);
   const apis = config.apis.map((api) => `- ${api.key}: GET https://${api.host}${api.path} (${api.label}; mandate cap ${api.perCallMax} in the smallest unit of test USDC, 6 decimals)`).join("\n");
   return `# SubEtha Proof of Call: live demo
 
@@ -153,9 +167,26 @@ paid calls comes from the requester's ledger, and it is written however the task
 ## Limits
 
 Runs are executed one at a time. The Router allows a few quotes per minute and a few zkTLS sessions at a time, so a
-run may wait (the answer says why and for how long). Each address may start a limited number of runs per hour,
-and paid runs stop for the day when the test budget is used up (the refused scenario still works). If you get
-HTTP 429 or 503, the body says which limit it was and "retryAfterSeconds" when it is known.
+run may wait (the answer says why and for how long).
+
+Per address: ${limits.paid.perIpPerHour} paid runs or agent tasks an hour and ${limits.paid.perIpPerDay} a day. Runs that cost nothing (the refused scenario) are
+counted separately: ${limits.free.perIpPerHour} an hour and ${limits.free.perIpPerDay} a day. For everyone together: ${limits.paid.globalPerHour} paid and ${limits.free.globalPerHour} free runs an hour.
+Paid runs stop for the day when the test budget is used up (the refused scenario still works). On HTTP 429 the
+JSON body says which limit it was and carries "retryAfterSeconds" (also the Retry-After header); on 503 it says why.
+
+## Who is who on chain
+
+${partiesText(config)}
+${RELAYER_NOTE}
+${FEE_NOTE}
+
+## What a verdict does not say
+
+Every run's JSON carries this list as "nonClaims", and every report prints it:
+${NON_CLAIMS.map((line) => `- ${line}`).join("\n")}
+Not available yet: the proof bundle itself, or a Router-signed verdict, for checking offline. Today the zkTLS checks
+are the Router's statement to the requester. What you can check yourself: the transactions, and for a verified run
+the proven response body ("result.responsePath"): its SHA-256 must equal "result.responseSha256".
 
 Source: https://github.com/subetha-labs/subetha-proof-of-call
 `;
@@ -193,5 +224,10 @@ export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number): unknown
     },
     whatVerifiedMeans: WHAT_VERIFIED_MEANS,
     whoIsTrusted: WHO_IS_TRUSTED,
+    nonClaims: NON_CLAIMS,
+    parties: { ...(config.parties ?? {}), howToReadTheInboundTransaction: RELAYER_NOTE },
+    routerFee: FEE_NOTE,
+    rateLimits: rateLimitsOf(config),
+    notAvailableYet: "The proof bundle itself, or a Router-signed verdict, for checking offline.",
   };
 }

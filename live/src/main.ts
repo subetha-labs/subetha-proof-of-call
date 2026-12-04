@@ -11,21 +11,22 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { payerAddressFromEnv } from "../../agents/requester/src/router.js";
 import { AgentTasks, cliAgentSteps } from "./agent-tasks.js";
-import { agentApisOf, ConfigError, configOf, SECRET_ENV_NAMES, shutdownLimitMs } from "./config.js";
+import { agentApisOf, ConfigError, configOf, partiesOf, SECRET_ENV_NAMES, shutdownLimitMs, type LiveConfig } from "./config.js";
 import { forbiddenValuesOf, outputGuard } from "./guard.js";
 import { initializeBudget } from "./limits.js";
 import { createLiveServer } from "./server.js";
 import { LiveService, resumePaidRuns } from "./service.js";
-import { cliSteps } from "./steps.js";
+import { cliSteps, partyEnvOf } from "./steps.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..", "..");
 const log = (line: string): void => void process.stderr.write(`${line}\n`);
 
-function main(): void {
+async function main(): Promise<void> {
   const env = process.env;
-  let config;
+  let config: LiveConfig;
   try {
     config = configOf(env, repoRoot);
   } catch (error) {
@@ -68,6 +69,14 @@ function main(): void {
     process.exit(2);
   }
 
+  // Who is who on chain for this deployment. The requester's paying address is derived from its key (by the Router
+  // checkout's own signing helper; the key does not leave this process). The Router's inbound recipient and the
+  // address it pays APIs from are the Router operator's statement (`DEMO_ROUTER_INBOUND_RECIPIENT`,
+  // `DEMO_ROUTER_OUTBOUND_ADDRESS`); what is not stated is not shown.
+  const requesterAddress = await payerAddressFromEnv(env).catch(() => undefined);
+  config = { ...config, parties: partiesOf(env, requesterAddress) };
+  const toolEnv = { ...env, ...partyEnvOf(config.parties) };
+
   const localPaths = [config.dataDir, repoRoot, os.homedir(), env["SUBETHA_ROUTER_DIR"] ?? "", env["SUBETHA_ZKTLS_LAB_DIR"] ?? "", env["SUBETHA_ZKTLS_DELIVERY_BIN"] ?? "", env["SUBETHA_ZKTLS_SRS_DAT"] ?? ""];
   const guard = outputGuard(forbiddenValuesOf(env, SECRET_ENV_NAMES, localPaths));
   // A tool's process group that cannot be confirmed gone: do not start anything next to it. The process exits
@@ -77,13 +86,13 @@ function main(): void {
     log("live: a tool's processes could not be confirmed stopped; exiting so that the service manager can clean up");
     process.exit(70);
   };
-  const service = new LiveService({ config, steps: cliSteps({ repoRoot, env, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), log, guard });
+  const service = new LiveService({ config, steps: cliSteps({ repoRoot, env: toolEnv, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), log, guard });
   // How long an MCP tool call waits for its paid call before answering `pending` (1 to 55 seconds; default 45).
   const waitSeconds = Number(env["LIVE_TOOL_WAIT_SECONDS"] ?? "");
   const toolWaitMs = Number.isInteger(waitSeconds) && waitSeconds >= 1 && waitSeconds <= 55 ? waitSeconds * 1000 : undefined;
   // Agent tasks over MCP ("bring your own agent"): on unless LIVE_AGENT_TASKS=0. They use the service's own gate:
   // the same queue, pacing, budget, rate limits and pause as the scenario runs.
-  const tasks = env["LIVE_AGENT_TASKS"] === "0" ? undefined : new AgentTasks({ config, service, steps: cliAgentSteps({ repoRoot, env, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), apis: agentApisOf(env), guard, log, ...(toolWaitMs === undefined ? {} : { toolWaitMs }) });
+  const tasks = env["LIVE_AGENT_TASKS"] === "0" ? undefined : new AgentTasks({ config, service, steps: cliAgentSteps({ repoRoot, env: toolEnv, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), apis: agentApisOf(env), guard, log, ...(toolWaitMs === undefined ? {} : { toolWaitMs }) });
   if (tasks === undefined) {
     // Nobody will close a task an earlier process left open: its reservation stays counted, as spent.
     for (const { id, amount } of service.unresolvedTasks()) service.settleTask(id, amount, "unknown");
@@ -116,4 +125,4 @@ function main(): void {
   process.once("SIGTERM", stop);
 }
 
-main();
+void main();

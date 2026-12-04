@@ -25,6 +25,11 @@ export interface ApiChoice {
   readonly perCallMax: string;
   /** The Router's private (zkTLS) profile that serves this API. */
   readonly profileId: string;
+  /**
+   * Whether the proven response body of a verified call may be shown with the run (so that anyone can recompute
+   * its digest). Absent = yes. Set `false` for an API whose content must not be republished.
+   */
+  readonly publishResponse?: boolean;
 }
 
 export interface LiveConfig {
@@ -37,9 +42,19 @@ export interface LiveConfig {
   readonly disabled: boolean;
   readonly dailyBudget: bigint;
   readonly lifetimeBudget: bigint;
+  /** Paid runs and agent tasks one address may start, and everyone together. */
   readonly perIpPerHour: number;
   readonly perIpPerDay: number;
   readonly globalPerHour: number;
+  /**
+   * The same for runs that cost nothing (the `refused` scenario): counted on their own, more generously, so trying
+   * the refusal a few times does not use up an address's paid runs. Absent: five times the paid figures.
+   */
+  readonly freePerIpPerHour?: number;
+  readonly freePerIpPerDay?: number;
+  readonly freeGlobalPerHour?: number;
+  /** Public addresses of the parties of this deployment, when known (derived or stated by the operator). */
+  readonly parties?: { readonly requester?: string; readonly routerInbound?: string; readonly routerOutbound?: string };
   readonly maxQueue: number;
   /** A reverse proxy on this host is in front: on loopback connections the last `X-Forwarded-For` hop is the client address. */
   readonly trustProxy: boolean;
@@ -86,6 +101,8 @@ export function apisOf(env: Env): readonly ApiChoice[] {
       upstreamMax: "10000",
       perCallMax: "12000",
       profileId: text(env, "LIVE_PROFILE_ETH_SNAPSHOT") ?? "priv-a-x402-get",
+      // The proven response body of a verified call is published unless the operator turns it off for this API.
+      ...(env["LIVE_PUBLISH_RESPONSE_ETH_SNAPSHOT"] === "0" ? { publishResponse: false } : {}),
     },
     {
       key: "hello",
@@ -96,6 +113,7 @@ export function apisOf(env: Env): readonly ApiChoice[] {
       upstreamMax: "1000",
       perCallMax: "3000",
       profileId: text(env, "LIVE_PROFILE_HELLO") ?? "priv-3p-x402-get",
+      ...(env["LIVE_PUBLISH_RESPONSE_HELLO"] === "0" ? { publishResponse: false } : {}),
     },
   ];
 }
@@ -108,6 +126,29 @@ export function agentApisOf(env: Env): readonly (ApiChoice & { readonly descript
     { ...eth, key: "sol-snapshot", label: "SOL market snapshot (SubEtha's own x402 Provider, 0.01 test USDC per call)", path: "/v1/sol/snapshot", description: "SOL perpetual market snapshot: mark price, previous day price, 24h change (JSON). 0.01 test USDC per call." },
     { ...hello, description: "A greeting from a third-party test API (JSON). Not market data. 0.001 test USDC per call." },
   ];
+}
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+/** The limits in force, with the defaults filled in (what the guides state). */
+export function rateLimitsOf(config: Pick<LiveConfig, "perIpPerHour" | "perIpPerDay" | "globalPerHour" | "freePerIpPerHour" | "freePerIpPerDay" | "freeGlobalPerHour">): { readonly paid: { readonly perIpPerHour: number; readonly perIpPerDay: number; readonly globalPerHour: number }; readonly free: { readonly perIpPerHour: number; readonly perIpPerDay: number; readonly globalPerHour: number } } {
+  return {
+    paid: { perIpPerHour: config.perIpPerHour, perIpPerDay: config.perIpPerDay, globalPerHour: config.globalPerHour },
+    free: { perIpPerHour: config.freePerIpPerHour ?? config.perIpPerHour * 5, perIpPerDay: config.freePerIpPerDay ?? config.perIpPerDay * 5, globalPerHour: config.freeGlobalPerHour ?? config.globalPerHour * 5 },
+  };
+}
+
+/**
+ * The parties' public addresses the operator states for this deployment. The requester's own address is not stated
+ * here: the service derives it from the funding key at start (`main.ts`). The Router's two addresses are the
+ * Router operator's: its inbound recipient (`DEMO_ROUTER_INBOUND_RECIPIENT`) and the address it pays APIs from
+ * (`DEMO_ROUTER_OUTBOUND_ADDRESS`, the name the launcher's preflight already uses).
+ */
+export function partiesOf(env: Env, requester?: string): NonNullable<LiveConfig["parties"]> {
+  const pick = (value: string | undefined): string | undefined => (value !== undefined && ADDRESS.test(value) ? value : undefined);
+  const mine = pick(requester) ?? pick(text(env, "DEMO_REQUESTER_ADDRESS"));
+  const inbound = pick(text(env, "DEMO_ROUTER_INBOUND_RECIPIENT"));
+  const outbound = pick(text(env, "DEMO_ROUTER_OUTBOUND_ADDRESS"));
+  return { ...(mine === undefined ? {} : { requester: mine }), ...(inbound === undefined ? {} : { routerInbound: inbound }), ...(outbound === undefined ? {} : { routerOutbound: outbound }) };
 }
 
 export function configOf(env: Env, repoRoot: string): LiveConfig {
@@ -132,6 +173,10 @@ export function configOf(env: Env, repoRoot: string): LiveConfig {
     perIpPerHour: int(env, "LIVE_RUNS_PER_IP_PER_HOUR", 6, 10_000),
     perIpPerDay: int(env, "LIVE_RUNS_PER_IP_PER_DAY", 20, 100_000),
     globalPerHour: int(env, "LIVE_RUNS_PER_HOUR", 40, 100_000),
+    freePerIpPerHour: int(env, "LIVE_FREE_RUNS_PER_IP_PER_HOUR", 30, 100_000),
+    freePerIpPerDay: int(env, "LIVE_FREE_RUNS_PER_IP_PER_DAY", 100, 1_000_000),
+    freeGlobalPerHour: int(env, "LIVE_FREE_RUNS_PER_HOUR", 200, 1_000_000),
+    parties: partiesOf(env),
     maxQueue: int(env, "LIVE_MAX_QUEUE", 8, 1000),
     trustProxy,
     retainRuns: int(env, "LIVE_RETAIN_RUNS", 200, 100_000),

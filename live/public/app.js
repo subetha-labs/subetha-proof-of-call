@@ -59,7 +59,9 @@
     checks.forEach(function (check) {
       var item = el("li");
       item.appendChild(el("span", null, check.name));
-      item.appendChild(el("span", "badge " + (check.pass ? "pass" : "fail"), check.pass ? "PASS" : "FAIL"));
+      // A check that could not be made (no proof bundle, so no session) is neither a pass nor a fail.
+      if (check.evaluated === false) { item.className = "unevaluated"; item.appendChild(el("span", "badge none", "NOT EVALUATED")); item.title = check.note || "not evaluated: no proof bundle"; }
+      else item.appendChild(el("span", "badge " + (check.pass ? "pass" : "fail"), check.pass ? "PASS" : "FAIL"));
       list.appendChild(item);
     });
     wrap.appendChild(list);
@@ -90,7 +92,7 @@
     };
     var lines = {
       refused_before_payment: "The requester compared the API the worker asked for with the mandate and refused. It signed nothing, asked the Router for nothing, and no funds moved.",
-      verified: "The Router's zkTLS Verifier witnessed the call, and the requester decrypted the proven response with its own key. Nothing the worker said was used to reach this verdict.",
+      verified: "The Router's zkTLS Verifier witnessed the session, and the requester decrypted the proven response with its own key. The worker's report text is not an input to this verdict.",
       not_verified: NOT_VERIFIED[known] || NOT_VERIFIED.unknown,
       failed: run.withheld ? "This service withheld the details of this run: its record did not pass the check that runs before anything is stored or shown. The payment status below is still the real one." : {
         none: "The run stopped before the requester signed any payment. Nothing was paid.",
@@ -115,7 +117,7 @@
     }
     var facts = el("dl", "facts");
     if (result.workerReport) fact(facts, "Worker's report (untrusted text)", result.workerReport);
-    if (result.amounts) fact(facts, result.outcome === "verified" ? "Paid for this call" : "Counted against the budget", units(result.amounts.total) + ": " + units(result.amounts.upstream) + " for the API, " + units(result.amounts.routerFee) + " Router fee");
+    if (result.amounts) fact(facts, result.outcome === "verified" ? "Paid for this call" : "Counted against the budget", units(result.amounts.total) + ": " + units(result.amounts.upstream) + " for the API, " + units(result.amounts.routerFee) + " Router fee. The Router's fee is a flat amount per purchase, set by the Router's operator; the requester pays it on top of the API's price.");
     if (result.paymentId) fact(facts, "Payment id", el("code", null, result.paymentId));
     var payment = result.payment || (result.paid ? "unknown" : "none");
     fact(facts, "Requester's payment", PAYMENT[payment] || payment);
@@ -124,6 +126,10 @@
     if (payment === "none") fact(facts, "Transactions", "none: nothing was signed");
     if (result.tlsMode) fact(facts, "zkTLS mode", result.tlsMode);
     if (result.responseSha256) fact(facts, "Proven response", (result.responseBytes || "?") + " bytes, sha256 " + result.responseSha256);
+    if (result.responsePath) {
+      fact(facts, "Proven response body", link(result.responsePath, "Open the exact bytes the requester decrypted"));
+      fact(facts, "Check the digest yourself", "curl -s " + location.origin + result.responsePath + " | shasum -a 256   (must print the sha256 above)");
+    }
     if (result.budget) fact(facts, "Budget of this mandate", units(result.budget.consumed) + " spent of " + units(result.budget.totalMax) + "; " + result.budget.verifiedCalls + " verified of " + result.budget.paidCalls + " paid call(s)");
     if (result.reportPath) fact(facts, "Requester's report", link(result.reportPath, "Open the report page for this run"));
     box.appendChild(facts);
@@ -136,7 +142,7 @@
     section.className = run.result ? run.result.outcome : "";
     $("live-tag").textContent = run.state === "done" ? "LIVE RUN · finished " + time(run.finishedAt) : "LIVE RUN · in progress";
     $("run-title").textContent = SCENARIO_NAMES[run.scenario] || run.scenario;
-    var asked = run.askedApi ? " The worker asks for GET https://" + run.askedApi.host + run.askedApi.path + "." : "";
+    var asked = run.askedApi ? " The worker asks for GET https://" + run.askedApi.host + run.askedApi.path + (run.askedApiIsExample ? " (the service's built-in example of an API the mandate does not name; you can name your own)." : ".") : "";
     $("run-meta").textContent = "Mandate names GET https://" + run.api.host + run.api.path + "." + asked + " Started " + time(run.createdAt) + ". Run id " + run.id + ".";
     var wait = $("run-wait");
     if (run.state === "queued" && view.queue) { wait.hidden = false; wait.textContent = "Waiting in the queue: position " + view.queue.position + ", about " + view.queue.etaSeconds + " s." + (view.queue.typicalPaidRunSeconds ? " A paid run takes about " + view.queue.typicalPaidRunSeconds + " s on this host (measured)." : " A paid run takes 20–90 s depending on the host."); }
@@ -190,7 +196,11 @@
       });
     }).catch(function () {});
   }
-  function loadStatus() { getJson("/api/status").then(function (answer) { renderStatus(answer.body); }).catch(function () { $("status").textContent = "The service did not answer."; $("status").className = "status no"; }); }
+  function renderLimits(limits) {
+    if (!limits || !limits.paid || !limits.free) return;
+    $("limits").textContent = "Limits per address: " + limits.paid.perIpPerHour + " paid runs an hour and " + limits.paid.perIpPerDay + " a day; the free “refused” runs are counted separately, " + limits.free.perIpPerHour + " an hour and " + limits.free.perIpPerDay + " a day. A refusal for this reason answers 429 with retryAfterSeconds.";
+  }
+  function loadStatus() { getJson("/api/status").then(function (answer) { renderStatus(answer.body); renderLimits(answer.body.rateLimits); }).catch(function () { $("status").textContent = "The service did not answer."; $("status").className = "status no"; }); }
 
   var scenarioOf = function () { var checked = document.querySelector('input[name="scenario"]:checked'); return checked ? checked.value : "verified"; };
   Array.prototype.forEach.call(document.querySelectorAll('input[name="scenario"]'), function (input) {
@@ -212,7 +222,7 @@
     fetch("/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
       .then(function (response) { return response.json().then(function (answer) { return { status: response.status, body: answer }; }); })
       .then(function (answer) {
-        if (answer.status !== 202) { error.textContent = (answer.body.detail || "The run was not accepted.") + (answer.body.error ? " (" + answer.body.error + ")" : ""); error.hidden = false; $("go").disabled = false; return; }
+        if (answer.status !== 202) { error.textContent = (answer.body.detail || "The run was not accepted.") + (answer.body.retryAfterSeconds ? " Try again in about " + Math.ceil(answer.body.retryAfterSeconds / 60) + " min." : "") + (answer.body.error ? " (" + answer.body.error + ")" : ""); error.hidden = false; $("go").disabled = false; return; }
         history.pushState(null, "", "/runs/" + answer.body.id);
         renderRun(answer.body);
         follow(answer.body.id);

@@ -34,8 +34,9 @@ address (`/runs/<id>`).
 | `GET /api/runs/<id>` | the run: state, steps, result, queue position and estimate |
 | `GET /api/runs/<id>/events` | server-sent events: the run after every change |
 | `GET /api/runs` | recent runs |
-| `GET /api/status` | whether runs are accepted, the queue, the day's remaining test budget, the two APIs |
-| `/runs/<id>`, `/runs/<id>/report` | the run as a page, and the requester's report |
+| `GET /api/status` | whether runs are accepted, the queue, the day's remaining test budget, the two APIs, the per-address limits and who is who on chain |
+| `/runs/<id>`, `/runs/<id>/report` | the run as a page (its essentials are in the HTML itself, for a reader without JavaScript), and the requester's report (static, no script) |
+| `/runs/<id>/response` | the proven response body of a verified run: the exact bytes the requester decrypted, as plain text. Its SHA-256 is `result.responseSha256` |
 | `/healthz` | `{"ok":true}` when the process answers |
 
 ## What it will not do
@@ -85,6 +86,16 @@ address (`/runs/<id>`).
 The page says it in one box, and so does every finished run's JSON: `verified` is the Router's statement about one
 call, made to a requester who trusts the Router as the witness (proxy TLS mode). The transactions can be checked
 by anyone on the block explorer; the zkTLS checks cannot be re-verified by a third party from this page.
+
+Every finished run's JSON and every report also carry `nonClaims` (what the verdict does not say), the parties'
+addresses with a note on reading the inbound transaction (a facilitator submits it, so read the USDC Transfer
+event), and one line on the Router's flat fee. Checks of a session that never happened are shown as "not
+evaluated", not as passes or fails. **Known limit:** the proof bundle itself, or a Router-signed verdict, is not
+published, so the zkTLS verdict cannot be checked offline; what can be checked without trusting this service is
+the two transactions and the hash of the published response body.
+
+Limits per address are stated on the page, in `/llms.txt` and in `/api/status`; paid runs and free `refused` runs
+are counted separately, and a 429 answer carries `retryAfterSeconds` in its JSON body.
 
 ## Run it
 

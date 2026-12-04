@@ -19,6 +19,13 @@ export interface PublicStep {
 export interface PublicCheck {
   readonly name: string;
   readonly pass: boolean;
+  /**
+   * `false`: the check could not be made at all, because no session with a proof took place (the worker returned
+   * no proof bundle). It is then neither a pass nor a fail, and `pass` (false) must not be read as a failed check.
+   */
+  readonly evaluated?: boolean;
+  /** Why it was not evaluated, in fixed words. */
+  readonly note?: string;
 }
 
 export type PaymentStatus = "none" | "signed" | "settlement_confirmed" | "unknown";
@@ -53,6 +60,8 @@ export interface PublicResult {
   readonly workerReport?: string;
   readonly responseSha256?: string;
   readonly responseBytes?: number;
+  /** Path of the proven response body as the requester decrypted it (the exact bytes `responseSha256` is of). */
+  readonly responsePath?: string;
   readonly budget?: { readonly consumed: string; readonly totalMax: string; readonly paidCalls: number; readonly verifiedCalls: number };
   /** Path of this run's HTML report on this service. */
   readonly reportPath?: string;
@@ -64,6 +73,8 @@ export interface RunRecord {
   readonly api: { readonly key: string; readonly method: "GET"; readonly host: string; readonly path: string };
   /** Scenario `refused` only: the API the worker asks for, which the mandate does not name. */
   readonly askedApi?: { readonly method: "GET"; readonly host: string; readonly path: string };
+  /** `true` when the visitor named no API and the service's built-in example was asked for. */
+  readonly askedApiIsExample?: boolean;
   readonly createdAt: string;
   state: "queued" | "waiting" | "running" | "done";
   /** While `waiting`: why, and until about when (the Router's own limits). */

@@ -9,6 +9,7 @@
  */
 import path from "node:path";
 
+import { NON_CLAIMS } from "../../../packages/protocol/src/index.js";
 import { readJson } from "../../../packages/runtime/src/fsutil.js";
 
 const BASE_SEPOLIA = "eip155:84532";
@@ -41,6 +42,8 @@ export interface ReportInput {
   /** Saved verdicts, as written by `verify` (unknown shape: read defensively). */
   readonly verdicts: readonly unknown[];
   readonly ledger: { readonly consumed: string; readonly totalMax?: string; readonly calls: number; readonly maxCalls?: number; readonly verifiedCalls: number; readonly events: readonly ReportEvent[] };
+  /** Public addresses of the parties, when the operator of the run states them. */
+  readonly parties?: ReportParties;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -211,8 +214,50 @@ function reasonText(reason: string | undefined): string {
 function badge(pass: boolean): string {
   return pass ? '<span class="badge pass">PASS</span>' : '<span class="badge fail">FAIL</span>';
 }
-function checkRow(label: string, pass: unknown, note = ""): string {
+/** `evaluated: false` — the check could not be made at all (no session took place): neither a pass nor a fail. */
+function checkRow(label: string, pass: unknown, note = "", evaluated = true): string {
+  if (!evaluated) return `<tr><td>${label}</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr>`;
   return `<tr><td>${label}${note === "" ? "" : ` <span class="dim">${note}</span>`}</td><td class="result">${badge(pass === true)}</td></tr>`;
+}
+
+/** Reasons that mean no TLS session with a proof exists for the call: its checks were never made. */
+export const NO_SESSION_REASONS: readonly string[] = ["no_bundle", "no_result"];
+/** Whether a saved verdict is of a call for which no proof bundle exists (so the session checks were not evaluated). */
+export function hasNoSession(verdict: unknown): boolean {
+  return isRecord(verdict) && verdict["verified"] !== true && typeof verdict["unverifiedReason"] === "string" && NO_SESSION_REASONS.includes(verdict["unverifiedReason"]);
+}
+
+export const VERIFIED_HEADLINE = "the API named in the mandate was called in a session the Router's Verifier witnessed";
+export const VERIFIED_LEAD = "The Router's zkTLS Verifier witnessed the session, and the requester decrypted the proven response with its own key. The worker's report text is not an input to this verdict.";
+export const FEE_NOTE = "The Router's fee is a flat amount per purchase, set by the Router's operator; the requester pays it on top of the API's price.";
+export const RELAYER_NOTE =
+  "The requester signs a transfer authorization (EIP-3009) and a facilitator submits it on chain, often batched through Multicall3. So the explorer's “From” of the Requester → Router transaction is the facilitator or a relayer contract, not the requester: read the USDC Transfer event inside it (from the requester's address to the Router's inbound recipient).";
+
+/** Public addresses of the parties of a deployment, when the operator states them. Shown as they are; nothing is derived here. */
+export interface ReportParties {
+  readonly requester?: string;
+  readonly routerInbound?: string;
+  readonly routerOutbound?: string;
+}
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+export function partiesFromEnv(env: Readonly<Record<string, string | undefined>>): ReportParties {
+  const pick = (name: string): string | undefined => (ADDRESS.test(env[name] ?? "") ? env[name] : undefined);
+  const requester = pick("PROOF_OF_CALL_REQUESTER_ADDRESS");
+  const routerInbound = pick("PROOF_OF_CALL_ROUTER_INBOUND_RECIPIENT");
+  const routerOutbound = pick("PROOF_OF_CALL_ROUTER_OUTBOUND_ADDRESS");
+  return { ...(requester === undefined ? {} : { requester }), ...(routerInbound === undefined ? {} : { routerInbound }), ...(routerOutbound === undefined ? {} : { routerOutbound }) };
+}
+const ADDRESS_URL = "https://sepolia.basescan.org/address/";
+/** The "who is who" panel: the addresses when known, and always how to read the inbound transaction. */
+export function partiesPanel(parties: ReportParties | undefined): string {
+  const row = (label: string, address: string | undefined): string => (address === undefined || !ADDRESS.test(address) ? "" : infoRow(label, `<a href="${ADDRESS_URL}${address}" rel="noopener noreferrer"><code>${address}</code></a>`));
+  const rows = [row("Requester pays from", parties?.requester), row("Router receives at", parties?.routerInbound), row("Router pays the API from", parties?.routerOutbound)].join("");
+  return `<h2>Who is who on chain</h2>
+<div class="panel">
+${rows === "" ? '<p class="dim">The addresses of this deployment were not given to the report.</p>' : `<table class="facts">${rows}</table>`}
+<p class="dim">${e(RELAYER_NOTE)}</p>
+<p class="dim">${e(FEE_NOTE)}</p>
+</div>`;
 }
 function infoRow(label: string, value: string): string {
   return `<tr><th scope="row">${label}</th><td>${value}</td></tr>`;
@@ -236,31 +281,35 @@ function verdictCard(verdict: unknown): string {
   const fee = text(amounts["routerFee"]);
   const total = sum([upstream, fee]);
 
+  // No proof bundle: no session was witnessed, so the session's checks were never made. They are shown as such,
+  // not as passes or fails (a "pass" for "the request is the one approved" would describe a request nobody made).
+  const evaluated = !hasNoSession(record);
   const routerRows =
-    router === undefined
+    router === undefined && evaluated
       ? '<tr><td>The Router gave no verdict for this call.</td><td class="result"><span class="badge fail">FAIL</span></td></tr>'
       : [
-          checkRow("The Router reports the purchase as delivered", router["status"] === "delivered_private", `status <code>${e(router["status"])}</code>`),
-          checkRow("The request is the one the requester approved and paid for", router["intentMatches"]),
-          checkRow("Host, port and path are the API named in the mandate", router["targetMatches"]),
-          checkRow("The request line is the expected <code>GET</code> of that path", router["requestLineMatches"]),
-          checkRow("The API answered <code>200 OK</code>", router["status200"]),
-          checkRow("The Router recorded the Provider's payment receipt", router["receiptRecorded"]),
-          checkRow("The delivery proof was accepted", router["deliveryProof"]),
-          checkRow("The TLS mode is one the mandate accepts", router["tlsModeMatches"], `mode <code>${e(router["tlsMode"])}</code>`),
+          // The purchase's status is a fact the Router states whether or not a session happened: it is always evaluated.
+          checkRow("The Router reports the purchase as delivered", router?.["status"] === "delivered_private", `status <code>${e(router?.["status"])}</code>`),
+          checkRow("The request is the one the requester approved and paid for", router?.["intentMatches"], "", evaluated),
+          checkRow("Host, port and path are the API named in the mandate", router?.["targetMatches"], "", evaluated),
+          checkRow("The request line is the expected <code>GET</code> of that path", router?.["requestLineMatches"], "", evaluated),
+          checkRow("The API answered <code>200 OK</code>", router?.["status200"], "", evaluated),
+          checkRow("The Router recorded the Provider's payment receipt", router?.["receiptRecorded"], "", evaluated),
+          checkRow("The delivery proof was accepted", router?.["deliveryProof"], "", evaluated),
+          checkRow("The TLS mode is one the mandate accepts", router?.["tlsModeMatches"], `mode <code>${e(router?.["tlsMode"])}</code>`, evaluated),
         ].join("");
   const localRows =
-    local === undefined
+    local === undefined && evaluated
       ? '<tr><td>The requester had no proven response to decrypt.</td><td class="result"><span class="badge fail">FAIL</span></td></tr>'
-      : [checkRow("The proof bundle was verified before decryption", local["verifiedBundleBeforeDecrypt"]), checkRow("The requester decrypted the response with its own key", local["decryptOk"])].join("");
+      : [checkRow("The proof bundle was verified before decryption", local?.["verifiedBundleBeforeDecrypt"], "", evaluated), checkRow("The requester decrypted the response with its own key", local?.["decryptOk"], "", evaluated)].join("");
   const responseBytes = local === undefined ? undefined : count(local["responseBytes"]);
   const responseSha = local === undefined ? undefined : text(local["responseSha256"]);
 
   const headline = verified
-    ? '<span class="state">Verified</span>: the worker called the API you named'
+    ? `<span class="state">Verified</span>: ${e(VERIFIED_HEADLINE)}`
     : '<span class="state">Not verified</span>';
   const lead = verified
-    ? "<p>The Router's zkTLS Verifier witnessed the call, and the requester decrypted the proven response with its own key. Nothing the worker said was used to reach this verdict.</p>"
+    ? `<p>${e(VERIFIED_LEAD)}</p>`
     : `<p>${reasonText(text(record["unverifiedReason"]) ?? undefined)}</p><p>The payment to the Router was already made, so ${total === undefined ? "the reserved amount" : amount(total, isUsdc)} stays counted against the budget.</p>`;
 
   return `<section class="card ${verified ? "ok" : "bad"}">
@@ -269,7 +318,7 @@ function verdictCard(verdict: unknown): string {
 ${lead}
 <div class="cols">
 <div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks">${routerRows}</table></div>
-<div><h4>Checked by the requester itself</h4><table class="checks">${localRows}${checkRow("The worker's report points at the proven response", deliverable["referencesResponse"], "informational")}</table></div>
+<div><h4>Checked by the requester itself</h4><table class="checks">${localRows}${checkRow("The worker's report points at the proven response", deliverable["referencesResponse"], "informational", evaluated)}</table></div>
 </div>
 <table class="facts">
 ${infoRow(verified ? "Paid for this call" : "Counted against the budget", `${amount(total, isUsdc)}: ${amount(upstream, isUsdc)} for the API, ${amount(fee, isUsdc)} Router fee`)}
@@ -278,6 +327,7 @@ ${infoRow("Requester → Router", txLink(router?.["inboundTxRef"], network))}
 ${infoRow("Router's credential → API", txLink(router?.["outboundTxRef"], network))}
 ${responseSha === undefined ? "" : infoRow("Proven response", `${responseBytes === undefined ? "" : `${e(responseBytes)} bytes, `}sha256 <code>${e(responseSha)}</code>`)}
 </table>
+<p class="dim">${e(FEE_NOTE)}</p>
 </section>`;
 }
 
@@ -349,6 +399,8 @@ a{color:#0b4fbf}
 table{border-collapse:collapse;width:100%}
 .checks td{padding:8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
 .checks .result{text-align:right;width:92px}
+.checks .result.wide{width:170px}
+.badge.none{color:#4a5361;border-color:#8a93a1;background:#eef0f3}
 .facts{margin-top:20px}
 .facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid #e6e9ee}
 .facts td{padding:8px 0;border-top:1px solid #e6e9ee}
@@ -422,8 +474,12 @@ ${input.verdicts.map(verdictCard).join("\n")}
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified</strong> means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p>It is a statement about the call, made to a requester who trusts the Router. The full list of what a verdict does not say is saved with every verdict (<code>nonClaims</code>).</p>
+<p>It is a statement about the call, made to a requester who trusts the Router. It does not show who ran the session.</p>
+<p><strong>What a verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
+<ul>${NON_CLAIMS.map((line) => `<li>${e(line)}</li>`).join("")}</ul>
 </div>
+
+${partiesPanel(input.parties)}
 
 <h2>Timeline</h2>
 <div class="panel">

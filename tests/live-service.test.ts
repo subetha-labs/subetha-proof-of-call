@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { outputGuard } from "../live/src/guard.js";
 import { Budget, initializeBudget, RateLimiter, type BudgetState } from "../live/src/limits.js";
 import type { RunRecord } from "../live/src/model.js";
-import { reportLineOf, sensitiveValuesOf } from "../live/src/runner.js";
+import { DEFAULT_ASKED_API, reportLineOf, sensitiveValuesOf } from "../live/src/runner.js";
 import { LiveService, resumePaidRuns, type ServiceDeps } from "../live/src/service.js";
 import type { Steps } from "../live/src/steps.js";
 import { CANARY } from "./fakes.js";
@@ -127,7 +127,12 @@ describe("scenarios", () => {
   it("refused without a typed API uses the default one", async () => {
     const record = await run(service(), { scenario: "refused" });
     expect(record.result?.outcome).toBe("refused_before_payment");
-    expect(record.askedApi).toBeUndefined();
+    // The record says which API the worker asked for, and that it is the built-in example.
+    expect(record.askedApi).toEqual({ method: "GET", host: DEFAULT_ASKED_API.host, path: DEFAULT_ASKED_API.path });
+    expect(record.askedApiIsExample).toBe(true);
+    const typed = await run(service(), { scenario: "refused", askHost: "other.example.org", askPath: "/x" });
+    expect(typed.askedApi).toEqual({ method: "GET", host: "other.example.org", path: "/x" });
+    expect(typed.askedApiIsExample).toBeUndefined();
   });
 
   it("a Router refusal before signing ends as failed, unpaid, and frees the budget and the session", async () => {
@@ -276,12 +281,20 @@ describe("spending caps and rate limits", () => {
   });
 
   it("limits runs per address and overall", () => {
-    const live = service({ perIpPerHour: 2, globalPerHour: 3, maxQueue: 50 });
+    const live = service({ freePerIpPerHour: 2, freeGlobalPerHour: 3, maxQueue: 50 });
     expect(live.create({ scenario: "refused" }, "a").ok).toBe(true);
     expect(live.create({ scenario: "refused" }, "a").ok).toBe(true);
     expect(live.create({ scenario: "refused" }, "a")).toMatchObject({ ok: false, status: 429, error: "rate_limited_address", retryAfterSeconds: 3600 });
     expect(live.create({ scenario: "refused" }, "b").ok).toBe(true);
     expect(live.create({ scenario: "refused" }, "c")).toMatchObject({ ok: false, status: 429, error: "rate_limited_global" });
+    // The free bucket is its own: an address that used it up can still start a paid run, and the other way round.
+    expect(live.create({ scenario: "verified" }, "a").ok).toBe(true);
+    const paid = service({ perIpPerHour: 1, maxQueue: 50 });
+    expect(paid.create({ scenario: "verified" }, "a").ok).toBe(true);
+    const refusedPaid = paid.create({ scenario: "verified" }, "a");
+    expect(refusedPaid).toMatchObject({ ok: false, status: 429, error: "rate_limited_address" });
+    expect((refusedPaid as { detail: string }).detail).toContain("1 an hour");
+    expect(paid.create({ scenario: "refused" }, "a").ok).toBe(true);
   });
 
   it("RateLimiter: the hour window slides, the day window holds", () => {
@@ -351,7 +364,8 @@ describe("storage", () => {
     const live = service();
     const record = await run(live, { scenario: "verified" });
     expect(readdirSync(path.join(root, "work"))).toEqual([]);
-    expect(readdirSync(path.join(root, "runs", record.id)).sort()).toEqual(["record.json", "report.html"]);
+    // The public record, the checked report, and the proven response body (public by design: see the judge items' tests).
+    expect(readdirSync(path.join(root, "runs", record.id)).sort()).toEqual(["record.json", "report.html", "response.bin"]);
   });
 
   it("nothing stored or returned carries a secret, the payment credential or a local path", async () => {
@@ -950,7 +964,7 @@ describe("a report is written privately, checked, and only then published", () =
     expect(duringReport).toEqual([false]);
     expect(record.result?.reportPath).toBe(`/runs/${record.id}/report`);
     expect(live.report(record.id)).toContain("<!doctype html>");
-    expect(readdirSync(path.join(root, "runs", record.id)).sort()).toEqual(["record.json", "report.html"]);
+    expect(readdirSync(path.join(root, "runs", record.id)).sort()).toEqual(["record.json", "report.html", "response.bin"]);
     expect(readdirSync(path.join(root, "work"))).toEqual([]);
   });
 
@@ -967,7 +981,7 @@ describe("a report is written privately, checked, and only then published", () =
     expect(record.result?.outcome).toBe("verified");
     expect(record.result?.reportPath).toBeUndefined();
     expect(live.report(record.id)).toBeUndefined();
-    expect(readdirSync(path.join(root, "runs", record.id))).toEqual(["record.json"]);
+    expect(readdirSync(path.join(root, "runs", record.id)).sort()).toEqual(["record.json", "response.bin"]);
   });
 
   it("a file that happens to lie in the public directory is not served unless the stored record names it", async () => {

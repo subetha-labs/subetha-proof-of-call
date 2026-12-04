@@ -30,6 +30,8 @@ a{color:#0b4fbf}
 table{border-collapse:collapse;width:100%}
 .checks td{padding:8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
 .checks .result{text-align:right;width:92px}
+.checks .result.wide{width:170px}
+.badge.none{color:#4a5361;border-color:#8a93a1;background:#eef0f3}
 .facts{margin-top:20px}
 .facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid #e6e9ee}
 .facts td{padding:8px 0;border-top:1px solid #e6e9ee}
@@ -86,8 +88,8 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 </section>
 <section class="card ok">
 <p class="kicker">Call 1</p>
-<h3><span class="state">Verified</span>: the worker called the API you named</h3>
-<p>The Router's zkTLS Verifier witnessed the call, and the requester decrypted the proven response with its own key. Nothing the worker said was used to reach this verdict.</p>
+<h3><span class="state">Verified</span>: the API named in the mandate was called in a session the Router&#39;s Verifier witnessed</h3>
+<p>The Router&#39;s zkTLS Verifier witnessed the session, and the requester decrypted the proven response with its own key. The worker&#39;s report text is not an input to this verdict.</p>
 <div class="cols">
 <div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks"><tr><td>The Router reports the purchase as delivered <span class="dim">status <code>delivered_private</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The request is the one the requester approved and paid for</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>Host, port and path are the API named in the mandate</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The request line is the expected <code>GET</code> of that path</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The API answered <code>200 OK</code></td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The Router recorded the Provider's payment receipt</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The delivery proof was accepted</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The TLS mode is one the mandate accepts <span class="dim">mode <code>proxy</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
 <div><h4>Checked by the requester itself</h4><table class="checks"><tr><td>The proof bundle was verified before decryption</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The requester decrypted the response with its own key</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The worker's report points at the proven response <span class="dim">informational</span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
@@ -99,14 +101,15 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 <tr><th scope="row">Router's credential → API</th><td><a href="https://sepolia.basescan.org/tx/0xc174ed85fae23803a64a008302cb1cb5e3dbbe650651d00e19bab00820c5ebd8" rel="noopener noreferrer"><code>0xc174ed85…ebd8</code></a></td></tr>
 <tr><th scope="row">Proven response</th><td>326 bytes, sha256 <code>6dd2560f12aecee0d54a7514da2025a625a66f8118df8e7caa4740c1f4547b9d</code></td></tr>
 </table>
+<p class="dim">The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
 </section>
 <section class="card bad">
 <p class="kicker">Call 2</p>
 <h3><span class="state">Not verified</span></h3>
 <p>The worker returned no proof bundle, so nothing shows that the API was called. <span class="dim">Recorded reason: <code>no_bundle</code></span></p><p>The payment to the Router was already made, so 0.002 test USDC <span class="dim">(2000 atomic)</span> stays counted against the budget.</p>
 <div class="cols">
-<div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks"><tr><td>The Router reports the purchase as delivered <span class="dim">status <code>awaiting_session</code></span></td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The request is the one the requester approved and paid for</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>Host, port and path are the API named in the mandate</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The request line is the expected <code>GET</code> of that path</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The API answered <code>200 OK</code></td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The Router recorded the Provider's payment receipt</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The delivery proof was accepted</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The TLS mode is one the mandate accepts <span class="dim">mode <code>proxy</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
-<div><h4>Checked by the requester itself</h4><table class="checks"><tr><td>The requester had no proven response to decrypt.</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The worker's report points at the proven response <span class="dim">informational</span></td><td class="result"><span class="badge fail">FAIL</span></td></tr></table></div>
+<div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks"><tr><td>The Router reports the purchase as delivered <span class="dim">status <code>awaiting_session</code></span></td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The request is the one the requester approved and paid for</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>Host, port and path are the API named in the mandate</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The request line is the expected <code>GET</code> of that path</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The API answered <code>200 OK</code></td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The Router recorded the Provider's payment receipt</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The delivery proof was accepted</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The TLS mode is one the mandate accepts</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr></table></div>
+<div><h4>Checked by the requester itself</h4><table class="checks"><tr><td>The proof bundle was verified before decryption</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The requester decrypted the response with its own key</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The worker's report points at the proven response</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr></table></div>
 </div>
 <table class="facts">
 <tr><th scope="row">Counted against the budget</th><td>0.002 test USDC <span class="dim">(2000 atomic)</span>: 0.001 test USDC <span class="dim">(1000 atomic)</span> for the API, 0.001 test USDC <span class="dim">(1000 atomic)</span> Router fee</td></tr>
@@ -115,12 +118,22 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 <tr><th scope="row">Router's credential → API</th><td><span class="dim">none</span></td></tr>
 
 </table>
+<p class="dim">The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
 </section>
 
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified</strong> means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p>It is a statement about the call, made to a requester who trusts the Router. The full list of what a verdict does not say is saved with every verdict (<code>nonClaims</code>).</p>
+<p>It is a statement about the call, made to a requester who trusts the Router. It does not show who ran the session.</p>
+<p><strong>What a verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
+<ul><li>the quality or correctness of the deliverable, or of the API&#39;s response</li><li>that the worker used no other API</li><li>who ran the executor</li><li>that the deliverable&#39;s text was derived from the proven response</li><li>that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)</li><li>isolation of the requester&#39;s keys from a malicious process of the same user on the same host</li><li>that the upstream executed exactly once</li><li>that the worker showed the response to no one</li><li>the name or content of the Provider&#39;s receipt header: the requester checks only that the Router recorded a receipt digest</li><li>chain finality</li><li>anything to a third party who does not trust the Router</li></ul>
+</div>
+
+<h2>Who is who on chain</h2>
+<div class="panel">
+<p class="dim">The addresses of this deployment were not given to the report.</p>
+<p class="dim">The requester signs a transfer authorization (EIP-3009) and a facilitator submits it on chain, often batched through Multicall3. So the explorer&#39;s “From” of the Requester → Router transaction is the facilitator or a relayer contract, not the requester: read the USDC Transfer event inside it (from the requester&#39;s address to the Router&#39;s inbound recipient).</p>
+<p class="dim">The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
 </div>
 
 <h2>Timeline</h2>

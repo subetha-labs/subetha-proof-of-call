@@ -25,7 +25,7 @@ import { privateDir, readJson, writePrivateJson } from "../../../packages/runtim
 import { labFromEnv } from "../../../packages/runtime/src/lab.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { loadMandate, planCall } from "./plan-call.js";
-import { renderReport, reportInputFromEvidence, reportInputFromHome } from "./report.js";
+import { partiesFromEnv, renderReport, reportInputFromEvidence, reportInputFromHome } from "./report.js";
 import { routerFromEnv } from "./router.js";
 import { agentTaskOf, serveTask, type AgentApiSpec } from "./serve-task.js";
 import { readTrace, renderTaskReport } from "./task-report.js";
@@ -170,7 +170,7 @@ async function main(): Promise<void> {
       process.stderr.write("requester: no mandate or no task verdict in this home (run serve-task or verify-task first)\n");
       process.exit(1);
     }
-    writeFileSync(path.resolve(need(args, "out")), renderTaskReport({ mandate, verdict: verdict as TaskVerdict, instruction: task.ok ? task.value.instruction : "", trace: readTrace(handoffDir) }), { mode: 0o644 });
+    writeFileSync(path.resolve(need(args, "out")), renderTaskReport({ mandate, verdict: verdict as TaskVerdict, instruction: task.ok ? task.value.instruction : "", trace: readTrace(handoffDir), parties: partiesFromEnv(env) }), { mode: 0o644 });
     out({ written: argOf(args, "out") });
     return;
   }
@@ -202,7 +202,9 @@ async function main(): Promise<void> {
       }
       const lines = readLedger(path.join(home, "ledger.jsonl"));
       const summary = summarize(lines);
-      input = reportInputFromHome(home, mandate, lines, { consumed: summary.consumed, calls: summary.calls, verifiedCalls: summary.verifiedOrderIds.size });
+      // The parties' public addresses, when the operator of this run states them in the environment. A report made
+      // from an evidence file takes nothing from the environment: it is the same bytes wherever it is made.
+      input = { ...reportInputFromHome(home, mandate, lines, { consumed: summary.consumed, calls: summary.calls, verifiedCalls: summary.verifiedOrderIds.size }), parties: partiesFromEnv(env) };
     }
     const target = path.resolve(need(args, "out"));
     writeFileSync(target, renderReport(input), { mode: 0o644 });

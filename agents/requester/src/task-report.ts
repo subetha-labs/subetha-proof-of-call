@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import type { ClaimStatus, Mandate, TaskVerdict } from "../../../packages/protocol/src/index.js";
-import { escapeHtml, formatUnits6, percent, STYLE } from "./report.js";
+import { escapeHtml, FEE_NOTE, formatUnits6, partiesPanel, percent, STYLE, type ReportParties } from "./report.js";
 
 /**
  * The page of an agent-mode task (specs/agent-mode.md): the task, the worker's answer with every claim marked, the
@@ -24,6 +24,8 @@ export interface TaskReportInput {
   readonly trace: readonly string[];
   /** Which brain produced the answer, as the operator of the run knows it (not from the worker's files). */
   readonly brain?: string;
+  /** Public addresses of the parties, when the operator of the run states them. */
+  readonly parties?: ReportParties;
 }
 
 /** The worker's trace lines, bounded. Unreadable lines are dropped. */
@@ -185,7 +187,7 @@ ${unchecked}
 <h2>API calls the requester paid for</h2>
 <div class="panel">
 ${history}
-<p class="dim">This list comes from the requester's own ledger, not from the worker. Each verdict is the Router's zkTLS check of that call plus the requester's own decryption of the proven response.</p>
+<p class="dim">This list comes from the requester's own ledger, not from the worker. Each verdict is the Router's zkTLS check of that call plus the requester's own decryption of the proven response. ${e(FEE_NOTE)}</p>
 </div>
 
 ${refusals}
@@ -201,8 +203,12 @@ ${refusals}
 <p><strong>Verified call</strong>: the API was called with the payment credential issued for that purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
 <p><strong>Matched quote</strong>: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It shows where that value came from. It does not show that the claim is true, that the answer's other sentences are true, or that the worker's reasoning is right.</p>
 <p><strong>Complete history</strong>: every call paid through this mandate is listed, whatever the worker says. Requests the worker may have made elsewhere on its own are outside this record.</p>
-<p>These are statements to a requester who trusts the Router. The full list of what a task verdict does not say is saved with it (<code>nonClaims</code>).</p>
+<p>These are statements to a requester who trusts the Router. They do not show who ran a session.</p>
+<p><strong>What a task verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
+<ul>${verdict.nonClaims.map((line) => `<li>${e(line)}</li>`).join("")}</ul>
 </div>
+
+${partiesPanel(input.parties)}
 
 ${input.trace.length === 0 ? "" : `<h2>The worker's own account of its steps</h2><div class="panel"><p class="dim">Written by the worker. Not checked, and not used for any verdict above.</p><ol class="trace">${input.trace.map((line) => `<li>${e(line)}</li>`).join("")}</ol></div>`}
 

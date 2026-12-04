@@ -7,8 +7,10 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 
+import { FEE_NOTE, RELAYER_NOTE } from "../../agents/requester/src/report.js";
+import { NON_CLAIMS } from "../../packages/protocol/src/index.js";
 import { isTaskId, type AgentTasks } from "./agent-tasks.js";
-import type { LiveConfig } from "./config.js";
+import { rateLimitsOf, type LiveConfig } from "./config.js";
 import { apiDoc, llmsTxt, WHAT_VERIFIED_MEANS, WHO_IS_TRUSTED } from "./guide.js";
 import type { OutputGuard } from "./guard.js";
 import { handleMcp, mcpAccessOf, mcpRefusal } from "./mcp.js";
@@ -67,21 +69,58 @@ export interface ServerDeps {
   readonly bodyDeadlineMs?: number;
 }
 
-function linksOf(id: string, hasReport: boolean): Record<string, string> {
-  return { self: `/api/runs/${id}`, page: `/runs/${id}`, events: `/api/runs/${id}/events`, ...(hasReport ? { report: `/runs/${id}/report` } : {}) };
+function linksOf(id: string, hasReport: boolean, hasResponse = false): Record<string, string> {
+  return { self: `/api/runs/${id}`, page: `/runs/${id}`, events: `/api/runs/${id}/events`, ...(hasReport ? { report: `/runs/${id}/report` } : {}), ...(hasResponse ? { response: `/runs/${id}/response` } : {}) };
+}
+
+const escapeText = (value: unknown): string => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+/**
+ * The essential result of a run as plain HTML, for a reader without JavaScript (the page's script renders the full
+ * view). Every value is escaped; links are this service's own paths and the fixed explorer links of the record.
+ */
+export function runNoscript(record: RunRecord): string {
+  const result = record.result;
+  const rows: string[] = [];
+  const row = (label: string, html: string): void => void rows.push(`<li><strong>${escapeText(label)}:</strong> ${html}</li>`);
+  row("Scenario", escapeText(record.scenario));
+  row("Mandate names", `<code>GET https://${escapeText(record.api.host)}${escapeText(record.api.path)}</code>`);
+  if (record.askedApi !== undefined) row("The worker asked for", `<code>GET https://${escapeText(record.askedApi.host)}${escapeText(record.askedApi.path)}</code>`);
+  row("State", escapeText(record.state));
+  if (result !== undefined) {
+    row("Result", `<strong>${escapeText(result.headline)}</strong>${result.reason === undefined ? "" : ` (recorded reason <code>${escapeText(result.reason)}</code>)`}`);
+    row("Requester's payment", escapeText(result.payment));
+    for (const [title, checks] of [["Checked by the Router's zkTLS Verifier", result.routerChecks], ["Checked by the requester itself", result.requesterChecks]] as const) {
+      if (checks !== undefined) row(title, checks.map((check) => `${escapeText(check.name)}: ${check.evaluated === false ? "not evaluated — no proof bundle" : check.pass ? "PASS" : "FAIL"}`).join("; "));
+    }
+    const link = (url: string | undefined, text: string): string | undefined => (url !== undefined && /^https:\/\/sepolia\.basescan\.org\/tx\/0x[0-9a-fA-F]{64}$/.test(url) ? `<a href="${url}" rel="noopener noreferrer">${escapeText(text)}</a>` : undefined);
+    const inbound = link(result.inboundTxUrl, "Requester → Router transaction");
+    const outbound = link(result.outboundTxUrl, "Router's credential → API transaction");
+    if (inbound !== undefined || outbound !== undefined) row("Transactions", [inbound, outbound].filter((entry) => entry !== undefined).join(" · "));
+    if (result.responseSha256 !== undefined) row("Proven response", `${escapeText(result.responseBytes ?? "?")} bytes, sha256 <code>${escapeText(result.responseSha256)}</code>`);
+    if (result.reportPath !== undefined) row("Report", `<a href="/runs/${record.id}/report">the requester's report page</a>`);
+    if (result.responsePath !== undefined) row("Proven response body", `<a href="/runs/${record.id}/response">the exact bytes the requester decrypted</a>`);
+  }
+  row("As JSON", `<a href="/api/runs/${record.id}">/api/runs/${record.id}</a>`);
+  return `<noscript><section class="panel"><h2>Run ${record.id}</h2><p>This page updates itself with JavaScript. Without it, this is the run as the service has it right now (reload to see it change):</p><ul>${rows.join("")}</ul></section></noscript>`;
 }
 
 /** What a client gets for one run. */
-export function runView(record: RunRecord, queue: QueueView): unknown {
+export function runView(record: RunRecord, queue: QueueView, parties?: LiveConfig["parties"]): unknown {
   const done = record.state === "done";
   return {
     id: record.id,
     state: record.state,
     run: record,
     ...(done ? {} : { queue }),
-    links: linksOf(record.id, record.result?.reportPath !== undefined),
+    links: linksOf(record.id, record.result?.reportPath !== undefined, record.result?.responsePath !== undefined),
     ...(done
       ? {
+          // What this verdict does not say, with every finished run (the same list the report prints).
+          nonClaims: NON_CLAIMS,
+          parties: { ...(parties ?? {}), howToReadTheInboundTransaction: RELAYER_NOTE },
+          ...(record.result?.amounts === undefined ? {} : { routerFee: FEE_NOTE }),
+          ...(record.result?.responsePath === undefined ? {} : { checkTheResponseYourself: `Fetch ${record.result.responsePath} (the exact bytes the requester decrypted) and compute its SHA-256: it must equal result.responseSha256.` }),
           checkItYourself:
             record.result?.outcome === "refused_before_payment"
               ? "No transaction exists for this run: the mandate check refused the call before the Router was asked for anything."
@@ -96,6 +135,9 @@ export function runView(record: RunRecord, queue: QueueView): unknown {
 function summaryOf(record: RunRecord): unknown {
   return { id: record.id, scenario: record.scenario, api: record.api.key, createdAt: record.createdAt, state: record.state, ...(record.result === undefined ? {} : { outcome: record.result.outcome }), links: linksOf(record.id, record.result?.reportPath !== undefined) };
 }
+
+/** Where the server puts the no-JavaScript view of a run in the page. On the front page it stays an inert comment. */
+export const NOSCRIPT_MARK = "<!--run-noscript-->";
 
 export function createLiveServer(deps: ServerDeps): Server {
   const { config, service, guard } = deps;
@@ -175,10 +217,12 @@ export function createLiveServer(deps: ServerDeps): Server {
   const start = (response: ServerResponse, input: CreateInput, address: string): void => {
     const created = service.create(input, address);
     if (!created.ok) {
-      fail(response, created.status, created.error, created.detail, created.retryAfterSeconds === undefined ? {} : { "retry-after": String(created.retryAfterSeconds) });
+      // The wait is in the body as well as in the Retry-After header: a client that reads only the JSON sees it.
+      const retry = created.retryAfterSeconds;
+      json(response, created.status, { error: created.error, detail: created.detail, ...(retry === undefined ? {} : { retryAfterSeconds: retry }) }, retry === undefined ? {} : { "retry-after": String(retry) });
       return;
     }
-    json(response, 202, runView(created.record, created.queue));
+    json(response, 202, runView(created.record, created.queue, config.parties));
   };
 
   const stream = (request: IncomingMessage, response: ServerResponse, id: string): void => {
@@ -194,7 +238,7 @@ export function createLiveServer(deps: ServerDeps): Server {
     const write = (record: RunRecord): void => {
       if (!open) return;
       const current = service.get(record.id);
-      const body = JSON.stringify(runView(record, current?.queue ?? { position: 0, etaSeconds: 0 }));
+      const body = JSON.stringify(runView(record, current?.queue ?? { position: 0, etaSeconds: 0 }, config.parties));
       if (!guard.clean(body)) return;
       response.write(`event: run\ndata: ${body}\n\n`);
       if (record.state === "done") close();
@@ -308,7 +352,7 @@ export function createLiveServer(deps: ServerDeps): Server {
         return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, /^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : undefined, service.typicalPaidSeconds()));
       }
       if (route === "/api") return json(response, 200, apiDoc(config, service.typicalPaidSeconds()));
-      if (route === "/api/status") return json(response, 200, service.status());
+      if (route === "/api/status") return json(response, 200, { ...service.status(), rateLimits: rateLimitsOf(config), parties: { ...(config.parties ?? {}), howToReadTheInboundTransaction: RELAYER_NOTE }, routerFee: FEE_NOTE });
       if (route === "/api/runs") return json(response, 200, { runs: service.list(30).map(summaryOf) });
 
       if (route === "/api/start") return fail(response, 405, "post_only", "Runs are started with POST /api/runs and a JSON body, never with GET. See /llms.txt.", { allow: "POST" });
@@ -318,14 +362,34 @@ export function createLiveServer(deps: ServerDeps): Server {
         const id = apiRun[1]!;
         if (apiRun[2] !== undefined) return method === "GET" ? stream(request, response, id) : fail(response, 405, "method_not_allowed", "The event stream is read with GET.", { allow: "GET" });
         const found = service.get(id);
-        return found === undefined ? fail(response, 404, "not_found", "No such run.") : json(response, 200, runView(found.record, found.queue));
+        return found === undefined ? fail(response, 404, "not_found", "No such run.") : json(response, 200, runView(found.record, found.queue, config.parties));
       }
 
-      const pageRun = /^\/runs\/([0-9a-f]{12})(\/report)?$/.exec(route);
+      const pageRun = /^\/runs\/([0-9a-f]{12})(\/report|\/response)?$/.exec(route);
       if (pageRun !== null && isRunId(pageRun[1]!)) {
         const id = pageRun[1]!;
-        if (service.get(id) === undefined) return fail(response, 404, "not_found", "No such run.");
-        if (pageRun[2] === undefined) return send(response, 200, "text/html; charset=utf-8", statics.get("/")!.body);
+        const found = service.get(id);
+        if (found === undefined) return fail(response, 404, "not_found", "No such run.");
+        // The page's script draws the run; a reader without JavaScript gets the essential result in the page itself.
+        if (pageRun[2] === undefined) return send(response, 200, "text/html; charset=utf-8", statics.get("/")!.body.replace(NOSCRIPT_MARK, runNoscript(found.record)));
+        if (pageRun[2] === "/response") {
+          // The exact bytes the requester decrypted, so that anyone can recompute the hash. Served as plain text
+          // that no browser may interpret (nosniff, no script, no framing), whatever the API sent.
+          const bytes = service.responseBody(id);
+          if (bytes === undefined || !guard.clean(bytes.toString("utf8")) || !guard.clean(bytes.toString("latin1"))) return fail(response, 404, "no_response", "This run has no published response body.");
+          response.writeHead(200, {
+            "content-type": "text/plain; charset=utf-8",
+            "content-length": bytes.length,
+            "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer",
+            "x-frame-options": "DENY",
+            "cross-origin-resource-policy": "same-origin",
+            "content-security-policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+            "content-disposition": "inline; filename=\"response.txt\"",
+            "cache-control": "no-store",
+          });
+          return void response.end(method === "HEAD" ? undefined : bytes);
+        }
         const report = service.report(id);
         return report === undefined ? fail(response, 404, "no_report", "This run has no report (yet).") : send(response, 200, "text/html; charset=utf-8", report, { "x-report": "1" });
       }

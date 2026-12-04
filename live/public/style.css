@@ -64,6 +64,7 @@ button:disabled { background: #9aa3b2; cursor: not-allowed; }
 .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; margin: 14px 0; }
 .checks h3 { font-size: 0.78rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 4px; }
 .checks ul { list-style: none; margin: 0; padding: 0; }
+.checks li.unevaluated { grid-template-columns: 1fr 124px; color: var(--muted); }
 .checks li { display: grid; grid-template-columns: 1fr 58px; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 0.93rem; }
 dl.facts { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 0; margin: 14px 0 0; }
 dl.facts dt, dl.facts dd { margin: 0; padding: 8px 0; border-top: 1px solid var(--line); }
