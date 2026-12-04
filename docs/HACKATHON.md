@@ -89,7 +89,9 @@ Whether Continuity-track projects are eligible for each partner prize is **unver
 
 ## Pre-existing work disclosure (commit references filled from the local repositories on 2026-12-04)
 
-This project extends existing open-source work by the same author.
+This project extends existing work by the same author. Of that work, the SubEtha Router is open source
+(MIT, public repository); the zkTLS lab and the SubEtha protocol are in private repositories. Everything
+built during the event is public and MIT-licensed: this repository and the Router pull requests listed below.
 
 **Existed before the hackathon (not built during the event):**
 
@@ -137,8 +139,8 @@ This project extends existing open-source work by the same author.
   single-party purchase into a requester process and a worker process, the verdict), the demo, the
   testnet evidence (`evidence/`), the specs and review records (`specs/`), and the documentation.
 
-Links: Router <https://github.com/subetha-labs/subetha-router>, zkTLS lab
-<https://github.com/subetha-labs/subetha-zktls-router>, SubEtha protocol
-<https://github.com/subetha-labs/subetha-protocol>.
+Link: Router <https://github.com/subetha-labs/subetha-router> (public). The zkTLS lab
+(`subetha-labs/subetha-zktls-router`) and the SubEtha protocol (`subetha-labs/subetha-protocol`) are private
+repositories and cannot be opened from outside.
 
 Judges should evaluate only the second list.

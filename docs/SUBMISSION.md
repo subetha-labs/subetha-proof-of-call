@@ -48,11 +48,11 @@ All of this runs today on Base Sepolia with real x402 payments in test USDC. The
 
 ### What existed before and what was built during the event (Continuity track)
 
-Existed before the hackathon, by the same author, open source:
+Existed before the hackathon, by the same author:
 
-- **SubEtha Router** — cross-rail payments for agents over x402 and MPP, including the zkTLS private purchase and its Verifier (`subetha-labs/subetha-router`, up to commit `5b0aef4`).
-- **The zkTLS lab binary** — the TLSNotary-based prover, verifier and circuits the Router uses.
-- **SubEtha protocol** — the Coordinator, the settle facilitator and zUSDC on testnets.
+- **SubEtha Router** — cross-rail payments for agents over x402 and MPP, including the zkTLS private purchase and its Verifier. Open source (MIT): `subetha-labs/subetha-router`, up to commit `5b0aef4`.
+- **The zkTLS lab binary** — the TLSNotary-based prover, verifier and circuits the Router uses. Its repository is private.
+- **SubEtha protocol** — the Coordinator, the settle facilitator and zUSDC on testnets. Its repository is private.
 
 Built during the event:
 

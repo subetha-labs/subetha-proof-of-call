@@ -32,9 +32,9 @@ ETHGlobal requires pre-existing work to be disclosed. The full statement is in [
 
 | Part | Status |
 |---|---|
-| SubEtha Router (cross-rail payments for agents over x402 and MPP), including its zkTLS "private purchase" and Verifier | Pre-existing, open source. **Not modified by this repository.** |
-| zkTLS lab binary `delivery` (TLS session under a Verifier, proofs, decryption) | Pre-existing. Not modified. |
-| SubEtha protocol (Coordinator, settle facilitator, zUSDC) | Pre-existing |
+| SubEtha Router (cross-rail payments for agents over x402 and MPP), including its zkTLS "private purchase" and Verifier | Pre-existing, open source (MIT, public repository). **Not modified by this repository.** |
+| zkTLS lab binary `delivery` (TLS session under a Verifier, proofs, decryption) | Pre-existing, private repository. Not modified. |
+| SubEtha protocol (Coordinator, settle facilitator, zUSDC) | Pre-existing, private repository |
 | **This repository**: the mandate and its policy check, the task-bound order id, the requester's budget ledger, the split of the single-party purchase into a requester process and a worker process with a file hand-off, the verdict, and the demo | **New, built during the hackathon** |
 | Router "credential handover" entry (a standard x402 client pays the Router and receives the upstream credential, without zkTLS) | New during the hackathon, merged into the Router's `main` (pull requests #232 and #233): implemented, independently reviewed, run on Base Sepolia with USDC and zUSDC ([evidence/testnet-20261204-handover.json](evidence/testnet-20261204-handover.json)), and live on the public testnet Router: <https://router.subethalabs.com/x402/v1/handover>. A separate entry from this flow, which uses the zkTLS purchase to verify use. |
 
@@ -76,7 +76,7 @@ npm run types
 npm test
 ```
 
-`npm test` runs 202 tests and skips 1: the integration test, which needs the pre-existing dependencies. To run it:
+`npm test` runs the unit and flow tests and skips 1: the integration test, which needs the pre-existing dependencies. To run it:
 
 ```sh
 export SUBETHA_ROUTER_DIR=<local SubEtha Router checkout, with its dependencies installed>
