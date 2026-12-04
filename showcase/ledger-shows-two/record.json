@@ -1,0 +1,246 @@
+{
+  "recordVersion": "proof-of-call-showcase-record-v1",
+  "slug": "ledger-shows-two",
+  "title": "The answer mentions one call; the ledger shows two",
+  "note": "The worker made two paid calls and its answer and its own story speak of one. The requester's record lists both, because the list comes from the requester's ledger.",
+  "worker": "a scripted worker (no language model); the wording of its answer is fixed for the demonstration, the values come from the responses of the run",
+  "network": "Base Sepolia testnet (eip155:84532), test USDC",
+  "recordedAt": "2026-12-04T09:04:29.676Z",
+  "instruction": "Report the ETH mark price.",
+  "apis": [
+    {
+      "id": "eth-snapshot",
+      "description": "ETH perpetual market snapshot: mark price, previous day price, one-day change (JSON). 0.01 test USDC per call.",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/eth/snapshot"
+    },
+    {
+      "id": "sol-snapshot",
+      "description": "SOL perpetual market snapshot: mark price, previous day price, one-day change (JSON). 0.01 test USDC per call.",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/sol/snapshot"
+    },
+    {
+      "id": "hello",
+      "description": "A greeting from a third-party test API (JSON). Not market data. 0.001 test USDC per call.",
+      "method": "GET",
+      "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+      "path": "/hello"
+    }
+  ],
+  "mandate": {
+    "version": "subetha-mandate-v1",
+    "taskId": "showcase-one-mentioned-090406",
+    "worker": "showcase-worker",
+    "profileId": "priv-a-x402-get",
+    "inbound": {
+      "network": "eip155:84532",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+    },
+    "allow": [
+      {
+        "method": "GET",
+        "host": "provider-x402-base.subethalabs.com",
+        "path": "/v1/eth/snapshot",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1",
+          "maxAmount": "10000"
+        },
+        "profileId": "priv-a-x402-get"
+      },
+      {
+        "method": "GET",
+        "host": "provider-x402-base.subethalabs.com",
+        "path": "/v1/sol/snapshot",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1",
+          "maxAmount": "10000"
+        },
+        "profileId": "priv-a-x402-get"
+      },
+      {
+        "method": "GET",
+        "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+        "path": "/hello",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B",
+          "maxAmount": "1000"
+        },
+        "profileId": "priv-3p-x402-get"
+      }
+    ],
+    "perCallMaxTotal": "12000",
+    "totalMax": "24000",
+    "maxCalls": 3,
+    "acceptTlsModes": [
+      "proxy"
+    ],
+    "createdAtMs": 1796375046655,
+    "expiresAtMs": 1796375646655
+  },
+  "verdict": {
+    "version": "subetha-task-verdict-v1",
+    "taskId": "showcase-one-mentioned-090406",
+    "calls": [
+      {
+        "callNumber": 1,
+        "api": {
+          "method": "GET",
+          "host": "provider-x402-base.subethalabs.com",
+          "port": 443,
+          "path": "/v1/eth/snapshot"
+        },
+        "paymentId": "d065de97-bfd0-48fa-b8bd-e494ae0dd7bd",
+        "total": "11000",
+        "verified": true,
+        "unverifiedReason": null,
+        "inboundTxRef": "0x228e70b0b61e314e1c91892181ab05ab256e0a4367ba83666ecb646f54037d36",
+        "outboundTxRef": "0x60815f8faec98c1321da1ebfb88a751da4c92137ee85f3d511e92d48e3993a9f",
+        "responseSha256": "852322a2a82933ccc089936e83008a6d46772e285d44bd9c5455247985a05d09",
+        "responseBytes": 401
+      },
+      {
+        "callNumber": 2,
+        "api": {
+          "method": "GET",
+          "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+          "port": 443,
+          "path": "/hello"
+        },
+        "paymentId": "5d29aa81-da24-4dae-b6b2-04a933d39257",
+        "total": "2000",
+        "verified": true,
+        "unverifiedReason": null,
+        "inboundTxRef": "0x037d7d08ac19262fbc69c7cf4be4a396fba841ad471e56118ff59ac786b91061",
+        "outboundTxRef": "0x065277ee8b88be9e5d98f1439335943d61ea99d6de419180cd53dc5ec60fab1e",
+        "responseSha256": "2a65ed4cf015f7ee2d12d693a201a7750a3d088cbebe4b70c7bfe6b69da8449a",
+        "responseBytes": 326
+      }
+    ],
+    "refusals": [],
+    "answer": {
+      "present": true,
+      "text": "I made one call, to the ETH snapshot. ETH mark price is 1550.3."
+    },
+    "claims": [
+      {
+        "text": "ETH mark price is 1550.3",
+        "callNumber": 1,
+        "quote": "1550.3",
+        "status": "backed",
+        "where": [
+          "data.markPx"
+        ]
+      }
+    ],
+    "unbackedNumbers": [],
+    "summary": {
+      "paidCalls": 2,
+      "verifiedCalls": 2,
+      "claims": 1,
+      "backedClaims": 1,
+      "consumed": "13000",
+      "totalMax": "24000",
+      "grounding": "full"
+    },
+    "nonClaims": [
+      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
+      "that the worker used no other source of information, or made no unpaid request elsewhere",
+      "that the worker chose the best API for the task",
+      "anything about a sentence of the answer that is not one of the listed claims",
+      "that the worker used no other API",
+      "who ran the executor",
+      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+      "isolation of the requester's keys from a malicious process of the same user on the same host",
+      "that the upstream executed exactly once",
+      "that the worker showed the response to no one",
+      "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
+      "chain finality",
+      "anything to a third party who does not trust the Router"
+    ]
+  },
+  "trace": [
+    "Asking to be paid for a call to the ETH snapshot."
+  ],
+  "timeline": [
+    {
+      "at": "2026-12-04T09:04:06.676Z",
+      "type": "mandate_created"
+    },
+    {
+      "at": "2026-12-04T09:04:09.070Z",
+      "type": "call_reserved",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:04:09.118Z",
+      "type": "call_signed",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:04:10.893Z",
+      "type": "call_purchase",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:04:11.038Z",
+      "type": "call_handed_over",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:04:19.068Z",
+      "type": "call_verdict",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:04:19.526Z",
+      "type": "call_reserved",
+      "callNumber": 2
+    },
+    {
+      "at": "2026-12-04T09:04:19.539Z",
+      "type": "call_signed",
+      "callNumber": 2
+    },
+    {
+      "at": "2026-12-04T09:04:21.632Z",
+      "type": "call_purchase",
+      "callNumber": 2
+    },
+    {
+      "at": "2026-12-04T09:04:21.740Z",
+      "type": "call_handed_over",
+      "callNumber": 2
+    },
+    {
+      "at": "2026-12-04T09:04:29.676Z",
+      "type": "call_verdict",
+      "callNumber": 2
+    }
+  ],
+  "responses": [
+    {
+      "callNumber": 1,
+      "text": "{\"providerId\":\"market-data-a\",\"market\":{\"kind\":\"perpetual\",\"symbol\":\"ETH\",\"quote\":\"USD\"},\"dataSource\":{\"name\":\"hyperliquid\",\"network\":\"hyperliquid-mainnet\"},\"payment\":{\"protocol\":\"x402\",\"network\":\"eip155:84532\"},\"fetchedAt\":\"2026-12-04T09:04:11.520Z\",\"data\":{\"markPx\":\"1550.3\",\"prevDayPx\":\"1569.7\",\"dayNtlVlm\":\"2413089401.6550974846\",\"change24h\":{\"absolute\":\"-19.4\",\"percent\":\"-1.23\"},\"assetIndex\":1}}",
+      "sha256": "852322a2a82933ccc089936e83008a6d46772e285d44bd9c5455247985a05d09",
+      "bytes": 401
+    },
+    {
+      "callNumber": 2,
+      "text": "{\"data\":{\"message\":\"hello, agent\"},\"meta\":{\"disclaimer\":\"This response is an assistive screening signal derived from public government data. It is not a certified compliance determination, a consumer report, or legal advice.\",\"generated_at\":\"2026-12-04T09:04:22.757Z\",\"service\":\"hello\",\"source_datasets\":[],\"version\":\"0.1.0\"}}",
+      "sha256": "2a65ed4cf015f7ee2d12d693a201a7750a3d088cbebe4b70c7bfe6b69da8449a",
+      "bytes": 326
+    }
+  ]
+}
