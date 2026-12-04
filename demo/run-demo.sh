@@ -33,6 +33,9 @@ total="${DEMO_TOTAL_MAX:-30000}"
 run="${DEMO_RUN_DIR:-$repo/runtime/demo-$(date -u +%Y%m%dT%H%M%SZ)}"
 task="demo-$(date -u +%H%M%S)"
 
+if [ -e "$run/requester" ] || [ -e "$run/worker" ] || [ -e "$run/handoff" ]; then
+  echo "the run directory already holds a run: $run (set DEMO_RUN_DIR to a new directory, or unset it)" >&2; exit 2
+fi
 mkdir -p "$run"; chmod 700 "$run"
 export AGENT_REQUESTER_HOME="$run/requester"
 export AGENT_WORKER_HOME="$run/worker"
@@ -45,10 +48,50 @@ requester() { npx tsx agents/requester/src/cli.ts "$@"; }
 worker() {
   env -i "${worker_env[@]}" npx tsx agents/worker/src/cli.ts "$@"
 }
-step() { printf '\n=== %s ===\n' "$1" >&2; }
+step() { current_step="$1"; printf '\n=== %s ===\n' "$1" >&2; }
+
+# The Router's own limits cannot be read from outside. The launcher notes what it uses (quotes, zkTLS sessions) in a
+# local file so that the next run's preflight can wait instead of being refused in the middle (demo/RELIABILITY.md).
+export DEMO_USAGE_FILE="${DEMO_USAGE_FILE:-$repo/runtime/router-usage.log}"
+mkdir -p "$(dirname "$DEMO_USAGE_FILE")"
+note() { printf '%s %s\n' "$(date +%s)" "$*" >> "$DEMO_USAGE_FILE"; }
+
+# What a refusal means for the person at the keyboard. The reason codes are the tools' own; nothing else is printed.
+explain() {
+  case "$1" in
+    *rate_limited*) echo "  The Router's rate limit refused the quote (3 quotes per minute per caller by default). Nothing was signed or paid. Wait for the next minute and run again." >&2 ;;
+    *private_capacity*) echo "  The Router has no free zkTLS session (2 at a time by default; a paid call that is never proven holds one for 180 s). The payment was signed but the Router refused it before settling. Wait 3 minutes and run again." >&2 ;;
+    *offer_unavailable*|*no_matching_offer*) echo "  The API did not answer the Router with a usable payment offer (is it up, and is the path right?). Nothing was signed or paid." >&2 ;;
+    *transport_failed*|*http_5*) echo "  The Router did not answer. Check that it is running at SUBETHA_ROUTER_URL." >&2 ;;
+    *source_*|*payment_not*|*verify*|*settle*) echo "  The Router could not settle the requester's payment (its inbound facilitator). See demo/RELIABILITY.md." >&2 ;;
+  esac
+}
+# plan-call, with its JSON shown as before, the usage noted, and a refusal explained. `$1` is the session's label.
+plan() {
+  local label="$1"; shift
+  local out="$run/plan-$label.json"
+  note quote
+  note "open $task:$label"
+  if requester plan-call "$@" | tee "$out"; then return 0; fi
+  # Refused before the Router opened a session: the slot is not held.
+  if grep -q '"signed": false' "$out" 2>/dev/null; then note "close $task:$label"; fi
+  explain "$(grep -o '"reason": "[^"]*"' "$out" 2>/dev/null | head -1)"
+  return 1
+}
+on_error() {
+  echo "" >&2
+  echo "demo stopped in: ${current_step:-startup}" >&2
+  echo "  run directory: ${run#$repo/} (the requester's ledger there says what was reserved or spent: npm run requester -- ledger)" >&2
+}
+trap on_error ERR
 
 step "0. preflight (no payment)"
-npx tsx demo/preflight.ts "$run/preflight"
+if [ "$DEMO_TRUST" = "mozilla" ] && [ "${DEMO_SKIP_LIVE_PREFLIGHT:-0}" != "1" ]; then
+  # Testnet: also the live preconditions (Router, API, balances, clock) and the Router's pacing. NO-GO stops here.
+  npx tsx demo/preflight.ts "$run/preflight" --live --wait
+else
+  npx tsx demo/preflight.ts "$run/preflight"
+fi
 
 step "1. requester: create the mandate (allowed API, caps, expiry)"
 requester mandate --task "$task" --worker agent-b --profile "$DEMO_PROFILE" \
@@ -64,17 +107,18 @@ if requester plan-call --trust "$DEMO_TRUST" --api "GET:not-allowed.example.com/
 fi
 
 step "3. requester: plan the allowed call (quote, mandate check, pay the Router, hand off)"
-requester plan-call --trust "$DEMO_TRUST"
+plan 1 --trust "$DEMO_TRUST"
 
 step "4. worker: run the call under the Router's Verifier and return the proof bundle + report"
 worker work --call 1
 
 step "5. requester: verify (Router verdict + own decryption)"
 requester verify --call 1 | tee "$run/verdict-call-1.json"
+note "close $task:1"   # proven and attested: the Router's session is over
 
 if [ "${DEMO_SECOND_CALL:-1}" = "1" ]; then
   step "6. requester: plan a second call; the worker returns a report WITHOUT calling the API"
-  requester plan-call --trust "$DEMO_TRUST"
+  plan 2 --trust "$DEMO_TRUST"
   worker work --call 2 --skip-api
   step "7. requester: verify the second call -> unverified (no bundle); the amount still counts as spent"
   requester verify --call 2 | tee "$run/verdict-call-2.json" || true

@@ -89,6 +89,25 @@ export async function fetchStatus(
 }
 
 /**
+ * The public address of the requester's funding key (for a balance read before a run). The key is passed to the
+ * Router checkout's own signing helper and never leaves this process; `undefined` when it cannot be derived.
+ */
+export async function payerAddressFromEnv(env: Readonly<Record<string, string | undefined>>): Promise<string | undefined> {
+  const dir = env["SUBETHA_ROUTER_DIR"];
+  const key = env["SUBETHA_PAYER_PRIVATE_KEY"];
+  if (dir === undefined || key === undefined) return undefined;
+  try {
+    const payerModule = (await import(pathToFileURL(path.join(dir, "tools/x402-payer.ts")).href)) as Record<string, unknown>;
+    const createX402Payer = payerModule["createX402Payer"];
+    if (typeof createX402Payer !== "function") return undefined;
+    const address = (createX402Payer as (privateKey: string) => { address?: unknown })(key).address;
+    return typeof address === "string" && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Environment (requester only): `SUBETHA_ROUTER_DIR` (local Router checkout), `SUBETHA_ROUTER_URL`,
  * `SUBETHA_ROUTER_PRINCIPAL`, `SUBETHA_ROUTER_TOKEN`, and `SUBETHA_PAYER_PRIVATE_KEY` (the funding key; read only
  * at signing time, never written anywhere).

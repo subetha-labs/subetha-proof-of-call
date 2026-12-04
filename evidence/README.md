@@ -86,3 +86,7 @@ Base Sepolia, 2026-12-04 (UTC 05:11), `demo/run-testnet.sh` against the own prov
 2026-12-04 (UTC 05:12): `examples/handover-client/buy.mjs buy` against `https://router.subethalabs.com` with zUSDC (4,000 atomic). Router: 200 `credential_issued`, paymentId `55a32fdb-2ef7-4e94-9fd3-bcfbc18ccfaa`. The buyer's own request to the upstream with the returned header: 200, receipt payer `0x5d78CBD6fFA81a5dBe435ccfC79271a0F6a42274` (the Router's sending address), upstream transaction [`0xaa20274b…bf10`](https://sepolia.basescan.org/tx/0xaa20274bcfae5c0d3f09528866c03bc0dfbae0815c3b50ee4d200ab5bb0cbf10). No evidence file: the script prints its result and stores nothing.
 
 Finality was not checked for any of these transactions.
+
+## reliability-20261204.json
+
+Aggregate result of the reliability test of the launcher (30 purchases, 141,000 atomic test USDC): 8 of 8 default runs with the third-party API and 7 of 7 runs with the own Provider passed when paced; 0 of 8 runs started back to back passed, because the Router allows 3 quotes a minute and 2 zkTLS sessions at a time. The launcher now waits instead. Failure modes and timings: [`demo/RELIABILITY.md`](../demo/RELIABILITY.md).

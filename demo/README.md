@@ -104,3 +104,7 @@ npm run requester -- ledger                    # both calls count as spent; one 
 ## Preflight
 
 `npx tsx demo/preflight.ts <scratch dir>` checks, without a Router process and without funds, that the lab binary accepts the task-bound order id and that the Router checkout's modules load.
+
+With `--live` (what `demo/run-testnet.sh` runs first) it also checks the preconditions of a testnet run and prints `GO` or `NO-GO` with the reason: the Router answers and lists the profile, the API answers 402 to the mandated recipient within the cap, the requester's balance covers a run, the clock agrees with the API's, and (when `DEMO_ROUTER_OUTBOUND_ADDRESS` and `DEMO_INBOUND_FACILITATOR_URL` are set) the Router's sending balance and the inbound facilitator. All of it is reads; nothing is paid.
+
+A Router limits how often it can be called (3 quotes a minute and 2 zkTLS sessions at a time by default), so a run started right after another one is refused in the middle. The launcher notes its own usage and waits before starting when needed. The measured timings, every failure mode and the recording-day checklist are in [RELIABILITY.md](RELIABILITY.md).

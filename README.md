@@ -89,7 +89,7 @@ A skipped test is not a passed test.
 
 ## Run the demo
 
-See [demo/README.md](demo/README.md) for the two-terminal walkthrough and the environment variables. In short: start a Router with a private (zkTLS) profile, then `demo/run-local.sh` (synthetic: fixture CA, no funds) or `demo/run-testnet.sh` (Base Sepolia test USDC, public PKI).
+See [demo/README.md](demo/README.md) for the two-terminal walkthrough and the environment variables. In short: start a Router with a private (zkTLS) profile, then `demo/run-local.sh` (synthetic: fixture CA, no funds) or `demo/run-testnet.sh` (Base Sepolia test USDC, public PKI). The testnet launcher starts with a GO / NO-GO preflight; measured timings, failure modes and the checklist for a recording are in [demo/RELIABILITY.md](demo/RELIABILITY.md).
 
 ## Try the live handover entry (no Router to run)
 

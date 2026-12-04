@@ -1,0 +1,337 @@
+{
+ "what": "Reliability test of the demo launcher on Base Sepolia (testnet), 2026-12-04 05:49-06:16 UTC: repeated runs of demo/run-testnet.sh against one local Router, then failure modes. Aggregate numbers; per-run files are not kept.",
+ "network": "eip155:84532",
+ "asset": "test USDC (0x036CbD53842c5426634e7929541eC2318f3dCF7e)",
+ "purchases": 30,
+ "spentAtomic": "141000",
+ "runsWithPacing": {
+  "thirdPartyApiDefaultSequence": {
+   "runs": 8,
+   "succeeded": 8,
+   "failures": {},
+   "totalSeconds": {
+    "n": 8,
+    "min": 17.3,
+    "median": 17.84,
+    "max": 23.57
+   },
+   "sceneSeconds": {
+    "preflight": {
+     "n": 8,
+     "min": 0.62,
+     "median": 0.66,
+     "max": 1.02
+    },
+    "mandate": {
+     "n": 8,
+     "min": 0.77,
+     "median": 0.83,
+     "max": 0.9
+    },
+    "refused call": {
+     "n": 8,
+     "min": 0.6,
+     "median": 0.65,
+     "max": 0.67
+    },
+    "plan + pay": {
+     "n": 8,
+     "min": 2.43,
+     "median": 2.59,
+     "max": 3.39
+    },
+    "worker + zkTLS session": {
+     "n": 8,
+     "min": 3.83,
+     "median": 4.0,
+     "max": 5.79
+    },
+    "verify": {
+     "n": 8,
+     "min": 4.57,
+     "median": 4.62,
+     "max": 7.65
+    },
+    "second call (no API call)": {
+     "n": 8,
+     "min": 2.84,
+     "median": 3.12,
+     "max": 3.46
+    },
+    "verify second call": {
+     "n": 8,
+     "min": 0.63,
+     "median": 0.65,
+     "max": 0.94
+    },
+    "ledger + evidence + report": {
+     "n": 8,
+     "min": 0.78,
+     "median": 0.81,
+     "max": 0.98
+    }
+   },
+   "paymentIds": [
+    "28ff3620-a9d0-42a0-ae75-294763b14102",
+    "3e16d1ca-8b99-4c9e-9c1b-9137d9433763",
+    "3fb2ffa5-86ab-4a47-aa56-d937cbd1a4bf",
+    "52c06b83-d793-4138-a98d-7c6f2205dbbc",
+    "6d7b27c8-7ae4-4c8d-bed4-2b2c45503cd8",
+    "79fa28ba-1894-4ae9-a40f-7deea172b4bb",
+    "7dabe1ae-a78d-4410-975a-be1f5923d291",
+    "7fdb990f-df1f-44a1-a4a3-e13cae66b7ba",
+    "97529f2b-8bc6-4f9d-be33-4ca29ef8e68c",
+    "9bd1f656-e095-46b3-b5d5-6c69d4a8798f",
+    "9ccff358-1034-43d1-b7ee-051417414828",
+    "a12b4280-7ac7-400e-839d-d14761dc815e",
+    "b39cf61f-8f63-4284-a325-ecbb4cfeab9b",
+    "be2bcda6-54f8-406c-b4a4-a84c3b74fc49",
+    "d2b0cd2a-2894-4673-af90-b206539f41e1",
+    "edc12e0b-2974-41fb-a7c9-148b368edde1"
+   ]
+  },
+  "ownProviderVerifiedCallOnly": {
+   "runs": 5,
+   "succeeded": 5,
+   "failures": {},
+   "totalSeconds": {
+    "n": 5,
+    "min": 15.56,
+    "median": 16.15,
+    "max": 17.2
+   },
+   "sceneSeconds": {
+    "preflight": {
+     "n": 5,
+     "min": 0.6,
+     "median": 0.63,
+     "max": 0.64
+    },
+    "mandate": {
+     "n": 5,
+     "min": 0.74,
+     "median": 0.78,
+     "max": 0.81
+    },
+    "refused call": {
+     "n": 5,
+     "min": 0.6,
+     "median": 0.63,
+     "max": 0.65
+    },
+    "plan + pay": {
+     "n": 5,
+     "min": 3.61,
+     "median": 4.51,
+     "max": 5.53
+    },
+    "worker + zkTLS session": {
+     "n": 5,
+     "min": 4.13,
+     "median": 4.28,
+     "max": 5.07
+    },
+    "verify": {
+     "n": 5,
+     "min": 4.51,
+     "median": 4.62,
+     "max": 4.68
+    },
+    "second call (no API call)": {
+     "n": 0
+    },
+    "verify second call": {
+     "n": 0
+    },
+    "ledger + evidence + report": {
+     "n": 5,
+     "min": 0.75,
+     "median": 0.77,
+     "max": 0.8
+    }
+   },
+   "paymentIds": [
+    "33f31f45-2bfa-44fd-8ec3-7797e6b52495",
+    "4a28d6ef-cc80-4850-9600-a485fa8812a3",
+    "4dd0605e-7430-461b-885a-4ca2c1b18765",
+    "cb583c2c-9382-4151-87fe-781c38aa25b0",
+    "e1af1433-3e13-474e-bf9b-11dd0087970a"
+   ]
+  },
+  "ownProviderDefaultSequence": {
+   "runs": 1,
+   "succeeded": 1,
+   "failures": {},
+   "totalSeconds": {
+    "n": 1,
+    "min": 19.14,
+    "median": 19.14,
+    "max": 19.14
+   },
+   "sceneSeconds": {
+    "preflight": {
+     "n": 1,
+     "min": 1.5,
+     "median": 1.5,
+     "max": 1.5
+    },
+    "mandate": {
+     "n": 1,
+     "min": 0.77,
+     "median": 0.77,
+     "max": 0.77
+    },
+    "refused call": {
+     "n": 1,
+     "min": 0.61,
+     "median": 0.61,
+     "max": 0.61
+    },
+    "plan + pay": {
+     "n": 1,
+     "min": 2.89,
+     "median": 2.89,
+     "max": 2.89
+    },
+    "worker + zkTLS session": {
+     "n": 1,
+     "min": 3.92,
+     "median": 3.92,
+     "max": 3.92
+    },
+    "verify": {
+     "n": 1,
+     "min": 4.65,
+     "median": 4.65,
+     "max": 4.65
+    },
+    "second call (no API call)": {
+     "n": 1,
+     "min": 3.39,
+     "median": 3.39,
+     "max": 3.39
+    },
+    "verify second call": {
+     "n": 1,
+     "min": 0.62,
+     "median": 0.62,
+     "max": 0.62
+    },
+    "ledger + evidence + report": {
+     "n": 1,
+     "min": 0.8,
+     "median": 0.8,
+     "max": 0.8
+    }
+   },
+   "paymentIds": [
+    "335ef0f0-e54c-4787-b0e6-23dd7aabf4fd",
+    "bc077868-4648-44ff-a09b-ef4c29072935"
+   ]
+  },
+  "ownProviderDefaultSequenceAfterRouterRestart": {
+   "runs": 1,
+   "succeeded": 1,
+   "failures": {},
+   "totalSeconds": {
+    "n": 1,
+    "min": 22.08,
+    "median": 22.08,
+    "max": 22.08
+   },
+   "sceneSeconds": {
+    "preflight": {
+     "n": 1,
+     "min": 1.38,
+     "median": 1.38,
+     "max": 1.38
+    },
+    "mandate": {
+     "n": 1,
+     "min": 0.79,
+     "median": 0.79,
+     "max": 0.79
+    },
+    "refused call": {
+     "n": 1,
+     "min": 0.61,
+     "median": 0.61,
+     "max": 0.61
+    },
+    "plan + pay": {
+     "n": 1,
+     "min": 3.97,
+     "median": 3.97,
+     "max": 3.97
+    },
+    "worker + zkTLS session": {
+     "n": 1,
+     "min": 4.54,
+     "median": 4.54,
+     "max": 4.54
+    },
+    "verify": {
+     "n": 1,
+     "min": 4.75,
+     "median": 4.75,
+     "max": 4.75
+    },
+    "second call (no API call)": {
+     "n": 1,
+     "min": 4.6,
+     "median": 4.6,
+     "max": 4.6
+    },
+    "verify second call": {
+     "n": 1,
+     "min": 0.66,
+     "median": 0.66,
+     "max": 0.66
+    },
+    "ledger + evidence + report": {
+     "n": 1,
+     "min": 0.78,
+     "median": 0.78,
+     "max": 0.78
+    }
+   },
+   "paymentIds": [
+    "6dfc09ab-62d1-4ca7-92e2-1fdc85d8519a",
+    "d9e6767e-96e7-4d0b-980d-0c5f37a68bca"
+   ]
+  }
+ },
+ "runsBackToBackWithoutPacing": {
+  "runs": 8,
+  "succeeded": 0,
+  "failures": {
+   "3p-02": "quote_failed:rate_limited:rate_source",
+   "3p-03": "quote_failed:rate_limited:rate_source",
+   "3p-04": "quote_failed:rate_limited:rate_source",
+   "3p-05": "quote_failed:rate_limited:rate_source",
+   "3p-06": "quote_failed:rate_limited:rate_source",
+   "3p-07": "quote_failed:rate_limited:rate_source",
+   "3p-08": "quote_failed:rate_limited:rate_source",
+   "3p-10": "rejected:private_capacity"
+  }
+ },
+ "routerLimitsObserved": {
+  "quotesPerMinutePerCaller": 3,
+  "concurrentZktlsSessions": 2,
+  "unprovenCallHoldsSessionSeconds": 180
+ },
+ "failureModes": {
+  "routerUnreachable": "preflight NO-GO (before the launcher's fix: quote_failed:transport_failed, nothing signed)",
+  "inboundFacilitatorUnreachable": "purchase unknown:source_verify_unavailable after the requester signed; the Router wrote nothing and settled nothing; the reserved amount counts as spent in that run's ledger",
+  "apiPathOrHostDead": "quote_failed:offer_unavailable, nothing signed (and preflight NO-GO)",
+  "workerKilledMidSession": "verdict unverified (no_result); the Router had completed and recorded the API call, the proof bundle was lost with the worker; re-running the worker for the same call fails (executor_session_failed); 2000 counted as spent",
+  "runDirectoryReused": "refused before anything else (exit 2)",
+  "mandateExpired": "refused before any payment: mandate_expired",
+  "mandateCapTooSmallForOneRun": "preflight NO-GO",
+  "mandateCapReachedMidRun": "second call refused before any payment: total_cap_exceeded",
+  "twoRunsAtOnce": "one run verified, the other refused at the quote (rate_limited), nothing signed",
+  "zktlsBinaryOrSrsMissing": "preflight stops the run before the mandate step",
+  "afterRouterRestart": "full sequence passed (verified, then unverified for the call without a proof)",
+  "unprovenCallAfterItsDeadline": "Router status unknown / private_session_timeout 180 s after the purchase; verdict stays unverified (no_bundle); the report shows it"
+ }
+}
