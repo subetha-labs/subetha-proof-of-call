@@ -95,6 +95,11 @@ export type DelegatedError = (typeof DELEGATED_ERRORS)[number];
 // ---------------------------------------------------------------------------------------------------------------
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/;
+/**
+ * A Router quote id: the Router issues `0x` + 64 hex characters (66 characters, longer than `ID`); short ids of the
+ * `ID` shape stay accepted (doubles, older Routers). Found by the real nested hire of 2026-12-05.
+ */
+const QUOTE_ID = /^(?:[A-Za-z0-9._-]{1,64}|0x[0-9a-fA-F]{64})$/;
 const API_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -508,7 +513,7 @@ export function parseTreeEvent(value: unknown): Parsed<TreeEvent> {
       const path = value["path"];
       if (!Array.isArray(path) || path.length < 1 || path.length > MAX_TREE_DEPTH + 1 || !path.every((id) => str(id, ID)) || new Set(path).size !== path.length) return fail("tree_event");
       if (!isCount(value["seq"], 1, MAX_SEQ) || !isCount(value["callNumber"], 1, 1000) || !str(value["apiId"], API_ID)) return fail("tree_event");
-      if (!str(value["orderId"], ORDER_ID_PATTERN) || !str(value["intentSha256"], SHA256_HEX) || !str(value["quoteId"], ID) || !str(value["paymentId"], ID)) return fail("tree_event");
+      if (!str(value["orderId"], ORDER_ID_PATTERN) || !str(value["intentSha256"], SHA256_HEX) || !str(value["quoteId"], QUOTE_ID) || !str(value["paymentId"], ID)) return fail("tree_event");
       if (!str(value["total"], AMOUNT)) return fail("tree_event");
       return {
         ok: true,

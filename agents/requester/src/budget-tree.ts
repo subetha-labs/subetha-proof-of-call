@@ -144,6 +144,9 @@ export class BudgetTree {
 
   /** Projects the journal with `event` appended, then appends it durably. Throws (nothing written) if invalid. */
   #append(event: TreeEvent): void {
+    // Never write a line the strict reader would refuse (found live: a real Router quote id was longer than the
+    // reader allowed). Refusing here stops R before the line, so nothing is signed for an unreadable reservation.
+    if (!parseTreeEvent(JSON.parse(JSON.stringify(event)) as unknown).ok) throw new TreeCorruptError("tree_event_unwritable");
     const next = [...this.#events, event];
     const state = project(next);
     const line = Buffer.from(`${JSON.stringify({ ...event, at: new Date(this.#now()).toISOString() })}\n`, "utf8");

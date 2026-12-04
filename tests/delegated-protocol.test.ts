@@ -271,6 +271,20 @@ describe("parsers", () => {
     expect(parseTreeEvent({ ...reserved(["a", "b", "c"], 1, "100") }).ok).toBe(false);
     expect(parseTreeEvent({ ...reserved(["task-root-1"], 1, "100"), v: "x" }).ok).toBe(false);
   });
+
+  it("tree_reserved accepts the real Router's quote id shape (0x + 64 hex) and still refuses longer or foreign ids", () => {
+    // The shape of the quote id of the real nested hire of 2026-12-05 (Router behind the public witness).
+    const routerQuoteId = "0x14c1d1d56aa9a1e0ba07b4c5175b7564e9c538e38a9207c0f60a1a730643a113";
+    const real = { ...reserved(["task-root-1"], 1, "2000"), quoteId: routerQuoteId, paymentId: "ae6b7a08-f420-468b-8b21-0dc7b88e6281" };
+    expect(parseTreeEvent(JSON.parse(JSON.stringify(real)))).toEqual({ ok: true, value: real });
+    const upper = { ...real, quoteId: `0x${"AbCdEf0123456789".repeat(4)}` };
+    expect(parseTreeEvent(upper)).toEqual({ ok: true, value: upper });
+    expect(parseTreeEvent({ ...real, quoteId: `${routerQuoteId}0` }).ok).toBe(false);
+    expect(parseTreeEvent({ ...real, quoteId: routerQuoteId.slice(0, 65) }).ok).toBe(false);
+    expect(parseTreeEvent({ ...real, quoteId: `0x${"g".repeat(64)}` }).ok).toBe(false);
+    expect(parseTreeEvent({ ...real, quoteId: "q/1" }).ok).toBe(false);
+    expect(parseTreeEvent({ ...real, quoteId: "" }).ok).toBe(false);
+  });
 });
 
 describe("budget tree accounting", () => {

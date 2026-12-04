@@ -1,0 +1,612 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Variant D gate 20261204T214337Z</title><style>body{font-family:system-ui;margin:16px}pre{white-space:pre-wrap;word-break:break-word}</style></head><body><h1>Variant D gate: real nested hire</h1><pre># Variant D gate: real nested hire (research -&gt; worker-01), 20261204T214337Z
+
+Code: task/delegated-d 578b85a + quote-id fix (this commit). Requester: `poc serve` on the owner&#x27;s Mac; the commander CLI exited right after `poc serve submit`.
+
+| | |
+|---|---|
+| Task | `task-626bbe337430` (delegated, maxChildren 1) |
+| W1 | research.subetha-agents.eth = 0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3 (ENS block 12271998); acceptance valid, answer valid |
+| W2 | worker-01.subetha-agents.eth = 0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609 (ENS block 12271998); child `c-9f57ca58bf0e8760acc3f430a4626b89`, status answered, acceptance True, answer signature True |
+| Child call 1 | hello, 2000 atomic, zkTLS **verified**, paymentId 0fab6f53-989b-495f-a299-15cb7b31a61b |
+| Inbound tx | [0x7e231443dee7a9716ea25bf41974c47e3012adcfe217c1ba73f2ec9dfa6f48d7](https://sepolia.basescan.org/tx/0x7e231443dee7a9716ea25bf41974c47e3012adcfe217c1ba73f2ec9dfa6f48d7) status 1: payer -&gt; Router 2000 |
+| Outbound tx | [0x1de2ccccab0482679b2fc9ab5fa3bcc6c33496a2799226bcdf7bef31b0e8382a](https://sepolia.basescan.org/tx/0x1de2ccccab0482679b2fc9ab5fa3bcc6c33496a2799226bcdf7bef31b0e8382a) status 1: Router -&gt; hello payTo 1000 |
+| W1 answer (untrusted) | Sub-worker worker-01.subetha-agents.eth answered: hello reports message = hello, agent. |
+| Claim | &quot;hello reports message = hello, agent&quot; cites (c-9f57ca58bf0e8760acc3f430a4626b89, call 1): **backed** at [&#x27;data.message&#x27;] |
+| Tree usage | root used {&#x27;consumed&#x27;: &#x27;2000&#x27;, &#x27;calls&#x27;: 1, &#x27;children&#x27;: 1} of 6000; child used {&#x27;consumed&#x27;: &#x27;2000&#x27;, &#x27;calls&#x27;: 1, &#x27;children&#x27;: 0} of 3000 |
+| `poc audit` | **0 disagreements** (tree ok, child call re-derived verified, quotes all matched) |
+| Timing | submit 21:43:37 -&gt; child bound 21:43:41 -&gt; call started 21:43:46 -&gt; VERIFIED 21:44:12 -&gt; child ended 21:44:13 -&gt; done by 21:44:15 (about 36 s) |
+
+## Finding fixed during the gate
+The first attempt, `task-8ebe6420ec01` (inbound [0x72875eaf38aa...](https://sepolia.basescan.org/tx/0x72875eaf38aa1b6b8c106f96d6c37ea19879930b0891fd1ac06b95484e59c382), outbound [0x7183640a30cb...](https://sepolia.basescan.org/tx/0x7183640a30cbd686b6a6146e002e9933d5b3a90f4670bf75758c5c257560dbdd)), ran the same flow successfully, but the strict tree-journal reader refused its `tree_reserved` line. The real Router&#x27;s quote id is `0x` + 64 hex, and the parser allowed only 64-character ids. Fix: `QUOTE_ID` in `packages/protocol/src/delegated.ts`, and the writer validates each event before appending (`budget-tree.ts`). Tests: `tests/delegated-protocol.test.ts`, `tests/integration/delegated-tree-writer.test.ts`. Codex `gpt-6-astra` read-only review: round 1 APPROVE (SHOULD and NIT applied), round 2 APPROVE.
+
+Paid in this gate: 2 calls, 0.004 test USDC, within the scope of 4. No secrets in this file.
+</pre><h2>Raw evidence (JSON)</h2><pre>{
+  &quot;title&quot;: &quot;Variant D gate: real nested hire research.subetha-agents.eth -&gt; worker-01.subetha-agents.eth&quot;,
+  &quot;utc&quot;: &quot;20261204T214337Z&quot;,
+  &quot;code&quot;: &quot;task/delegated-d 578b85a + quote-id fix (this commit)&quot;,
+  &quot;setup&quot;: {
+    &quot;requester&quot;: &quot;poc serve on the owner&#x27;s Mac (macOS arm64), data dir ~/.subetha-proof-of-call-d1, payer 0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D&quot;,
+    &quot;commanderSession&quot;: &quot;closed: the hire was submitted with `poc serve submit` (a CLI client that exited after 2 s); status, result and audit were read later with fresh CLI calls&quot;,
+    &quot;witness&quot;: &quot;https://witness.subethalabs.com (Router recipient 0x72c3dE7fE16DF7f2462fC724e0b42db79F0C7689, executor c902b3a9..., catalogue 2026-12-05.2)&quot;,
+    &quot;W1&quot;: &quot;research.subetha-agents.eth, host /srv/poc/poc-worker-d1 at 578b85a, WORKER_BRAIN=sub-hire&quot;,
+    &quot;W2&quot;: &quot;worker-01.subetha-agents.eth, host /srv/poc/poc-worker-d at a1102e3, WORKER_BRAIN=scripted&quot;,
+    &quot;mandate&quot;: &quot;apis [hello], perCall 3000, total 6000, maxCalls 2, 30 min, delegated maxChildren 1, childNames [worker-01.subetha-agents.eth]&quot;
+  },
+  &quot;verdicts&quot;: {
+    &quot;w1AcceptanceSignature&quot;: &quot;valid&quot;,
+    &quot;w1AnswerSignature&quot;: &quot;valid&quot;,
+    &quot;child&quot;: {
+      &quot;acceptanceValid&quot;: true,
+      &quot;answerSignatureValid&quot;: true,
+      &quot;status&quot;: &quot;answered&quot;
+    },
+    &quot;childCall&quot;: {
+      &quot;callNumber&quot;: 1,
+      &quot;zkTlsVerdict&quot;: &quot;verified&quot;,
+      &quot;totalAtomic&quot;: &quot;2000&quot;,
+      &quot;paymentId&quot;: &quot;0fab6f53-989b-495f-a299-15cb7b31a61b&quot;,
+      &quot;provenResponseSha256&quot;: &quot;e3c6b3f08aecfc70be69753fec8e7d248f4d8b76d26369e3e5288fb8040db926&quot;
+    },
+    &quot;quotes&quot;: [
+      {
+        &quot;claim&quot;: &quot;hello reports message = hello, agent&quot;,
+        &quot;quote&quot;: &quot;hello, agent&quot;,
+        &quot;childTaskId&quot;: &quot;c-9f57ca58bf0e8760acc3f430a4626b89&quot;,
+        &quot;callNumber&quot;: 1,
+        &quot;status&quot;: &quot;backed&quot;,
+        &quot;where&quot;: [
+          &quot;data.message&quot;
+        ]
+      }
+    ],
+    &quot;auditDisagreements&quot;: 0
+  },
+  &quot;timings&quot;: {
+    &quot;submit_cli_start&quot;: &quot;2026-12-04T21:43:37Z&quot;,
+    &quot;submit_cli_exit&quot;: &quot;2026-12-04T21:43:39Z (commander CLI exited; poc serve continued)&quot;,
+    &quot;accepted_by_daemon&quot;: &quot;2026-12-04T21:43:38.998Z&quot;,
+    &quot;child_bound&quot;: &quot;2026-12-04T21:43:41.315Z&quot;,
+    &quot;child_call_execution_started&quot;: &quot;2026-12-04T21:43:46.576Z&quot;,
+    &quot;child_call_verified&quot;: &quot;2026-12-04T21:44:12.096Z&quot;,
+    &quot;child_ended&quot;: &quot;2026-12-04T21:44:13.848Z&quot;,
+    &quot;status_done_observed_by&quot;: &quot;2026-12-04T21:44:15Z&quot;,
+    &quot;total_seconds_approx&quot;: 36
+  },
+  &quot;ens&quot;: {
+    &quot;pre&quot;: {
+      &quot;research&quot;: {
+        &quot;ok&quot;: true,
+        &quot;snapshot&quot;: {
+          &quot;ensName&quot;: &quot;research.subetha-agents.eth&quot;,
+          &quot;chainId&quot;: 11155111,
+          &quot;address&quot;: &quot;0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3&quot;,
+          &quot;blockNumber&quot;: &quot;12271957&quot;,
+          &quot;blockHash&quot;: &quot;0x020fc2fed9b3fb5881dbc727d15b294708e75bf18b7b13c94d29dd4da7baf89a&quot;,
+          &quot;agentContext&quot;: &quot;SubEtha research worker agent. Hire it through SubEtha Proof of Call; it signs results with the ETH address record of this name. protocol: subetha-hire/1&quot;,
+          &quot;endpoints&quot;: {
+            &quot;mcp&quot;: &quot;https://witness.subethalabs.com/worker/mcp&quot;,
+            &quot;web&quot;: &quot;https://demo.subethalabs.com&quot;
+          }
+        }
+      },
+      &quot;worker-01&quot;: {
+        &quot;ok&quot;: true,
+        &quot;snapshot&quot;: {
+          &quot;ensName&quot;: &quot;worker-01.subetha-agents.eth&quot;,
+          &quot;chainId&quot;: 11155111,
+          &quot;address&quot;: &quot;0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609&quot;,
+          &quot;blockNumber&quot;: &quot;12271957&quot;,
+          &quot;blockHash&quot;: &quot;0x020fc2fed9b3fb5881dbc727d15b294708e75bf18b7b13c94d29dd4da7baf89a&quot;,
+          &quot;agentContext&quot;: &quot;SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1&quot;,
+          &quot;endpoints&quot;: {
+            &quot;mcp&quot;: &quot;https://witness.subethalabs.com/worker-01/mcp&quot;,
+            &quot;web&quot;: &quot;https://demo.subethalabs.com/hire&quot;
+          }
+        }
+      }
+    },
+    &quot;post&quot;: {
+      &quot;research&quot;: {
+        &quot;ok&quot;: true,
+        &quot;snapshot&quot;: {
+          &quot;ensName&quot;: &quot;research.subetha-agents.eth&quot;,
+          &quot;chainId&quot;: 11155111,
+          &quot;address&quot;: &quot;0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3&quot;,
+          &quot;blockNumber&quot;: &quot;12272004&quot;,
+          &quot;blockHash&quot;: &quot;0x671e5658a34d771b6497e5f309b24335c64521220d76cb67390f259f209a96a8&quot;,
+          &quot;agentContext&quot;: &quot;SubEtha research worker agent. Hire it through SubEtha Proof of Call; it signs results with the ETH address record of this name. protocol: subetha-hire/1&quot;,
+          &quot;endpoints&quot;: {
+            &quot;mcp&quot;: &quot;https://witness.subethalabs.com/worker/mcp&quot;,
+            &quot;web&quot;: &quot;https://demo.subethalabs.com&quot;
+          }
+        }
+      },
+      &quot;worker-01&quot;: {
+        &quot;ok&quot;: true,
+        &quot;snapshot&quot;: {
+          &quot;ensName&quot;: &quot;worker-01.subetha-agents.eth&quot;,
+          &quot;chainId&quot;: 11155111,
+          &quot;address&quot;: &quot;0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609&quot;,
+          &quot;blockNumber&quot;: &quot;12272004&quot;,
+          &quot;blockHash&quot;: &quot;0x671e5658a34d771b6497e5f309b24335c64521220d76cb67390f259f209a96a8&quot;,
+          &quot;agentContext&quot;: &quot;SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1&quot;,
+          &quot;endpoints&quot;: {
+            &quot;mcp&quot;: &quot;https://witness.subethalabs.com/worker-01/mcp&quot;,
+            &quot;web&quot;: &quot;https://demo.subethalabs.com/hire&quot;
+          }
+        }
+      }
+    }
+  },
+  &quot;hire&quot;: {
+    &quot;taskId&quot;: &quot;task-626bbe337430&quot;,
+    &quot;submit&quot;: {
+      &quot;taskId&quot;: &quot;task-626bbe337430&quot;,
+      &quot;state&quot;: &quot;queued&quot;,
+      &quot;worker&quot;: {
+        &quot;kind&quot;: &quot;ens&quot;,
+        &quot;name&quot;: &quot;research.subetha-agents.eth&quot;
+      },
+      &quot;delegated&quot;: {
+        &quot;maxChildren&quot;: 1,
+        &quot;childNames&quot;: [
+          &quot;worker-01.subetha-agents.eth&quot;
+        ],
+        &quot;note&quot;: &quot;The worker may ask this requester to hire sub-workers from childNames. The requester resolves each by ENS, runs and pays its calls with its own key, and checks every payment against the child&#x27;s budget and every ancestor&#x27;s before signing.&quot;
+      },
+      &quot;ensSnapshot&quot;: {
+        &quot;ensName&quot;: &quot;research.subetha-agents.eth&quot;,
+        &quot;chainId&quot;: 11155111,
+        &quot;blockNumber&quot;: &quot;12271998&quot;,
+        &quot;blockHash&quot;: &quot;0x3390d185c455f28a32b44c3ba02751409edf07e8d4ad13c012c3083b6a8ae221&quot;,
+        &quot;address&quot;: &quot;0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3&quot;,
+        &quot;endpoint&quot;: &quot;https://witness.subethalabs.com/worker/mcp&quot;,
+        &quot;pinnedAddress&quot;: &quot;54.209.82.135&quot;
+      },
+      &quot;note&quot;: &quot;The name was resolved for this hire at one pinned block and its endpoint pinned; the hire records this snapshot and every request to the worker goes to the pinned address. The worker must sign its acceptance with the snapshot&#x27;s address before anything is paid. Wait with task_status (waitSeconds) until the state is done or failed, then call get_result. A paid call takes about 15 seconds or more.&quot;
+    },
+    &quot;status&quot;: {
+      &quot;taskId&quot;: &quot;task-626bbe337430&quot;,
+      &quot;state&quot;: &quot;done&quot;,
+      &quot;worker&quot;: {
+        &quot;kind&quot;: &quot;ens&quot;,
+        &quot;name&quot;: &quot;research.subetha-agents.eth&quot;
+      },
+      &quot;hire&quot;: {
+        &quot;ensSnapshot&quot;: {
+          &quot;ensName&quot;: &quot;research.subetha-agents.eth&quot;,
+          &quot;chainId&quot;: 11155111,
+          &quot;blockNumber&quot;: &quot;12271998&quot;,
+          &quot;blockHash&quot;: &quot;0x3390d185c455f28a32b44c3ba02751409edf07e8d4ad13c012c3083b6a8ae221&quot;,
+          &quot;address&quot;: &quot;0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3&quot;,
+          &quot;endpoint&quot;: &quot;https://witness.subethalabs.com/worker/mcp&quot;,
+          &quot;pinnedAddress&quot;: &quot;54.209.82.135&quot;
+        },
+        &quot;delegation&quot;: {
+          &quot;maxChildren&quot;: 1,
+          &quot;childNames&quot;: [
+            &quot;worker-01.subetha-agents.eth&quot;
+          ],
+          &quot;hires&quot;: [
+            {
+              &quot;seq&quot;: 1,
+              &quot;ensName&quot;: &quot;worker-01.subetha-agents.eth&quot;,
+              &quot;state&quot;: &quot;supplied&quot;,
+              &quot;child&quot;: {
+                &quot;childTaskId&quot;: &quot;c-9f57ca58bf0e8760acc3f430a4626b89&quot;,
+                &quot;paidCalls&quot;: 1,
+                &quot;verifiedCalls&quot;: 1,
+                &quot;status&quot;: &quot;answered&quot;,
+                &quot;answerSignatureValid&quot;: true
+              }
+            }
+          ]
+        },
+        &quot;signatureChecks&quot;: {
+          &quot;acceptance&quot;: &quot;valid&quot;,
+          &quot;answer&quot;: &quot;valid&quot;,
+          &quot;signer&quot;: &quot;0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3&quot;,
+          &quot;note&quot;: &quot;Both texts are rebuilt from the requester&#x27;s own values and must be signed by the address resolved from ENS for this hire.&quot;
+        },
+        &quot;requests&quot;: []
+      },
+      &quot;events&quot;: [
+        {
+          &quot;type&quot;: &quot;worker_accepted&quot;,
+          &quot;signatureValid&quot;: true
+        },
+        {
+          &quot;type&quot;: &quot;worker_answered&quot;,
+          &quot;signatureValid&quot;: true
+        },
+        {
+          &quot;type&quot;: &quot;ended&quot;,
+          &quot;why&quot;: &quot;done&quot;
+        }
+      ],
+      &quot;next&quot;: &quot;Call get_result.&quot;
+    },
+    &quot;result&quot;: {
+      &quot;taskId&quot;: &quot;task-626bbe337430&quot;,
+      &quot;state&quot;: &quot;done&quot;,
+      &quot;worker&quot;: {
+        &quot;kind&quot;: &quot;ens&quot;,
+        &quot;name&quot;: &quot;research.subetha-agents.eth&quot;
+      },
+      &quot;endedBecause&quot;: &quot;done&quot;,
+      &quot;hire&quot;: {
+        &quot;ensSnapshot&quot;: {
+          &quot;ensName&quot;: &quot;research.subetha-agents.eth&quot;,
+          &quot;chainId&quot;: 11155111,
+          &quot;blockNumber&quot;: &quot;12271998&quot;,
+          &quot;blockHash&quot;: &quot;0x3390d185c455f28a32b44c3ba02751409edf07e8d4ad13c012c3083b6a8ae221&quot;,
+          &quot;address&quot;: &quot;0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3&quot;,
+          &quot;endpoint&quot;: &quot;https://witness.subethalabs.com/worker/mcp&quot;,
+          &quot;pinnedAddress&quot;: &quot;54.209.82.135&quot;
+        },
+        &quot;delegation&quot;: {
+          &quot;maxChildren&quot;: 1,
+          &quot;childNames&quot;: [
+            &quot;worker-01.subetha-agents.eth&quot;
+          ],
+          &quot;hires&quot;: [
+            {
+              &quot;seq&quot;: 1,
+              &quot;ensName&quot;: &quot;worker-01.subetha-agents.eth&quot;,
+              &quot;state&quot;: &quot;supplied&quot;,
+              &quot;child&quot;: {
+                &quot;childTaskId&quot;: &quot;c-9f57ca58bf0e8760acc3f430a4626b89&quot;,
+                &quot;paidCalls&quot;: 1,
+                &quot;verifiedCalls&quot;: 1,
+                &quot;status&quot;: &quot;answered&quot;,
+                &quot;answerSignatureValid&quot;: true
+              }
+            }
+          ]
+        },
+        &quot;signatureChecks&quot;: {
+          &quot;acceptance&quot;: &quot;valid&quot;,
+          &quot;answer&quot;: &quot;valid&quot;,
+          &quot;signer&quot;: &quot;0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3&quot;,
+          &quot;note&quot;: &quot;Both texts are rebuilt from the requester&#x27;s own values and must be signed by the address resolved from ENS for this hire.&quot;
+        },
+        &quot;requests&quot;: []
+      },
+      &quot;answerFromWorker&quot;: {
+        &quot;untrusted&quot;: true,
+        &quot;present&quot;: true,
+        &quot;text&quot;: &quot;Sub-worker worker-01.subetha-agents.eth answered: hello reports message = hello, agent.&quot;
+      },
+      &quot;reservedCalls&quot;: [],
+      &quot;refusedBeforePayment&quot;: [],
+      &quot;quotes&quot;: [
+        {
+          &quot;claim&quot;: &quot;hello reports message = hello, agent&quot;,
+          &quot;quote&quot;: &quot;hello, agent&quot;,
+          &quot;childTaskId&quot;: &quot;c-9f57ca58bf0e8760acc3f430a4626b89&quot;,
+          &quot;callNumber&quot;: 1,
+          &quot;status&quot;: &quot;backed&quot;,
+          &quot;where&quot;: [
+            &quot;data.message&quot;
+          ]
+        }
+      ],
+      &quot;delegated&quot;: {
+        &quot;rootTaskId&quot;: &quot;task-626bbe337430&quot;,
+        &quot;note&quot;: &quot;A sub-worker&#x27;s signed answer is attribution, not verification: its signature says only that the key its ENS name resolved to when hired wrote that answer. Only calls the requester paid for and verified itself back a claim.&quot;,
+        &quot;tree&quot;: {
+          &quot;nodes&quot;: [
+            {
+              &quot;taskId&quot;: &quot;task-626bbe337430&quot;,
+              &quot;parentTaskId&quot;: null,
+              &quot;depth&quot;: 0,
+              &quot;caps&quot;: {
+                &quot;total&quot;: &quot;6000&quot;,
+                &quot;perCall&quot;: &quot;3000&quot;,
+                &quot;maxCalls&quot;: 2,
+                &quot;expiresAtMs&quot;: 1796422418654
+              },
+              &quot;used&quot;: {
+                &quot;consumed&quot;: &quot;2000&quot;,
+                &quot;calls&quot;: 1,
+                &quot;children&quot;: 1
+              }
+            },
+            {
+              &quot;taskId&quot;: &quot;c-9f57ca58bf0e8760acc3f430a4626b89&quot;,
+              &quot;parentTaskId&quot;: &quot;task-626bbe337430&quot;,
+              &quot;depth&quot;: 1,
+              &quot;caps&quot;: {
+                &quot;total&quot;: &quot;3000&quot;,
+                &quot;perCall&quot;: &quot;3000&quot;,
+                &quot;maxCalls&quot;: 1,
+                &quot;expiresAtMs&quot;: 1796422418654
+              },
+              &quot;used&quot;: {
+                &quot;consumed&quot;: &quot;2000&quot;,
+                &quot;calls&quot;: 1,
+                &quot;children&quot;: 0
+              }
+            }
+          ]
+        },
+        &quot;children&quot;: [
+          {
+            &quot;childTaskId&quot;: &quot;c-9f57ca58bf0e8760acc3f430a4626b89&quot;,
+            &quot;parentSeq&quot;: 1,
+            &quot;ensName&quot;: &quot;worker-01.subetha-agents.eth&quot;,
+            &quot;snapshot&quot;: {
+              &quot;address&quot;: &quot;0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609&quot;,
+              &quot;block&quot;: &quot;12271998&quot;,
+              &quot;blockHash&quot;: &quot;0x3390d185c455f28a32b44c3ba02751409edf07e8d4ad13c012c3083b6a8ae221&quot;
+            },
+            &quot;status&quot;: &quot;answered&quot;,
+            &quot;reason&quot;: null,
+            &quot;attribution&quot;: {
+              &quot;acceptanceValid&quot;: true,
+              &quot;answerSignatureValid&quot;: true
+            },
+            &quot;answerFromSubWorker&quot;: {
+              &quot;untrusted&quot;: true,
+              &quot;present&quot;: true,
+              &quot;text&quot;: &quot;hello reports message = hello, agent.&quot;
+            },
+            &quot;quotes&quot;: [
+              {
+                &quot;claim&quot;: &quot;hello reports message = hello, agent&quot;,
+                &quot;quote&quot;: &quot;hello, agent&quot;,
+                &quot;childTaskId&quot;: &quot;c-9f57ca58bf0e8760acc3f430a4626b89&quot;,
+                &quot;callNumber&quot;: 1,
+                &quot;status&quot;: &quot;backed&quot;,
+                &quot;where&quot;: [
+                  &quot;data.message&quot;
+                ]
+              }
+            ],
+            &quot;reservedCalls&quot;: [
+              {
+                &quot;callNumber&quot;: 1,
+                &quot;zkTlsVerdict&quot;: &quot;verified&quot;,
+                &quot;totalAtomic&quot;: &quot;2000&quot;,
+                &quot;paymentId&quot;: &quot;0fab6f53-989b-495f-a299-15cb7b31a61b&quot;,
+                &quot;provenResponseSha256&quot;: &quot;e3c6b3f08aecfc70be69753fec8e7d248f4d8b76d26369e3e5288fb8040db926&quot;
+              }
+            ],
+            &quot;summary&quot;: {
+              &quot;paidCalls&quot;: 1,
+              &quot;verifiedCalls&quot;: 1,
+              &quot;consumed&quot;: &quot;2000&quot;
+            },
+            &quot;budget&quot;: {
+              &quot;caps&quot;: {
+                &quot;total&quot;: &quot;3000&quot;,
+                &quot;perCall&quot;: &quot;3000&quot;,
+                &quot;maxCalls&quot;: 1,
+                &quot;expiresAtMs&quot;: 1796422418654
+              },
+              &quot;used&quot;: {
+                &quot;consumed&quot;: &quot;2000&quot;,
+                &quot;calls&quot;: 1
+              }
+            },
+            &quot;problems&quot;: []
+          }
+        ],
+        &quot;refusedHires&quot;: [],
+        &quot;problems&quot;: []
+      },
+      &quot;summary&quot;: {
+        &quot;paidCalls&quot;: 0,
+        &quot;verifiedCalls&quot;: 0,
+        &quot;claims&quot;: 1,
+        &quot;backedClaims&quot;: 1,
+        &quot;consumed&quot;: &quot;0&quot;,
+        &quot;totalMax&quot;: &quot;6000&quot;,
+        &quot;quotes&quot;: &quot;all_matched&quot;,
+        &quot;uncheckedSentences&quot;: 0
+      },
+      &quot;uncheckedSentences&quot;: [],
+      &quot;notChecked&quot;: [
+        &quot;the answer&#x27;s own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all&quot;,
+        &quot;what a claim means: a claim can quote a value the API really returned and still say something false about it&quot;
+      ],
+      &quot;nonClaims&quot;: [
+        &quot;the answer&#x27;s own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all&quot;,
+        &quot;what a claim means: a claim can quote a value the API really returned and still say something false about it&quot;,
+        &quot;that the worker&#x27;s reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call&quot;,
+        &quot;that the worker used no other source of information, or made no unpaid request elsewhere&quot;,
+        &quot;that the worker chose the best API for the task&quot;,
+        &quot;that the worker used no other API&quot;,
+        &quot;who ran the executor&quot;,
+        &quot;that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)&quot;,
+        &quot;isolation of the requester&#x27;s keys from a malicious process of the same user on the same host&quot;,
+        &quot;that the upstream executed exactly once&quot;,
+        &quot;that the worker showed the response to no one&quot;,
+        &quot;the name or content of the Provider&#x27;s receipt header: the requester checks only that the Router recorded a receipt digest&quot;,
+        &quot;chain finality&quot;,
+        &quot;anything to a third party who does not trust the Router&quot;,
+        &quot;that the request or the response stayed private from SubEtha: SubEtha&#x27;s executor runs the TLS client and sees both in plaintext (removing that plaintext after each execution is an operational control, not a cryptographic guarantee)&quot;,
+        &quot;that the Verifier saw nothing of the call: it sees the full request, including its payment header, and the status line and receipt header; it does not see the response body through the protocol&quot;,
+        &quot;anything to a party who does not trust SubEtha as the witness and, in proxy mode, its provider-facing network path: the verification is a statement to a requester who trusts SubEtha, not a portable or trustless proof&quot;,
+        &quot;that the worker is run independently of SubEtha, which runs the witness (gateway, executor, Router and Verifier)&quot;,
+        &quot;who the worker is, who owns its ENS name, who ran the TLS session, or that the answer is correct: the ENS signature says only that the key the name resolved to when hired accepted this task and signed this answer&quot;
+      ],
+      &quot;spent&quot;: {
+        &quot;consumedAtomic&quot;: &quot;0&quot;,
+        &quot;consumed&quot;: &quot;0 test USDC&quot;,
+        &quot;totalMaxAtomic&quot;: &quot;6000&quot;,
+        &quot;perCallMaxAtomic&quot;: &quot;3000&quot;,
+        &quot;reservedCalls&quot;: 0,
+        &quot;maxCalls&quot;: 2,
+        &quot;scope&quot;: &quot;root_ledger_only&quot;
+      },
+      &quot;reportFile&quot;: &quot;task-626bbe337430/report.html&quot;,
+      &quot;reportFileAbsolute&quot;: &quot;~/.subetha-proof-of-call-d1/tasks/task-626bbe337430/report.html&quot;,
+      &quot;note&quot;: &quot;reservedCalls lists every call the requester reserved budget for, from its own ledger, not from the worker; a reserved call may not have been signed or paid (the Router&#x27;s payment state is not shown here), and summary.paidCalls counts the same reservations. consumed is conservative: it is the sum of the reserved totals, and a reservation is never returned. A verified call means the named API was called in a session the Router&#x27;s Verifier witnessed. A matched quote means the quoted value is a whole value of the response the requester decrypted itself; it does not mean the worker&#x27;s sentence is true. reportFile is relative to the requester&#x27;s data directory.&quot;
+    },
+    &quot;audit&quot;: {
+      &quot;taskId&quot;: &quot;task-626bbe337430&quot;,
+      &quot;mode&quot;: &quot;delegated&quot;,
+      &quot;disagreements&quot;: 0,
+      &quot;tree&quot;: {
+        &quot;ok&quot;: true,
+        &quot;nodes&quot;: 2,
+        &quot;reservations&quot;: 1,
+        &quot;interrupted&quot;: [],
+        &quot;disagreements&quot;: []
+      },
+      &quot;hireSeqs&quot;: {
+        &quot;disagreements&quot;: []
+      },
+      &quot;children&quot;: [
+        {
+          &quot;childTaskId&quot;: &quot;c-9f57ca58bf0e8760acc3f430a4626b89&quot;,
+          &quot;ensName&quot;: &quot;worker-01.subetha-agents.eth&quot;,
+          &quot;status&quot;: &quot;answered&quot;,
+          &quot;calls&quot;: [
+            {
+              &quot;callNumber&quot;: 1,
+              &quot;savedVerified&quot;: true,
+              &quot;ledgerVerified&quot;: true,
+              &quot;derivedVerified&quot;: true,
+              &quot;checks&quot;: {
+                &quot;callMatchesReservation&quot;: true,
+                &quot;intentMatchesCall&quot;: true,
+                &quot;statusIsThisPurchase&quot;: true,
+                &quot;routerPredicateHolds&quot;: true,
+                &quot;bundleMatchesGateway&quot;: true,
+                &quot;bundleBoundToRouterAttest&quot;: true,
+                &quot;releaseIsThisPurchase&quot;: true,
+                &quot;freshDecryptOk&quot;: true,
+                &quot;proofVerifiedByBinary&quot;: true
+              },
+              &quot;disagreements&quot;: []
+            }
+          ],
+          &quot;acceptanceValid&quot;: true,
+          &quot;answerSignatureValid&quot;: true,
+          &quot;disagreements&quot;: []
+        }
+      ],
+      &quot;root&quot;: {
+        &quot;calls&quot;: [],
+        &quot;acceptanceValid&quot;: true,
+        &quot;answerSignatureValid&quot;: true,
+        &quot;quotesSaved&quot;: &quot;all_matched&quot;,
+        &quot;quotesRecomputed&quot;: &quot;all_matched&quot;,
+        &quot;disagreements&quot;: []
+      },
+      &quot;file&quot;: &quot;~/.subetha-proof-of-call-d1/tasks/task-626bbe337430/requester-home/audit-delegated.json&quot;
+    },
+    &quot;txs&quot;: {
+      &quot;inbound&quot;: {
+        &quot;tx&quot;: &quot;0x7e231443dee7a9716ea25bf41974c47e3012adcfe217c1ba73f2ec9dfa6f48d7&quot;,
+        &quot;basescan&quot;: &quot;https://sepolia.basescan.org/tx/0x7e231443dee7a9716ea25bf41974c47e3012adcfe217c1ba73f2ec9dfa6f48d7&quot;,
+        &quot;status&quot;: 1,
+        &quot;block&quot;: 67493786,
+        &quot;transfers&quot;: [
+          {
+            &quot;from&quot;: &quot;0x5cb031b856f133c44a8bdedcf26f181e3e28dc3d&quot;,
+            &quot;to&quot;: &quot;0x72c3de7fe16df7f2462fc724e0b42db79f0c7689&quot;,
+            &quot;atomic&quot;: &quot;2000&quot;,
+            &quot;asset&quot;: &quot;0x036cbd53842c5426634e7929541ec2318f3dcf7e&quot;
+          }
+        ]
+      },
+      &quot;outbound&quot;: {
+        &quot;tx&quot;: &quot;0x1de2ccccab0482679b2fc9ab5fa3bcc6c33496a2799226bcdf7bef31b0e8382a&quot;,
+        &quot;basescan&quot;: &quot;https://sepolia.basescan.org/tx/0x1de2ccccab0482679b2fc9ab5fa3bcc6c33496a2799226bcdf7bef31b0e8382a&quot;,
+        &quot;status&quot;: 1,
+        &quot;block&quot;: 67493793,
+        &quot;transfers&quot;: [
+          {
+            &quot;from&quot;: &quot;0xdfccefe8a9274b206292c1adfd3e9ed07411e677&quot;,
+            &quot;to&quot;: &quot;0xb3e7993ed2fc2c79fff220620240f298bba9bf5b&quot;,
+            &quot;atomic&quot;: &quot;1000&quot;,
+            &quot;asset&quot;: &quot;0x036cbd53842c5426634e7929541ec2318f3dcf7e&quot;
+          }
+        ]
+      }
+    }
+  },
+  &quot;earlierAttempt&quot;: {
+    &quot;taskId&quot;: &quot;task-8ebe6420ec01&quot;,
+    &quot;note&quot;: &quot;First real nested hire, run with 578b85a before the fix. The hire itself succeeded (W2&#x27;s call paid and verified, signatures valid), but tree.jsonl line 3 (tree_reserved) was refused by the strict reader because the real Router quote id is 0x + 64 hex (66 characters). Its saved task verdict therefore has no tree/child section and its audit reports disagreements against that saved verdict. Kept as the finding&#x27;s evidence.&quot;,
+    &quot;audit_before_fix&quot;: {
+      &quot;taskId&quot;: &quot;task-8ebe6420ec01&quot;,
+      &quot;mode&quot;: &quot;delegated&quot;,
+      &quot;disagreements&quot;: 2,
+      &quot;tree&quot;: {
+        &quot;ok&quot;: false,
+        &quot;reason&quot;: &quot;tree_journal_line_3&quot;,
+        &quot;nodes&quot;: 0,
+        &quot;reservations&quot;: 0,
+        &quot;interrupted&quot;: [],
+        &quot;disagreements&quot;: [
+          &quot;tree_journal:tree_journal_line_3&quot;
+        ]
+      },
+      &quot;hireSeqs&quot;: {
+        &quot;disagreements&quot;: []
+      },
+      &quot;children&quot;: [],
+      &quot;root&quot;: {
+        &quot;calls&quot;: [],
+        &quot;acceptanceValid&quot;: true,
+        &quot;answerSignatureValid&quot;: false,
+        &quot;quotesSaved&quot;: &quot;none_matched&quot;,
+        &quot;quotesRecomputed&quot;: &quot;none_matched&quot;,
+        &quot;disagreements&quot;: [
+          &quot;answer_validity_differs&quot;
+        ]
+      },
+      &quot;file&quot;: &quot;~/.subetha-proof-of-call-d1/tasks/task-8ebe6420ec01/requester-home/audit-delegated.json&quot;
+    },
+    &quot;txs&quot;: {
+      &quot;inbound&quot;: {
+        &quot;tx&quot;: &quot;0x72875eaf38aa1b6b8c106f96d6c37ea19879930b0891fd1ac06b95484e59c382&quot;,
+        &quot;basescan&quot;: &quot;https://sepolia.basescan.org/tx/0x72875eaf38aa1b6b8c106f96d6c37ea19879930b0891fd1ac06b95484e59c382&quot;,
+        &quot;status&quot;: 1,
+        &quot;block&quot;: 67491510,
+        &quot;transfers&quot;: [
+          {
+            &quot;from&quot;: &quot;0x5cb031b856f133c44a8bdedcf26f181e3e28dc3d&quot;,
+            &quot;to&quot;: &quot;0x72c3de7fe16df7f2462fc724e0b42db79f0c7689&quot;,
+            &quot;atomic&quot;: &quot;2000&quot;,
+            &quot;asset&quot;: &quot;0x036cbd53842c5426634e7929541ec2318f3dcf7e&quot;
+          }
+        ]
+      },
+      &quot;outbound&quot;: {
+        &quot;tx&quot;: &quot;0x7183640a30cbd686b6a6146e002e9933d5b3a90f4670bf75758c5c257560dbdd&quot;,
+        &quot;basescan&quot;: &quot;https://sepolia.basescan.org/tx/0x7183640a30cbd686b6a6146e002e9933d5b3a90f4670bf75758c5c257560dbdd&quot;,
+        &quot;status&quot;: 1,
+        &quot;block&quot;: 67491520,
+        &quot;transfers&quot;: [
+          {
+            &quot;from&quot;: &quot;0xdfccefe8a9274b206292c1adfd3e9ed07411e677&quot;,
+            &quot;to&quot;: &quot;0xb3e7993ed2fc2c79fff220620240f298bba9bf5b&quot;,
+            &quot;atomic&quot;: &quot;1000&quot;,
+            &quot;asset&quot;: &quot;0x036cbd53842c5426634e7929541ec2318f3dcf7e&quot;
+          }
+        ]
+      }
+    }
+  },
+  &quot;serveLog&quot;: [
+    &quot;poc serve: 2026-12-04T21:43:29.180Z poc serve 0.1.0 running (witness https://witness.subethalabs.com, payer 0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D, 2 paid API(s), ENS on); pid 7654&quot;,
+    &quot;poc serve: 2026-12-04T21:43:38.998Z request submit: accepted task-626bbe337430&quot;,
+    &quot;poc serve: 2026-12-04T21:43:41.315Z requester: hire seq 1: child c-9f57ca58bf0e8760acc3f430a4626b89 bound&quot;,
+    &quot;poc serve: 2026-12-04T21:43:45.278Z requester: disclosure: No refund: once the payment is signed, the amount counts as spent whatever happens afterwards.&quot;,
+    &quot;poc serve: 2026-12-04T21:43:45.279Z requester: disclosure: The outcome can be &#x27;unknown&#x27;: the upstream API may or may not have been paid.&quot;,
+    &quot;poc serve: 2026-12-04T21:43:45.280Z requester: disclosure: Proxy TLS mode: the Router connects to the Provider and relays ciphertext; the claim trusts the network path between the Router and the Provider.&quot;,
+    &quot;poc serve: 2026-12-04T21:43:45.281Z requester: disclosure: The worker reads the API&#x27;s plaintext response.&quot;,
+    &quot;poc serve: 2026-12-04T21:43:45.282Z requester: disclosure: The worker holds the released payment header; it could use it outside the verified session (the loss is bounded to this one call).&quot;,
+    &quot;poc serve: 2026-12-04T21:43:46.576Z requester: call 1 execution started (paymentId=0fab6f53-989b-495f-a299-15cb7b31a61b)&quot;,
+    &quot;poc serve: 2026-12-04T21:44:12.096Z requester: call 1 VERIFIED&quot;,
+    &quot;poc serve: 2026-12-04T21:44:13.848Z requester: hire seq 1: child c-9f57ca58bf0e8760acc3f430a4626b89 ended (answered)&quot;,
+    &quot;poc serve: 2026-12-04T21:44:52.409Z stop requested: no new hire or call starts; waiting for the call in flight&quot;,
+    &quot;poc serve: 2026-12-04T21:44:52.410Z stopped; the data directory is free&quot;
+  ],
+  &quot;paidCallsInScope&quot;: &quot;2 of at most 4 (0.004 test USDC); payer balance after: 15.419 test USDC&quot;
+}</pre></body></html>
