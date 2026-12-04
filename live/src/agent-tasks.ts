@@ -107,7 +107,7 @@ export interface TaskGate {
    * paid step was started and the ledger could not be read (it counts toward the service's pause after repeated
    * ambiguous endings), `known` when the ledger was read, `none` when no paid step was started.
    */
-  settleTask(id: string, spent: bigint, payment?: "none" | "known" | "unknown"): void;
+  settleTask(id: string, spent: bigint, payment?: "none" | "known" | "unknown"): boolean;
   /** Task reservations a previous process left unsettled. */
   unresolvedTasks(): { readonly id: string; readonly amount: bigint }[];
   /** Puts a job behind every queued run and job. Refused when the queue is full or the service is stopping. */
@@ -287,6 +287,12 @@ export class AgentTasks {
   readonly #now: () => number;
   readonly #log: (line: string) => void;
   readonly #open = new Map<string, OpenTask>();
+  /**
+   * Tasks that are closed but whose settlement is not on disk (the budget file could not be written). The file still
+   * holds their reservation, so their record and their working files are kept — never pruned, never deleted here —
+   * for the next process, which settles them from exactly those.
+   */
+  readonly #unsettled = new Set<string>();
   readonly #workDir: string;
   readonly #tasksDir: string;
   readonly #toolWaitMs: number;
@@ -324,11 +330,16 @@ export class AgentTasks {
       const held = unresolved.get(id);
       unresolved.delete(id);
       const stored = this.record(id);
+      let settled = true;
       if (stored !== undefined) {
-        // The record was published and only the settlement or the clean-up was lost.
-        // An ambiguity the record states is carried into the settlement that was lost: it still counts toward the pause.
+        // The record was published and only the settlement or the clean-up was lost. Whether the payment status was
+        // established is taken from the record AND from the task's own private note: a record may have been replaced
+        // by a guarded projection, and the note is what the paid steps themselves left. Either one saying "unknown"
+        // is carried into the settlement, so that it still counts toward the pause (Codex review 3, must).
         const storedSummary = isRecord(stored) && isRecord(stored["summary"]) ? stored["summary"] : {};
-        if (held !== undefined) this.#gate.settleTask(id, BigInt(match(storedSummary["spent"], DIGITS) ?? held.toString()), storedSummary["payment"] === "unknown" ? "unknown" : "none");
+        const steps = readPaidSteps(root);
+        const unknown = storedSummary["payment"] === "unknown" || steps.unknown;
+        if (held !== undefined) settled = this.#gate.settleTask(id, BigInt(match(storedSummary["spent"], DIGITS) ?? held.toString()), unknown ? "unknown" : steps.started ? "known" : "none");
       } else {
         const dirs = dirsOf(root);
         const hadMandate = existsSync(path.join(dirs.requesterHome, "mandate.json"));
@@ -346,26 +357,43 @@ export class AgentTasks {
         const unknown = paidStepStarted && (ledgerUnreadable || steps.unknown);
         if (unknown) this.#keepEvidence(id, dirs, { reason: "service_restarted", reserved: (held ?? 0n).toString(), countedAsSpent: spent.toString(), ledgerReadable: !ledgerUnreadable });
         this.#publish(id, this.#recordOf({ id, instruction: "", closedBy: "recovered", verdict: closed.verdict, answer: "", spent, origin: this.#deps.config.publicOrigin, reportHtml: closed.reportHtml, paymentUnknown: unknown, ledgerUnreadable }), closed.reportHtml);
-        if (held !== undefined) this.#gate.settleTask(id, spent, !paidStepStarted ? "none" : unknown ? "unknown" : "known");
+        if (held !== undefined) settled = this.#gate.settleTask(id, spent, !paidStepStarted ? "none" : unknown ? "unknown" : "known");
         this.#log("live: an agent task left open by an earlier process was closed from its own files");
       }
-      rmSync(root, { recursive: true, force: true });
+      // The working files go only when the settlement is on disk: until then they are what settles the task.
+      if (settled) rmSync(root, { recursive: true, force: true });
+      else this.#keepUnsettled(id);
     }
-    // A reservation with no working files and no record: nothing shows what happened to it, so it stays counted.
+    // A reservation with no working files: nothing of the task's own shows what happened to it.
     for (const [id, amount] of unresolved) {
       const stored = this.record(id);
-      const known = match(isRecord(stored) && isRecord(stored["summary"]) ? stored["summary"]["spent"] : undefined, DIGITS);
+      const storedSummary = isRecord(stored) && isRecord(stored["summary"]) ? stored["summary"] : {};
+      const known = match(storedSummary["spent"], DIGITS);
       // With neither files nor a record, the task still gets a record: `decided: false`, the amount that was
       // counted, and the statement that its history is unavailable — so that the task is known to `task_status`.
       if (stored === undefined) {
         this.#publish(id, this.#recordOf({ id, instruction: "", closedBy: "recovered", verdict: undefined, answer: "", spent: amount, origin: this.#deps.config.publicOrigin, reportHtml: undefined, paymentUnknown: true, historyUnavailable: true }), undefined);
       }
-      this.#gate.settleTask(id, BigInt(known ?? amount.toString()), known === undefined ? "unknown" : "known");
+      // The payment status is decided on its own, not from whether an amount is written down: no record, or a record
+      // that says `unknown`, is unknown. A record of a task that paid for a call is a known paid ending. A record of
+      // a task that paid for nothing says nothing about the paid path (it must not end a streak of ambiguous endings).
+      const paidEnding = count(storedSummary["paidCalls"]) > 0 || (known !== undefined && BigInt(known) > 0n);
+      const payment = stored === undefined || storedSummary["payment"] === "unknown" ? "unknown" : paidEnding ? "known" : "none";
+      if (!this.#gate.settleTask(id, BigInt(known ?? amount.toString()), payment)) this.#keepUnsettled(id);
       this.#log("live: an agent task reservation without working files was resolved (counted as spent unless its record says otherwise)");
     }
-    rmSync(this.#workDir, { recursive: true, force: true });
+    // Everything else an earlier process left in the work area goes; the files of a task that could not be settled stay.
+    for (const entry of existsSync(this.#workDir) ? readdirSync(this.#workDir) : []) {
+      if (!this.#unsettled.has(entry)) rmSync(path.join(this.#workDir, entry), { recursive: true, force: true });
+    }
     privateDir(this.#workDir);
     this.#pruneTasks();
+  }
+
+  /** A task whose settlement could not be written: its record and working files are kept for the process that will settle it. */
+  #keepUnsettled(id: string): void {
+    this.#unsettled.add(id);
+    this.#log("live: the settlement of an agent task could not be written; its record and working files are kept");
   }
 
   /**
@@ -376,7 +404,7 @@ export class AgentTasks {
     const maxCount = this.#deps.config.retainTasks ?? DEFAULT_RETAIN_TASKS;
     const maxBytes = this.#deps.config.retainTaskBytes ?? DEFAULT_RETAIN_TASK_BYTES;
     try {
-      const keep = new Set<string>([...this.#open.keys(), ...this.#gate.unresolvedTasks().map((entry) => entry.id)]);
+      const keep = new Set<string>([...this.#open.keys(), ...this.#unsettled, ...this.#gate.unresolvedTasks().map((entry) => entry.id)]);
       const stored = readdirSync(this.#tasksDir)
         .filter((entry) => TASK_ID.test(entry))
         .map((id) => {
@@ -784,10 +812,14 @@ export class AgentTasks {
     // Order: the public record first (durably), then the budget, then the private files. A crash in between is
     // found by `recover()` with the record on disk.
     const stored = this.#publish(task.id, record, closed.reportHtml);
-    this.#gate.settleTask(task.id, spent, !task.planAttempted ? "none" : unknown ? "unknown" : "known");
+    const settled = this.#gate.settleTask(task.id, spent, !task.planAttempted ? "none" : unknown ? "unknown" : "known");
+    // Not settled on disk: the task stays protected from pruning and keeps its working files, before it leaves the
+    // open set (so there is no moment in which neither protects it).
+    if (!settled) this.#keepUnsettled(task.id);
     this.#open.delete(task.id);
-    // The private working files (call keys, the hand-off with the payment credential) are not kept.
-    rmSync(task.dirs.root, { recursive: true, force: true });
+    // The private working files (call keys, the hand-off with the payment credential) are not kept — once the
+    // settlement is on disk. Until then they, and the record, are what the next process settles the task from.
+    if (settled) rmSync(task.dirs.root, { recursive: true, force: true });
     this.#pruneTasks();
     return { ok: true, value: stored };
   }
@@ -895,9 +927,13 @@ export class AgentTasks {
       // A fresh projection of fields that carry no text from the tools, the worker or the visitor.
       const summary = isRecord(record["summary"]) ? record["summary"] : {};
       // What a result leaves open goes with every projection, from the protocol's own constants.
-      out = { taskId: id, closedBy: match(record["closedBy"], /^[a-z]{1,20}$/) ?? "finished", closedAt: new Date(this.#now()).toISOString(), decided: false, withheld: true, summary: { spent: match(summary["spent"], DIGITS) ?? "0" }, calls: [], refusals: [], claims: [], notChecked: [...TASK_NOT_CHECKED], nonClaims: [...TASK_NON_CLAIMS], whatThisMeans: WHAT_A_TASK_RESULT_MEANS };
+      // The payment classification is kept too (a fixed word, nothing from the tools or the visitor): a record that
+      // lost it would read, to the process that settles the task after a crash, as "the payment status is known".
+      const paymentUnknown = summary["payment"] === "unknown";
+      const kept = { spent: match(summary["spent"], DIGITS) ?? "0", ...(paymentUnknown ? { payment: "unknown", note: "The payment status of this task could not be established: the amount shown is what was counted as spent." } : {}) };
+      out = { taskId: id, closedBy: match(record["closedBy"], /^[a-z]{1,20}$/) ?? "finished", closedAt: new Date(this.#now()).toISOString(), decided: false, withheld: true, summary: kept, calls: [], refusals: [], claims: [], notChecked: [...TASK_NOT_CHECKED], nonClaims: [...TASK_NON_CLAIMS], whatThisMeans: WHAT_A_TASK_RESULT_MEANS };
       report = undefined;
-      if (!this.#guard.clean(JSON.stringify(out))) out = { taskId: id, decided: false, withheld: true, notChecked: [...TASK_NOT_CHECKED], nonClaims: [...TASK_NON_CLAIMS] };
+      if (!this.#guard.clean(JSON.stringify(out))) out = { taskId: id, decided: false, withheld: true, ...(paymentUnknown ? { summary: { payment: "unknown" } } : {}), notChecked: [...TASK_NOT_CHECKED], nonClaims: [...TASK_NON_CLAIMS] };
     }
     const dir = path.join(this.#tasksDir, id);
     // The exact text that is written is checked once more. When no representation of the task is clean (even its

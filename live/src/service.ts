@@ -802,11 +802,14 @@ export class LiveService {
    * Ends the reservation of an agent task, counting `spent`. `payment` feeds the same pause as the runs: `unknown`
    * (a paid step was started and the task's ledger could not be read) adds to the streak of ambiguous endings;
    * `known` ends it; `none` (no paid step was started) says nothing about the paid path.
+   *
+   * Answers whether the settlement is on disk. `false`: the budget file still holds the reservation, and what
+   * settles it (the task's record and working files) must be kept for the process that will.
    */
-  settleTask(id: string, spent: bigint, payment: "none" | "known" | "unknown" = "none"): void {
-    if (isRunId(id)) return;
+  settleTask(id: string, spent: bigint, payment: "none" | "known" | "unknown" = "none"): boolean {
+    if (isRunId(id)) return true;
     if (payment !== "none") this.#countAmbiguity(payment === "unknown");
-    this.#budget.settle(id, spent, this.#now());
+    return this.#budget.settle(id, spent, this.#now());
   }
 
   /** Agent-task reservations a previous process left unsettled (never a run's). */

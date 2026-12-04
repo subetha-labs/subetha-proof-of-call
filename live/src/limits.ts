@@ -256,19 +256,22 @@ export class Budget {
    * Ends the reservation of run `id`: `spent` (0 when nothing was reserved or signed) is added to the day and
    * lifetime figures. The spending is attributed to the day mark even if the clock is behind it. With a missing or
    * unreadable file this does nothing at all: such a file is never written.
+   *
+   * Answers whether the settlement is on disk (or there was nothing to write). `false` means the file still holds
+   * the reservation as it was: whoever keeps the evidence that settles it must go on keeping it.
    */
-  settle(id: string, spent: bigint, nowMs: number): void {
-    if (this.#trouble === "missing" || this.#trouble === "unreadable") return;
+  settle(id: string, spent: bigint, nowMs: number): boolean {
+    if (this.#trouble === "missing" || this.#trouble === "unreadable") return false;
     this.#roll(nowMs);
     const had = this.#reservations.delete(id);
     this.#inherited.delete(id);
     // Nothing held and nothing spent (the free scenario): there is nothing to write.
-    if (!had && spent <= 0n) return;
+    if (!had && spent <= 0n) return true;
     if (spent > 0n) {
       this.#today += spent;
       this.#lifetime += spent;
     }
-    this.#persist();
+    return this.#persist();
   }
 
   state(): BudgetState {

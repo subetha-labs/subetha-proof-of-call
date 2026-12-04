@@ -87,6 +87,8 @@ let base: string;
 let live: LiveService;
 let tasks: AgentTasks;
 let offlineCalls: number;
+/** While true, every write of the budget file fails. */
+let budgetWriteFails = false;
 let client: Client | undefined;
 const started: AgentTasks[] = [];
 /** The guard of each service built in a test (the last one is the running one). */
@@ -174,7 +176,12 @@ function build(overrides: Partial<LiveConfig> = {}, options: { toolWaitMs?: numb
   if (!existsSync(path.join(root, "budget.json"))) expect(initializeBudget(root, clock.ms)).toEqual({ ok: true });
   const guard = outputGuard([root, os.tmpdir(), FORBIDDEN, ...Object.values(CANARY).filter((value) => value !== CANARY.response)]);
   guards.push(guard);
-  const service = new LiveService({ config, steps: web.steps, now: () => clock.ms, sleep: async (ms) => void (clock.ms += ms), guard });
+  // The budget file is written as usual unless a test says the disk fails (`budgetWriteFails`).
+  const writeBudget = (file: string, state: unknown): void => {
+    if (budgetWriteFails) throw new Error("disk full");
+    writePrivateJson(file, state);
+  };
+  const service = new LiveService({ config, steps: web.steps, now: () => clock.ms, sleep: async (ms) => void (clock.ms += ms), guard, writeBudget });
   const agentTasks = new AgentTasks({ config, service, steps: inProcessSteps(), apis: APIS, guard, now: () => clock.ms, noTimer: true, toolWaitMs: options.toolWaitMs ?? 8_000 });
   started.push(agentTasks);
   return { live: service, tasks: agentTasks, config };
@@ -229,6 +236,7 @@ beforeEach(() => {
   web = doubles(clock);
   hooks = { plans: 0, finishes: 0 };
   offlineCalls = 0;
+  budgetWriteFails = false;
   started.length = 0;
   guards.length = 0;
 });
@@ -960,6 +968,104 @@ describe("what is kept of closed tasks, and what every record says (Codex re-rev
     expect(stored).toMatchObject({ withheld: true, decided: false });
     expect(stored["notChecked"]).toEqual([...TASK_NOT_CHECKED]);
     expect(stored["nonClaims"]).toEqual([...TASK_NON_CLAIMS]);
+  });
+});
+
+describe("an unknown payment status survives the guarded record, a lost settlement and missing files (Codex review 3)", () => {
+  const admission = (): Record<string, unknown> => JSON.parse(readFileSync(path.join(root, "paid-admission.json"), "utf8")) as Record<string, unknown>;
+
+  it("lost planning result, then a guarded record, then a crash before the settlement: recovery settles as unknown and it counts toward the pause", async () => {
+    await boot({ ambiguousLimit: 2 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    hooks.planAnswerLost = true;
+    expect((await tool("call_paid_api", { taskId, apiId: "eth-snapshot" })).value).toMatchObject({ payment: "unknown" });
+    hooks.planAnswerLost = false;
+    // The settlement of this task never reaches the disk (the process "dies" between publishing and settling).
+    budgetWriteFails = true;
+    const finished = await tool("finish", { taskId, answer: `x ${FORBIDDEN}`, claims: [] });
+    expect(finished.text.includes(FORBIDDEN)).toBe(false);
+    // The record was replaced by the guarded projection — which still says that the payment status is unknown.
+    expect(tasks.record(taskId)).toMatchObject({ withheld: true, decided: false, summary: { spent: "11000", payment: "unknown" } });
+    // On disk the reservation is still held, exactly as a crash before the settlement leaves it.
+    expect(booksSpent()).toEqual({ spentToday: "0", reservations: { [taskId]: "24000" } });
+    expect(admission()).toMatchObject({ consecutiveAmbiguous: 1, paused: false });
+    budgetWriteFails = false;
+    const next = build({ ambiguousLimit: 2 });
+    expect(next.live.status().paidRunsOff).toBeUndefined();
+    await next.tasks.recover();
+    // Settled from the record and the task's own note: counted, and counted as an ambiguous ending.
+    expect(booksSpent()).toEqual({ spentToday: "11000", reservations: {} });
+    expect(next.live.status().paidRunsOff).toBe("paid_runs_paused");
+    expect(readdirSync(path.join(root, "agent-work"))).toEqual([]);
+  });
+
+  it("a stored record that says nothing about the payment is reconciled with the task's own note before it is settled", async () => {
+    await boot({ ambiguousLimit: 1 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    hooks.planAnswerLost = true;
+    await tool("call_paid_api", { taskId, apiId: "eth-snapshot" });
+    hooks.planAnswerLost = false;
+    // A record without any payment classification, as an older guarded projection left it; then the process dies.
+    privateDir(path.join(root, "tasks", taskId));
+    writePrivateJson(path.join(root, "tasks", taskId, "record.json"), { taskId, closedBy: "finished", closedAt: new Date(clock.ms).toISOString(), decided: false, withheld: true, summary: { spent: "11000" } });
+    const next = build({ ambiguousLimit: 1 });
+    await next.tasks.recover();
+    expect(booksSpent()).toEqual({ spentToday: "11000", reservations: {} });
+    // The note in the private working files said "unknown": that is what the settlement carried.
+    expect(next.live.status().paidRunsOff).toBe("paid_runs_paused");
+  });
+
+  it("no working files, a held reservation and a record that says unknown: it stays unknown, whatever amount the record states", async () => {
+    await boot({ ambiguousLimit: 1 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    privateDir(path.join(root, "tasks", taskId));
+    writePrivateJson(path.join(root, "tasks", taskId, "record.json"), { taskId, closedBy: "finished", closedAt: new Date(clock.ms).toISOString(), decided: true, summary: { paidCalls: 1, spent: "11000", payment: "unknown" } });
+    rmSync(path.join(root, "agent-work", taskId), { recursive: true, force: true });
+    const next = build({ ambiguousLimit: 1 });
+    await next.tasks.recover();
+    expect(booksSpent()).toEqual({ spentToday: "11000", reservations: {} });
+    expect(next.live.status().paidRunsOff).toBe("paid_runs_paused");
+  });
+
+  it("no working files and a record of a task that paid for nothing: not a paid ending, so a streak of ambiguous endings is not reset", async () => {
+    await boot({ ambiguousLimit: 3 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    privateDir(path.join(root, "tasks", taskId));
+    writePrivateJson(path.join(root, "tasks", taskId, "record.json"), { taskId, closedBy: "finished", closedAt: new Date(clock.ms).toISOString(), decided: true, summary: { paidCalls: 0, spent: "0" } });
+    rmSync(path.join(root, "agent-work", taskId), { recursive: true, force: true });
+    // Two ambiguous endings are already on the books.
+    writePrivateJson(path.join(root, "paid-admission.json"), { consecutiveAmbiguous: 2, paused: false });
+    const next = build({ ambiguousLimit: 3 });
+    await next.tasks.recover();
+    expect(booksSpent()).toEqual({ spentToday: "0", reservations: {} });
+    expect(admission()).toMatchObject({ consecutiveAmbiguous: 2, paused: false });
+    expect(next.live.status().paidRunsOff).toBeUndefined();
+  });
+
+  it("a settlement that cannot be written keeps the task's record and working files, even under a retention limit of none; the next process settles from them", async () => {
+    await boot({ retainTasks: 0 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    await tool("call_paid_api", { taskId, apiId: "eth-snapshot" });
+    budgetWriteFails = true;
+    const finished = await tasks.finish(taskId, "The price is 1548.2.", [{ text: "The price is 1548.2", callNumber: 1, quote: "1548.2" }]);
+    expect(finished).toMatchObject({ ok: true, value: { closedBy: "finished", summary: { paidCalls: 1, spent: "11000" } } });
+    // The file still holds the reservation. What settles it is still there: the record (not pruned, although the
+    // limit keeps no closed task at all) and the private working files.
+    expect(booksSpent()).toEqual({ spentToday: "0", reservations: { [taskId]: "24000" } });
+    expect(tasks.record(taskId)).toMatchObject({ closedBy: "finished", summary: { spent: "11000" } });
+    expect(existsSync(path.join(root, "agent-work", taskId, "requester", "ledger.jsonl"))).toBe(true);
+    // The task is closed all the same: it holds no slot and takes no request.
+    expect(tasks.openCount()).toBe(0);
+    // Another task closing in the same process does not prune it either.
+    const other = ((await tasks.start(undefined, "203.0.113.77")) as { ok: false; error: string });
+    expect(other.ok).toBe(false);
+    expect(tasks.record(taskId)).toBeDefined();
+    budgetWriteFails = false;
+    const next = build({ retainTasks: 0 });
+    await next.tasks.recover();
+    // Settled to what the record says; only now are the working files removed.
+    expect(booksSpent()).toEqual({ spentToday: "11000", reservations: {} });
+    expect(readdirSync(path.join(root, "agent-work"))).toEqual([]);
   });
 });
 
