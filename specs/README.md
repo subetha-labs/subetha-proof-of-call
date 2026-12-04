@@ -36,3 +36,9 @@ The Router's credential-handover entry was specified and built in the Router rep
 | `router-credential-handover/reviews/impl-brief.md` | The brief given to the implementation agents |
 
 Local absolute paths in these copies were replaced by `<router-repo>` or `<local-path>`; nothing else was edited.
+
+## Worker identity through ENS
+
+| File | What |
+|---|---|
+| `ens-identity.md` | Requirements and design for hiring a worker by ENS name (resolution before the mandate, signed results, public records, the live page). Written and implemented on the branch `ens-identity`; not independently reviewed yet |

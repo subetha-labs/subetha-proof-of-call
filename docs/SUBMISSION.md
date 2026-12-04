@@ -60,3 +60,16 @@ Built during the event:
 - **In the Router, a new "credential handover" entry** (merged into the Router's `main`): any standard x402 client pays the Router in USDC or zUSDC and receives a payment credential it uses at the upstream API itself. Specified, implemented, reviewed, run on Base Sepolia in both assets and deployed to the public testnet Router during the event.
 
 Commit references and dates are in `docs/HACKATHON.md`. What a verified call does and does not claim is stated once, in the README and in every verdict (`nonClaims`).
+
+## ENS (draft; use only if the ENS prize is entered and the items in `docs/ENS.md` "What is left" are done)
+
+A worker agent in Proof of Call is hired by its ENS name. The requester resolves the name's address and its ENSIP-26
+agent records (`agent-context`, `agent-endpoint[web]`) before it writes the mandate, and refuses to hire, before any
+payment, a name that does not resolve or does not present itself as an agent. The worker signs every result with the
+key of the address its name resolves to, so a verified call reads "`<name>` returned proof that the API you named was
+called", and a result the name did not sign is not verified. The worker publishes its records under the URL in its own
+`agent-endpoint[web]` record; the live page takes any ENS name, resolves it in the browser, and checks which records
+the name's key signed. Nothing is configured by address.
+
+- Live demo: `TO FILL: URL of the hosted page with ?name=<the registered name>`
+- Name: `TO FILL: the registered worker name and chain`

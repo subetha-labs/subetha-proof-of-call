@@ -69,7 +69,7 @@ Uniswap Foundation $5,000, ENS $5,000, Tachi $1,750, ParticleCS $1,750.
 |---|---|---|---|
 | ParticleCS (Bloxchain Protocol) | Best Governed Agentic App, $1,750 | Close: "who may act, which contracts and actions are allowed" is the bounded-spending-authority half of this project | Latest `@bloxchain/contracts` + `@bloxchain/sdk` on a supported network, one governed Account, public repo with setup/architecture/tx links, video showing one allowed and one rejected action on-chain, root `FEEDBACK.md` + their feedback form |
 | Tachi | Best Agentic App on Bitcoin, $1,750 | Their first example is x402 agent-to-agent payments with spending limits and receipts | A contract deployed with Tachi on Bitcoin Signet and a working end-to-end flow there |
-| ENS | AI agents with ENS, $5,000 | Possible for agent identity; not core | **Unverified today**: details not re-read |
+| ENS | Best Integration of AI Agents with ENSv2, $5,000 (2k / 1.5k / 1k / 500) | Worker identity: hire by ENS name, ENSIP-26 agent records checked before the mandate, results signed by the name's address, a page that checks published records against the name (branch `ens-identity`, `docs/ENS.md`) | Read on the prize page on 2026-12-04: names registered on Sepolia or Mainnet and resolving (bonus for Mainnet), functional demo with no hard-coded values, **a link to a working live demo (a video alone does not qualify)**. Still to do: register a name, run one call with it, host the page |
 | Hedera, Uniswap Foundation | — | Not a natural fit | **Unverified today** |
 
 Whether Continuity-track projects are eligible for each partner prize is **unverified**.

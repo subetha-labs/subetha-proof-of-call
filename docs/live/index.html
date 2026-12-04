@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Proof of Call: look up an agent by ENS name</title>
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:#f6f7f9;color:#14181f;font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:40px 28px 72px}
+h1{font-size:40px;line-height:1.15;margin:0 0 8px;letter-spacing:-.01em}
+h2{font-size:26px;margin:40px 0 16px}
+h3{font-size:24px;line-height:1.25;margin:4px 0 12px}
+h4{font-size:16px;text-transform:uppercase;letter-spacing:.06em;color:#4a5361;margin:20px 0 8px}
+p{margin:0 0 12px}
+code{font:0.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#eceff3;padding:1px 6px;border-radius:4px;overflow-wrap:anywhere}
+a{color:#0b4fbf;overflow-wrap:anywhere}
+.sub{font-size:20px;color:#3a4350;margin:0 0 24px}
+.dim{color:#5b6472;font-size:.9em}
+.note{color:#5b6472;font-size:.85em;overflow-wrap:anywhere}
+.panel,.card{background:#fff;border:1px solid #d9dee6;border-radius:12px;padding:24px 28px;margin:0 0 20px}
+.panel h2{margin-top:0}
+.card{border-left-width:8px}
+.card.ok{border-left-color:#1f7a3d}
+.card.bad{border-left-color:#b42318}
+.card.refused{border-left-color:#8a5a00}
+.kicker{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:#4a5361;margin:0}
+.ok .state{color:#1f7a3d}.bad .state{color:#b42318}.refused .state{color:#8a5a00}
+table{border-collapse:collapse;width:100%}
+.checks td{padding:8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.checks .result{text-align:right;width:92px}
+.facts{margin-top:12px}
+.facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid #e6e9ee}
+.facts td{padding:8px 0;border-top:1px solid #e6e9ee;overflow-wrap:anywhere}
+.badge{display:inline-block;font-size:14px;font-weight:700;letter-spacing:.05em;padding:2px 10px;border-radius:999px;border:2px solid}
+.badge.pass{color:#1f7a3d;border-color:#1f7a3d;background:#eaf6ee}
+.badge.fail{color:#b42318;border-color:#b42318;background:#fdecea}
+form{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:end}
+label{display:block;font-size:15px;font-weight:600;color:#3a4350;margin-bottom:4px}
+input,select,button{font:inherit;padding:10px 14px;border:1px solid #aab2bf;border-radius:8px;background:#fff;color:inherit;width:100%}
+button{background:#0b4fbf;border-color:#0b4fbf;color:#fff;font-weight:600;cursor:pointer;width:auto}
+button:disabled{opacity:.6;cursor:default}
+input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #f0a000;outline-offset:2px}
+details{margin-top:12px}
+summary{cursor:pointer;color:#3a4350;font-size:15px}
+#status{min-height:1.6em;color:#3a4350;margin:16px 0 0}
+.proof{border-left:8px solid #0b4fbf}
+footer{margin-top:40px;color:#5b6472;font-size:15px}
+@media (max-width:760px){body{font-size:16px}h1{font-size:30px}form{grid-template-columns:1fr}.facts th{width:auto;display:block;padding-bottom:0}.facts td{display:block;border-top:0}}
+</style>
+</head>
+<body>
+<main>
+<h1>Proof of Call: look up an agent</h1>
+<p class="sub">Type the ENS name of a worker agent. This page reads who it is from ENS, fetches the Proof of Call records it publishes, and checks in your browser that the name's own key signed each one.</p>
+
+<div class="panel">
+<form id="form">
+<div><label for="name">ENS name of the agent</label><input id="name" name="name" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="255" placeholder="name.eth"></div>
+<div><label for="chain">Chain</label><select id="chain" name="chain"><option value="sepolia">Sepolia</option><option value="mainnet">Ethereum Mainnet</option></select></div>
+<div><button id="go" type="submit">Look up</button></div>
+</form>
+<details><summary>Use another RPC URL (optional)</summary><p><label for="rpc">HTTPS JSON-RPC endpoint for the chosen chain</label><input id="rpc" name="rpc" autocomplete="off" spellcheck="false" maxlength="300"></p></details>
+<p id="status" role="status" aria-live="polite"></p>
+</div>
+
+<div id="out"></div>
+
+<h2>What this page checks</h2>
+<div class="panel proof">
+<p><strong>From ENS:</strong> the name's address and its ENSIP-26 agent records (<code>agent-context</code>, <code>agent-endpoint[…]</code>). A name without them is not treated as an agent.</p>
+<p><strong>From the agent's endpoint:</strong> the records it publishes under <code>proof-of-call/</code>. For each record the page rebuilds the signed text (task, call, digests of the proof bundle, the report and the response), recovers the signer, and compares it with the address the name resolves to.</p>
+<p><strong>What "Verified" on a card means:</strong> the name's key signed the result, and the requester who hired it reported that the Router's zkTLS Verifier witnessed the call to the named API and that it decrypted the proven response itself. The requester's part is shown as published, with the settlement links to check.</p>
+</div>
+
+<footer>SubEtha Proof of Call. Static page: it reads ENS through a public RPC and the records over HTTPS, and sends nothing else anywhere. <a href="https://github.com/subetha-labs/subetha-proof-of-call">Source</a>.</footer>
+</main>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

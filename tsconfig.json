@@ -8,7 +8,7 @@
     "exactOptionalPropertyTypes": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node"], "lib": ["ES2022", "DOM"]
   },
   "include": ["packages", "agents", "tests", "demo", "tools", "site"]
 }

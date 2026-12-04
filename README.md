@@ -95,6 +95,16 @@ See [demo/README.md](demo/README.md) for the two-terminal walkthrough and the en
 
 The Router's credential handover entry is live on the public testnet Router. Read its description with `curl https://router.subethalabs.com/x402/v1/handover`, or buy through it with an unmodified standard x402 client: [examples/handover-client](examples/handover-client) (about 40 lines; needs only a Base Sepolia account with test zUSDC).
 
+## Hire a worker by ENS name (branch `ens-identity`)
+
+The mandate can name the worker by ENS name (`mandate --worker-ens worker.example.eth`). The requester resolves the
+name's address and its ENSIP-26 agent records before the mandate is written and refuses, before any payment, a name
+that does not resolve or does not present itself as an agent. The worker signs each result with the key of that
+address, and a call whose result the name did not sign is not verified. A static page (`docs/live/`) takes any ENS
+name, resolves it in the browser and checks which published records the name's key signed. Tested with a mocked
+resolver and against live ENS for the read paths; not yet run with a registered name. See [docs/ENS.md](docs/ENS.md)
+and [specs/ens-identity.md](specs/ens-identity.md).
+
 ## AI tools
 
 AI coding tools were used. Where and how is documented in [docs/AI-USAGE.md](docs/AI-USAGE.md); the specifications, prompts and review records that directed them are under [specs/](specs/).
