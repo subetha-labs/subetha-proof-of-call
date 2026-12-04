@@ -165,6 +165,7 @@ The service itself (all optional):
 | `LIVE_DATA_DIR` | `runtime/live` in the repository | records, reports, budget |
 | `LIVE_DISABLED` | unset | `1` = kill switch: no new run is accepted; old runs stay readable |
 | `LIVE_AGENT_TASKS` | on | `0` = no MCP endpoint (`/mcp`, `/tasks/...` answer 404), and reservations of tasks an earlier process left open are counted as spent at start. On, a visitor's own model can be the worker; tasks use the same queue, pacing, budget, rate limits and pause as the runs, and tasks left open by an earlier process are closed from their own files before the service listens |
+| `LIVE_TOOL_WAIT_SECONDS` | `45` | how long an MCP `call_paid_api` waits for its call before answering `pending` (1 to 55; MCP clients commonly give up on a tool call after 60 s) |
 | `LIVE_DAILY_BUDGET_ATOMIC` | `600000` (0.6 test USDC) | paid runs stop for the UTC day at this spend |
 | `LIVE_LIFETIME_BUDGET_ATOMIC` | `3000000` (3 test USDC) | paid runs stop for good at this spend |
 | `LIVE_RUNS_PER_IP_PER_HOUR`, `LIVE_RUNS_PER_IP_PER_DAY` | `6`, `20` | per-address limits |

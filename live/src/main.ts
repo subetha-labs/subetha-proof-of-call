@@ -78,9 +78,12 @@ function main(): void {
     process.exit(70);
   };
   const service = new LiveService({ config, steps: cliSteps({ repoRoot, env, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), log, guard });
+  // How long an MCP tool call waits for its paid call before answering `pending` (1 to 55 seconds; default 45).
+  const waitSeconds = Number(env["LIVE_TOOL_WAIT_SECONDS"] ?? "");
+  const toolWaitMs = Number.isInteger(waitSeconds) && waitSeconds >= 1 && waitSeconds <= 55 ? waitSeconds * 1000 : undefined;
   // Agent tasks over MCP ("bring your own agent"): on unless LIVE_AGENT_TASKS=0. They use the service's own gate:
   // the same queue, pacing, budget, rate limits and pause as the scenario runs.
-  const tasks = env["LIVE_AGENT_TASKS"] === "0" ? undefined : new AgentTasks({ config, service, steps: cliAgentSteps({ repoRoot, env, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), apis: agentApisOf(env), guard, log });
+  const tasks = env["LIVE_AGENT_TASKS"] === "0" ? undefined : new AgentTasks({ config, service, steps: cliAgentSteps({ repoRoot, env, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), apis: agentApisOf(env), guard, log, ...(toolWaitMs === undefined ? {} : { toolWaitMs }) });
   if (tasks === undefined) {
     // Nobody will close a task an earlier process left open: its reservation stays counted, as spent.
     for (const { id, amount } of service.unresolvedTasks()) service.settleTask(id, amount, "unknown");
