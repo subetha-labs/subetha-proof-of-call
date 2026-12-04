@@ -1,6 +1,6 @@
 # Demo video script (planned 3:39; limit 2:00–4:00)
 
-Rules of the event: the author's own voice (no synthetic voice), 720p or higher, never sped up, not filmed with a phone.
+Rules of the event (read on the official details page on 2026-12-04): 2 to 4 minutes (an upload outside that range is rejected), 720p or higher, the author's own voice (no text-to-speech or AI voice, no music with text instead of talking), not filmed with a phone, never sped up to fit the limit. Unnecessary waiting may be cut in editing. The self-introduction stays under 20 seconds, and a slide carries at most four points.
 
 How it is made: the screen is recorded silently in real time, the narration is recorded separately in the author's own voice, and the two are put together. A wait may be cut and a finished frame may be held; nothing is sped up. English subtitles follow the recorded voice. The steps are in [video/RECORDING.ja.md](video/RECORDING.ja.md); the lines to read, with a Japanese gloss, are in [video/NARRATION.md](video/NARRATION.md).
 
