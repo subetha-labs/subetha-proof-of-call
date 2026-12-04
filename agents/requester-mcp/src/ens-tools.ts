@@ -17,7 +17,7 @@ function textOf(result: Answer): { content: { type: "text"; text: string }[]; is
  * `guard` is the requester core's last check of every result (`RequesterCore.guarded`): the ENS records are written by
  * whoever controls the name, so a result that would carry a secret of this process or of any task is not sent.
  */
-export function registerResolveWorker(server: McpServer, resolve: EnsResolutionPort | undefined, guard: (result: Answer) => Answer): void {
+export function registerResolveWorker(server: McpServer, resolve: EnsResolutionPort | undefined, guard: (result: Answer) => Answer, view?: (name: string) => Promise<Answer>): void {
   server.registerTool(
     "resolve_worker",
     {
@@ -28,6 +28,8 @@ export function registerResolveWorker(server: McpServer, resolve: EnsResolutionP
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ name }) => {
+      // `poc mcp` in front of a running `poc serve`: the daemon resolves (and guards) it.
+      if (view !== undefined) return textOf(await view(name));
       if (resolve === undefined) return textOf({ ok: false, error: "ens_not_configured", detail: "No ENS RPC is configured: set ENS_RPC_URL (a Sepolia https RPC), or for the toolkit run poc setup --ens-rpc-url <url>." });
       return textOf(guard(await resolveWorkerView(resolve, name)));
     },

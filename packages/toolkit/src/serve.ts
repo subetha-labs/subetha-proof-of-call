@@ -1,0 +1,280 @@
+/**
+ * `poc serve` (specs/delegated-d.md DS-1..DS-6, lane R1): the requester as a long-running service on the user's own
+ * machine, so hires keep running after the session that started them is closed.
+ *
+ * - DS-1: one owner of the data directory (the existing lock, `HireBudget.open`); SIGTERM / SIGINT stop it
+ *   gracefully: no new hire or call starts after the stop request, a call in flight finishes or stays resumable, then
+ *   the lock is given back. SIGHUP (the terminal closing) is ignored.
+ * - DS-2: at start every unfinished task of the data directory is resumed from its records (never a second purchase,
+ *   reservation or child), one at a time through the core's queue.
+ * - DS-3: submission and status are local only: `poc mcp` (its front end) or `poc serve submit|status|result` talk to it
+ *   over a Unix domain socket in the 0700 data directory (`serve.sock`, 0600). Nothing listens on a network interface;
+ *   every exchange with the witness and the workers is initiated by the requester.
+ * - DS-4: the log is bounded (`serve.log`, rotated to `serve.log.1` at 1 MiB) and a line that contains a secret this
+ *   process knows (the Router token, any task's or call's secret) is replaced before it is written.
+ * - DS-5: a lock left by a process that is gone is reported with its pid and age; it is never removed automatically.
+ * - DS-6: the default path is unchanged; `poc mcp` without a running daemon behaves as before.
+ */
+import { appendFileSync, chmodSync, existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
+import path from "node:path";
+
+import { resolveWorkerView, type EnsResolutionPort } from "../../../agents/requester/src/hire-ens.js";
+import { HireBudget, type OpenResult } from "../../../agents/requester-mcp/src/budget.js";
+import { callSecretsOf, containsSecret, RequesterCore, type DelegatedOption, type Result } from "../../../agents/requester-mcp/src/core.js";
+import { privateDir } from "../../runtime/src/fsutil.js";
+import { tasksDir } from "./config.js";
+import { prepareRequester } from "./mcp.js";
+import { TOOLKIT_VERSION } from "./pins.js";
+import { MAX_LINE_BYTES, socketPathOf } from "./serve-client.js";
+
+export const LOG_FILE = "serve.log";
+export const MAX_LOG_BYTES = 1024 * 1024;
+/** How long a graceful stop waits for the call in flight before the process gives the lock back and exits anyway. */
+export const STOP_GRACE_MS = 120_000;
+
+/** DS-4: a size-capped log that never writes a line carrying a known secret. */
+export class ServeLog {
+  readonly file: string;
+  readonly #secrets: () => readonly string[];
+  readonly #echo: ((line: string) => void) | undefined;
+
+  constructor(dataDir: string, secrets: () => readonly string[], echo?: (line: string) => void) {
+    this.file = path.join(dataDir, LOG_FILE);
+    this.#secrets = secrets;
+    this.#echo = echo;
+  }
+
+  write(lineIn: string): void {
+    // The whole line is checked before it is cut, so a secret across the cut cannot leak in part.
+    let line = lineIn.replace(/[\r\n]+/g, " ");
+    try {
+      if (containsSecret(line, this.#secrets())) line = "[withheld: this log line contained a secret]";
+    } catch {
+      line = "[withheld: the secret check failed]";
+    }
+    line = line.slice(0, 2_000);
+    const stamped = `${new Date().toISOString()} ${line}\n`;
+    try {
+      if (existsSync(this.file) && statSync(this.file).size + Buffer.byteLength(stamped, "utf8") > MAX_LOG_BYTES) renameSync(this.file, `${this.file}.1`);
+      appendFileSync(this.file, stamped, { mode: 0o600 });
+    } catch {
+      // Logging never stops the service.
+    }
+    this.#echo?.(stamped.trimEnd());
+  }
+}
+
+/** DS-5: the operator is told who holds the lock and since when; the lock is never removed for them. */
+export function serveLockMessage(refused: Exclude<OpenResult, { ok: true }>, now: number = Date.now()): string {
+  if (refused.reason !== "data_directory_in_use") return "the data directory cannot be used";
+  let age = "of unknown age";
+  try {
+    const seconds = Math.max(0, Math.round((now - statSync(refused.lockFile).mtimeMs) / 1000));
+    age = `${seconds} s old`;
+  } catch {
+    // The lock vanished meanwhile; still reported.
+  }
+  const owner = refused.ownerPid === undefined ? "its owner is not readable from the lock" : `it names process ${refused.ownerPid}, which ${refused.ownerAlive === true ? "is running" : "is NOT running now (a stale lock)"}`;
+  return `the data directory is locked (${age}): ${owner}. If a poc serve or poc mcp is running on it, use or stop that one. If none is running, remove the lock file by hand and start again: ${refused.lockFile}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
+const num = (value: unknown): number => (typeof value === "number" ? value : Number.NaN);
+
+function delegatedOf(value: unknown): DelegatedOption | undefined {
+  if (!isRecord(value)) return undefined;
+  return { maxChildren: num(value["maxChildren"]), childNames: Array.isArray(value["childNames"]) ? value["childNames"].filter((name): name is string => typeof name === "string") : [] };
+}
+
+export interface ServeOptions {
+  readonly dataDir: string;
+  readonly core: RequesterCore;
+  readonly resolve?: EnsResolutionPort;
+  readonly log: ServeLog;
+}
+
+export interface ServeHandle {
+  readonly socketPath: string;
+  /** Ids of the unfinished tasks queued for resumption at start (DS-2). */
+  readonly resumed: readonly string[];
+  /** Graceful stop (DS-1): stop accepting, let the core stop at its next safe point, give the data directory back. */
+  stop(): Promise<void>;
+}
+
+/** The requests the socket answers. Every answer is the core's guarded `Result`. */
+export async function answer(core: RequesterCore, resolve: EnsResolutionPort | undefined, op: string, args: Record<string, unknown>): Promise<Result<unknown>> {
+  switch (op) {
+    case "ping":
+      return { ok: true, value: { service: "poc-serve", version: TOOLKIT_VERSION } };
+    case "list_providers":
+      return core.listProviders();
+    case "resolve_worker":
+      if (resolve === undefined) return { ok: false, error: "ens_not_configured", detail: "No ENS RPC is configured for the requester service: run poc setup --ens-rpc-url <url>, or set ENS_RPC_URL for poc serve." };
+      return core.guarded(await resolveWorkerView(resolve, str(args["name"])));
+    case "create_mandate":
+      return core.createMandate({ allowedApis: Array.isArray(args["allowedApis"]) ? (args["allowedApis"] as string[]) : [], perCallMax: str(args["perCallMax"]), totalMax: str(args["totalMax"]), maxCalls: num(args["maxCalls"]), expiresInMinutes: num(args["expiresInMinutes"]) });
+    case "hire_worker": {
+      const delegated = delegatedOf(args["delegated"]);
+      return core.hireEns({ mandateId: str(args["mandateId"]), task: str(args["task"]), name: str(args["name"]), ...(delegated === undefined ? {} : { delegated }) });
+    }
+    case "submit": {
+      // `poc serve submit`: a mandate and a hire in one request.
+      const mandate = core.createMandate({ allowedApis: Array.isArray(args["allowedApis"]) ? (args["allowedApis"] as string[]) : [], perCallMax: str(args["perCallMax"]), totalMax: str(args["totalMax"]), maxCalls: num(args["maxCalls"]), expiresInMinutes: num(args["expiresInMinutes"]) });
+      if (!mandate.ok) return mandate;
+      const delegated = delegatedOf(args["delegated"]);
+      return core.hireEns({ mandateId: String(mandate.value["mandateId"]), task: str(args["task"]), name: str(args["name"]), ...(delegated === undefined ? {} : { delegated }) });
+    }
+    case "task_status":
+      return core.waitStatus(str(args["taskId"]), typeof args["waitSeconds"] === "number" ? args["waitSeconds"] : undefined);
+    case "get_result":
+      return core.getResult(str(args["taskId"]));
+    case "audit_task":
+      return core.auditTask(str(args["taskId"]));
+    default:
+      return { ok: false, error: "unknown_request", detail: "The requester service does not know this request." };
+  }
+}
+
+/**
+ * Serves `options.core` on the data directory's socket. The caller owns the data directory already (the core's
+ * budget holds its lock), so a socket file found there is left over from a daemon that is gone and is replaced.
+ */
+export async function startServe(options: ServeOptions): Promise<ServeHandle> {
+  const { core, log } = options;
+  privateDir(options.dataDir);
+  const socketPath = socketPathOf(options.dataDir);
+  rmSync(socketPath, { force: true });
+  const connections = new Set<Socket>();
+  let stopping = false;
+  const server: Server = createServer((socket) => {
+    connections.add(socket);
+    socket.setEncoding("utf8");
+    let buffer = "";
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      if (buffer.length > MAX_LINE_BYTES) {
+        socket.destroy();
+        return;
+      }
+      for (let index = buffer.indexOf("\n"); index >= 0; index = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        let message: unknown;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!isRecord(message) || typeof message["id"] !== "number" || typeof message["op"] !== "string") continue;
+        const id = message["id"];
+        const op = message["op"];
+        const args = isRecord(message["args"]) ? message["args"] : {};
+        void (async () => {
+          let result: Result<unknown>;
+          try {
+            result = stopping && op !== "ping" && op !== "task_status" && op !== "get_result" ? { ok: false, error: "stopping", detail: "The requester service is stopping." } : await answer(core, options.resolve, op, args);
+          } catch {
+            result = { ok: false, error: "requester_error", detail: "The requester service could not answer this request." };
+          }
+          if (op === "hire_worker" || op === "submit") log.write(`request ${op}: ${result.ok ? `accepted ${String((result.value as Record<string, unknown>)["taskId"])}` : `refused ${result.error}`}`);
+          if (!socket.destroyed) socket.write(`${JSON.stringify({ id, result })}\n`);
+        })();
+      }
+    });
+    socket.on("close", () => connections.delete(socket));
+    socket.on("error", () => connections.delete(socket));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  chmodSync(socketPath, 0o600);
+  const resumed = core.resumeTasks();
+  log.write(`serving on ${socketPath}${resumed.length === 0 ? "" : `; resuming ${resumed.length} unfinished task(s): ${resumed.join(", ")}`}`);
+  for (const stale of core.staleLocks()) log.write(`task ${stale.taskId} NOT resumed: lock file(s) left by a process that is gone (remove by hand after checking, then restart): ${stale.locks.join(" ")}`);
+  return {
+    socketPath,
+    resumed,
+    stop: async () => {
+      if (stopping) return;
+      stopping = true;
+      log.write("stop requested: no new hire or call starts; waiting for the call in flight");
+      // The core's stop flag is set synchronously here: no hire, request or call starts after this line.
+      const shutdown = core.shutdown();
+      // No new connection; open ones (a `poc mcp` front end) are closed, so they cannot hold the stop.
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      for (const socket of connections) socket.destroy();
+      await closed;
+      await shutdown;
+      rmSync(socketPath, { force: true });
+      log.write("stopped; the data directory is free");
+    },
+  };
+}
+
+/** `poc serve`: the process entry point. Keeps running until SIGTERM / SIGINT. */
+export async function runServe(dataDir: string, env: Readonly<Record<string, string | undefined>>): Promise<void> {
+  const die = (reason: string): never => {
+    process.stderr.write(`poc serve: ${reason}\n`);
+    process.exit(1);
+  };
+  privateDir(dataDir);
+  let secrets: () => readonly string[] = () => [];
+  const log = new ServeLog(dataDir, () => secrets(), (line) => void process.stderr.write(`poc serve: ${line}\n`));
+  const prepared = await prepareRequester(dataDir, env, die, { log: (line) => log.write(line) });
+  const baseDir = tasksDir(dataDir);
+  const opened = HireBudget.open(baseDir);
+  if (!opened.ok) return die(serveLockMessage(opened));
+  const seam = prepared.deps.hireEns;
+  const core = new RequesterCore({ ...prepared.deps, budget: opened.budget, baseDir });
+  // Every task's secrets are read from its home: a log line that would carry one is withheld (DS-4).
+  secrets = () => {
+    const out = [...prepared.deps.secrets];
+    try {
+      for (const name of taskDirsOf(baseDir)) out.push(...callSecretsOf(path.join(baseDir, name, "requester-home")));
+    } catch {
+      // No tasks yet.
+    }
+    return out;
+  };
+  if (seam === undefined) log.write("ENS is not configured: hires by ENS name (and their resumption) are refused until it is");
+  let handle: ServeHandle;
+  try {
+    handle = await startServe({ dataDir, core, log, ...(prepared.resolve === undefined ? {} : { resolve: prepared.resolve }) });
+  } catch {
+    opened.budget.close();
+    return die("could not open the local socket in the data directory");
+  }
+  log.write(`poc serve ${TOOLKIT_VERSION} running (${prepared.summary}); pid ${process.pid}`);
+  let ending = false;
+  const end = (): void => {
+    if (ending) return;
+    ending = true;
+    const giveUp = setTimeout(() => {
+      log.write("the call in flight did not finish in time; it stays resumable from its records");
+      opened.budget.close();
+      process.exit(1);
+    }, STOP_GRACE_MS);
+    void handle.stop().finally(() => {
+      clearTimeout(giveUp);
+      process.exit(0);
+    });
+  };
+  process.once("SIGTERM", end);
+  process.once("SIGINT", end);
+  // The terminal that started it closing is not a stop request.
+  process.on("SIGHUP", () => log.write("SIGHUP ignored (stop with SIGTERM or Ctrl-C)"));
+}
+
+/** The task directories of the data directory (bounded). */
+function taskDirsOf(dir: string): string[] {
+  return readdirSync(dir).filter((name) => /^task-[a-z0-9-]{1,64}$/.test(name)).slice(0, 256);
+}

@@ -13,14 +13,18 @@ import { runAudit } from "./audit.js";
 import { defaultDataDir } from "./config.js";
 import { runMcp } from "./mcp.js";
 import { TOOLKIT_VERSION } from "./pins.js";
+import { runServe } from "./serve.js";
+import { connectDaemon } from "./serve-client.js";
 import { setup } from "./setup.js";
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs", "ens-rpc-url", "ens-universal-resolver"],
+  setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs", "ens-rpc-url", "ens-universal-resolver", "child-names"],
   mcp: ["data-dir"],
   audit: ["data-dir"],
+  serve: ["data-dir", "name", "task", "apis", "per-call", "total", "max-calls", "expires-min", "max-children", "child-names", "wait"],
 });
-const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build"], mcp: [], audit: [] });
+const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build"], mcp: [], audit: [], serve: ["delegated"] });
+const SERVE_SUBCOMMANDS = ["submit", "status", "result"];
 
 export const USAGE = [
   `poc ${TOOLKIT_VERSION}: SubEtha Proof of Call requester toolkit (Base Sepolia test funds only)`,
@@ -30,7 +34,14 @@ export const USAGE = [
   "            [--router-url <https origin>] [--pinned-build] [--data-dir <dir>]",
   "  poc mcp [--data-dir <dir>]",
   "  poc audit <taskId> [--data-dir <dir>]",
+  "  poc serve [--data-dir <dir>]          the requester as a service: hires keep running after your session closes",
+  "  poc serve submit --name <ens> --task <text> --apis <id,…> --per-call <n> --total <n> --max-calls <n>",
+  "            --expires-min <n> [--delegated --max-children <n> --child-names <ens,…>] [--data-dir <dir>]",
+  "  poc serve status <taskId> [--wait <seconds>] [--data-dir <dir>]",
+  "  poc serve result <taskId> [--data-dir <dir>]",
   "",
+  "While poc serve runs, poc mcp on the same data directory is its front end (local socket only).",
+  "Sub-workers (delegated mode) need their names in the configuration: poc setup --child-names <ens,…>.",
   "The funding key and the Router token are read from files (chmod 600), never from the command line.",
   "Data directory: --data-dir, else POC_DATA_DIR, else ~/.subetha-proof-of-call.",
   "ENS: poc mcp uses ENS_RPC_URL (and ENS_UNIVERSAL_RESOLVER) when set, else the values given to setup.",
@@ -68,6 +79,12 @@ export function parseArgs(argv: readonly string[]): Parsed {
     values[name] = value;
     index += 1;
   }
+  if (command === "serve") {
+    const [sub, ...more] = positional;
+    if (sub !== undefined && !SERVE_SUBCOMMANDS.includes(sub)) return { ok: false, message: `poc serve: unknown subcommand (not repeated here)\n\n${USAGE}` };
+    if (sub === undefined || sub === "submit" ? more.length > 0 : more.length !== 1) return { ok: false, message: USAGE };
+    return { ok: true, command, positional, values, flags };
+  }
   if (command !== "audit" && positional.length > 0) return { ok: false, message: `poc ${command}: unexpected argument\n\n${USAGE}` };
   if (command === "audit" && positional.length > 1) return { ok: false, message: USAGE };
   return { ok: true, command, positional, values, flags };
@@ -104,6 +121,7 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
       // configuration (it may carry an API key).
       ...optional("ensRpcUrl", value("ens-rpc-url")),
       ...optional("ensUniversalResolver", value("ens-universal-resolver")),
+      ...optional("childNames", value("child-names")),
       requirePinned: parsed.flags.has("pinned-build"),
       platform: `${process.platform}-${process.arch}`,
       nodeVersion: process.version,
@@ -116,8 +134,57 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
     await runMcp(dataDir, env);
     return -1; // keeps running; the server exits the process itself
   }
+  if (parsed.command === "serve") {
+    const sub = parsed.positional[0];
+    if (sub === undefined) {
+      await runServe(dataDir, env);
+      return -1; // keeps running until SIGTERM / SIGINT
+    }
+    return serveRequest(dataDir, sub, parsed.positional[1], parsed.values, parsed.flags.has("delegated"), (line) => void process.stdout.write(`${line}\n`));
+  }
   const audited = await runAudit(dataDir, parsed.positional[0], env, (line) => void process.stdout.write(`${line}\n`));
   return audited ? 0 : 1;
+}
+
+/** `poc serve submit|status|result`: one request to the running service over its local socket. */
+export async function serveRequest(dataDir: string, sub: string, taskId: string | undefined, values: Readonly<Record<string, string>>, delegated: boolean, print: (line: string) => void): Promise<number> {
+  const client = await connectDaemon(dataDir);
+  if (client === undefined) {
+    print("poc serve: no requester service is running on this data directory (start it with: poc serve)");
+    return 1;
+  }
+  try {
+    const list = (value: string | undefined): string[] => (value === undefined ? [] : value.split(",").map((entry) => entry.trim()).filter((entry) => entry !== ""));
+    const int = (value: string | undefined): number => (value !== undefined && /^[0-9]{1,9}$/.test(value) ? Number(value) : Number.NaN);
+    let result;
+    if (sub === "submit") {
+      if (!delegated && (values["max-children"] !== undefined || values["child-names"] !== undefined)) {
+        print("poc serve submit: --max-children and --child-names need --delegated");
+        return 2;
+      }
+      result = await client.request("submit", {
+        name: values["name"] ?? "",
+        task: values["task"] ?? "",
+        allowedApis: list(values["apis"]),
+        perCallMax: values["per-call"] ?? "",
+        totalMax: values["total"] ?? "",
+        maxCalls: int(values["max-calls"]),
+        expiresInMinutes: int(values["expires-min"]),
+        ...(delegated ? { delegated: { maxChildren: int(values["max-children"] ?? "1"), childNames: list(values["child-names"]) } } : {}),
+      });
+    } else if (sub === "status") {
+      result = await client.request("task_status", { taskId: taskId ?? "", ...(values["wait"] === undefined ? {} : { waitSeconds: int(values["wait"]) }) });
+    } else {
+      result = await client.request("get_result", { taskId: taskId ?? "" });
+    }
+    print(JSON.stringify(result.ok ? result.value : { error: result.error, detail: result.detail }, null, 2));
+    return result.ok ? 0 : 1;
+  } catch {
+    print("poc serve: the requester service did not answer");
+    return 1;
+  } finally {
+    client.close();
+  }
 }
 
 function optional<K extends string>(key: K, value: string | undefined): { [P in K]?: string } {

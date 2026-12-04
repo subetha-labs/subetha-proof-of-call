@@ -20,7 +20,8 @@ import { isIP } from "node:net";
 import { ensConfigFromEnv, normalizeEnsName, resolveWorker, viemEnsReader, type EnsSnapshot, type ResolveOutcome } from "../../../packages/identity/src/ens.js";
 import { isForbiddenAddress, pinEndpoint, type PinnedFetchOptions, type PinnedHost, type PinOptions } from "../../../packages/identity/src/safe-fetch.js";
 import { isAgentEndpoint, type Trust } from "../../../packages/protocol/src/index.js";
-import { hireWorker, mcpWorkerClient, readHire, type EnsWorker, type HireApi, type HireDeps, type HireOptions, type HireResult, type WorkerClient } from "./hire.js";
+import type { ChildPorts } from "./child-runner.js";
+import { hireWorker, mcpWorkerClient, readHire, type EnsWorker, type HireApi, type HireDelegation, type HireDeps, type HireOptions, type HireResult, type WorkerClient } from "./hire.js";
 import type { RequesterTransport } from "./transport-local.js";
 
 /** The ENS resolution port: `resolveWorker` over a block-pinned reader in production, a fake in tests. */
@@ -227,6 +228,10 @@ export interface EnsSeamRun {
   readonly shouldStop?: () => boolean;
   /** The core's shared quote pacing (`HireDeps.beforeCall`). */
   readonly beforeCall?: () => Promise<void>;
+  /** Delegated mode (specs/delegated-d.md): the task's terms, its tree and how its children run. Absent: default. */
+  readonly delegation?: HireDelegation;
+  /** The child runner's `child_started` hook (`HireDeps.onAccepted`). */
+  readonly onAccepted?: (valid: boolean) => void;
 }
 
 export interface EnsHireSeam {
@@ -246,8 +251,33 @@ export function ensHireSeam(deps: EnsSeamDeps): EnsHireSeam {
     resolve: (name) => resolveForHire(resolve, name, connection ?? {}),
     run: (run) =>
       hireEns(
-        { ...hireDeps, resolve, ...(connection === undefined ? {} : { connection }), transport: transportFor(run.home), ...(run.shouldStop === undefined ? {} : { shouldStop: run.shouldStop }), ...(run.beforeCall === undefined ? {} : { beforeCall: run.beforeCall }) },
-        { home: run.home, handoffDir: run.handoffDir, trust: run.trust, requester, name: run.worker.ensName, resolved: run.worker, instruction: run.instruction, apis: run.apis, ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }) },
+        { ...hireDeps, resolve, ...(connection === undefined ? {} : { connection }), transport: transportFor(run.home), ...(run.shouldStop === undefined ? {} : { shouldStop: run.shouldStop }), ...(run.beforeCall === undefined ? {} : { beforeCall: run.beforeCall }), ...(run.onAccepted === undefined ? {} : { onAccepted: run.onAccepted }) },
+        { home: run.home, handoffDir: run.handoffDir, trust: run.trust, requester, name: run.worker.ensName, resolved: run.worker, instruction: run.instruction, apis: run.apis, ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }), ...(run.delegation === undefined ? {} : { delegation: run.delegation }) },
       ),
+  };
+}
+
+/**
+ * Delegated mode: how a root task's children are resolved and run (the child runner's ports), over the same seam as
+ * every ENS hire. Each child is resolved afresh by its configured name (pinned path), then hired in its own home with
+ * the transport of that home; a resumed child uses the snapshot recorded in its hire record and is never resolved
+ * again.
+ */
+export function childPortsOf(seam: EnsHireSeam, trust: Trust): ChildPorts {
+  return {
+    resolve: (name) => seam.resolve(name),
+    run: (child) =>
+      seam.run({
+        home: child.home,
+        handoffDir: child.handoffDir,
+        trust,
+        worker: child.worker,
+        instruction: child.instruction,
+        apis: child.apis,
+        delegation: child.delegation,
+        ...(child.shouldStop === undefined ? {} : { shouldStop: child.shouldStop }),
+        ...(child.beforeCall === undefined ? {} : { beforeCall: child.beforeCall }),
+        ...(child.onAccepted === undefined ? {} : { onAccepted: child.onAccepted }),
+      }),
   };
 }

@@ -3,9 +3,21 @@ import { closeSync, existsSync, openSync, readFileSync, unlinkSync } from "node:
 import path from "node:path";
 
 import { pinnedFetch, type PinnedFetchOptions, type PinnedHost } from "../../../packages/identity/src/safe-fetch.js";
-import { verifyAcceptance, verifyAnswer } from "../../../packages/identity/src/sign.js";
+import { recoverTextSigner, verifyAcceptance, verifyAnswer } from "../../../packages/identity/src/sign.js";
 import {
+  acceptanceSha256,
   acceptanceText,
+  answerText,
+  delegatedClaimsSha256,
+  delegatedSuppliedSha256,
+  DELEGATED_TERMS_VERSION,
+  parseDelegatedNextAction,
+  parseDelegatedTerms,
+  parseDelegatedWorkerResult,
+  reservationOf as treeReservationOf,
+  type DelegatedTerms,
+  type DelegatedWorkerResult,
+  type TreeNode,
   AGENT_ANSWER_VERSION,
   answerSha256,
   claimsSha256,
@@ -34,8 +46,10 @@ import {
 } from "../../../packages/protocol/src/index.js";
 import { privateDir, readBounded, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
-import { readLedger } from "./ledger.js";
-import { callDirOf, loadMandate, planCall, resumeCall } from "./plan-call.js";
+import { childHomeOf, TreeCorruptError, type BudgetTree } from "./budget-tree.js";
+import { delegatedSuppliedOf, HireSeqs, type ChildPorts, type HireSeqEnd } from "./child-runner.js";
+import { appendLedger, readLedger } from "./ledger.js";
+import { callDirOf, loadMandate, planCall, resumeCall, type CallRecord } from "./plan-call.js";
 import type { RouterPort } from "./router.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
 import type { RequesterTransport } from "./transport-local.js";
@@ -94,6 +108,36 @@ export interface HireDeps {
    * verdict's `nonClaims` then also state that the parties are not independent.
    */
   readonly commonOperator?: boolean;
+  /** Called once a newly received acceptance was judged and persisted (the child runner's `child_started`). */
+  readonly onAccepted?: (valid: boolean) => void;
+}
+
+/**
+ * Delegated mode of one task (specs/delegated-d.md, off by default). Absent: the default path, unchanged (no
+ * `delegated` member in `accept_task`, witness.ts's `next_action` parser, no tree check).
+ */
+export interface HireDelegation {
+  /** Sent to W as the `delegated` member of `accept_task` (DH-2). A root has depth 0 and its own task id as root. */
+  readonly terms: DelegatedTerms;
+  /** The root's journal (`tree.jsonl` in the root home), shared by the root and its children. */
+  readonly tree: BudgetTree;
+  /** Configured ENS names this task's children may have (`checkHire`'s `allowedNames`); empty for a child. */
+  readonly allowedNames: readonly string[];
+  /** How children are resolved and run; absent for a node that may not hire. */
+  readonly children?: ChildPorts;
+}
+
+/** The root node of a delegated root task, from its terms and its APIs. */
+export function rootNodeOf(terms: DelegatedTerms, apiIds: readonly string[]): TreeNode {
+  return { taskId: terms.rootTaskId, parentTaskId: null, depth: 0, maxDepth: terms.maxDepth, maxChildren: terms.maxChildren, apiIds: [...apiIds], budget: { ...terms.budget } };
+}
+
+/** The delegated terms of a root task (DH-1): its own mandate's budget, one child level. */
+export function rootTermsOf(mandate: { readonly taskId: string; readonly totalMax: string; readonly perCallMaxTotal: string; readonly maxCalls: number; readonly expiresAtMs: number }, option: { readonly maxChildren: number; readonly childNames: readonly string[] }): DelegatedTerms {
+  const terms = { version: DELEGATED_TERMS_VERSION, rootTaskId: mandate.taskId, depth: 0, maxDepth: 1, maxChildren: option.maxChildren, budget: { total: mandate.totalMax, perCall: mandate.perCallMaxTotal, maxCalls: mandate.maxCalls, expiresAtMs: mandate.expiresAtMs }, childNames: [...option.childNames] };
+  const parsed = parseDelegatedTerms(terms);
+  if (!parsed.ok) throw new TreeCorruptError(parsed.reason);
+  return parsed.value;
 }
 
 export interface HireOptions {
@@ -107,6 +151,7 @@ export interface HireOptions {
   readonly apis: readonly HireApi[];
   readonly idleTimeoutMs?: number;
   readonly acceptanceTtlMs?: number;
+  readonly delegation?: HireDelegation;
 }
 
 export type HireEnd =
@@ -134,12 +179,16 @@ interface HireInput {
   /** Requests that consumed the counter (new seqs and out-of-order ones). */
   readonly requests: number;
   readonly ended?: HireEnd;
+  /** Delegated mode: the terms sent with `accept_task` (fixed for the hire). */
+  readonly delegated?: DelegatedTerms;
 }
 
 /** The requester is stopping: the hire stops at a safe point and stays resumable (not marked ended). */
 const STOPPING: HireResult = { ok: false, reason: "requester_stopping" };
 
 const HIRE_FILE = "hire.json";
+/** DB-7 (b) marker in a call directory: the journaled call was never reserved in the home and is never signed. */
+const INTERRUPTED_FILE = "reservation-interrupted.json";
 const HIRE_INPUT_FILE = "hire-input.json";
 const REASON_SAFE = /[^A-Za-z0-9_:.-]/g;
 
@@ -194,6 +243,8 @@ export class Hire {
   readonly #signatures: { readonly acceptance: typeof verifyAcceptance; readonly answer: typeof verifyAnswer };
   #record!: HireRecord;
   #input!: HireInput;
+  /** Delegated mode: this task's hire seqs (`hire-seqs.json`) and its node of the tree. */
+  #hireSeqs: HireSeqs | undefined;
 
   constructor(deps: HireDeps, options: HireOptions) {
     this.#deps = deps;
@@ -230,6 +281,99 @@ export class Hire {
 
   #lastState(entry: SeqRecord): SeqState {
     return entry.history[entry.history.length - 1]!;
+  }
+
+  /** The highest seq used by this task, call or hire (one namespace). */
+  #lastSeq(): number {
+    return Math.max(this.#record.seqs.reduce((max, entry) => Math.max(max, entry.seq), 0), ...(this.#hireSeqs?.seqs() ?? []));
+  }
+
+  #parentPort(): { taskId: string; taskSecret: string; supply: (payload: Parameters<WorkerClient["supplyResult"]>[0] | object) => Promise<unknown> } {
+    return { taskId: this.#input.task.taskId, taskSecret: this.#input.taskSecret, supply: (payload) => this.#deps.worker.supplyResult(payload as SupplyResultInput) };
+  }
+
+  /**
+   * Delegated mode: the task's node of the tree (a root writes its `tree_root` line before anything is sent; a child
+   * must already be bound) and its hire seqs. Throws `TreeCorruptError` on a journal that cannot be trusted.
+   */
+  #openTree(mandate: NonNullable<ReturnType<typeof loadMandate>>, delegation: HireDelegation): void {
+    const terms = this.#input.delegated!;
+    if (JSON.stringify(terms) !== JSON.stringify(delegation.terms)) throw new TreeCorruptError("delegated_terms_differ");
+    const tree = delegation.tree;
+    if (terms.depth === 0) tree.ensureRoot(rootNodeOf(terms, this.#input.apis.map((api) => api.id)));
+    const node = tree.nodeOf(mandate.taskId);
+    if (node.budget.maxCalls !== mandate.maxCalls || node.budget.total !== mandate.totalMax || node.budget.perCall !== mandate.perCallMaxTotal || node.budget.expiresAtMs !== mandate.expiresAtMs) throw new TreeCorruptError("tree_node_differs_from_mandate");
+    this.#hireSeqs = new HireSeqs({
+      home: this.#options.home,
+      taskId: mandate.taskId,
+      taskSecret: this.#input.taskSecret,
+      tree,
+      allowedNames: delegation.allowedNames,
+      apis: this.#input.apis,
+      mandate,
+      ...(delegation.children === undefined ? {} : { children: delegation.children }),
+      now: this.#now,
+      log: this.#log,
+      ...(this.#deps.shouldStop === undefined ? {} : { shouldStop: this.#deps.shouldStop }),
+      ...(this.#deps.beforeCall === undefined ? {} : { beforeCall: this.#deps.beforeCall }),
+    });
+    // A root reconciles its own home and EVERY child home (finished children included, whose hires never run again)
+    // before anything is resumed or sent: no per-home reservation may be missing from the ancestors' accounting.
+    reconcileNode(tree, mandate.taskId, this.#options.home, this.#record);
+    if (terms.depth === 0) {
+      for (const node of tree.state.nodes.values()) {
+        if (node.parentTaskId === null) continue;
+        const home = childHomeOf(tree.rootHome, node.taskId);
+        reconcileNode(tree, node.taskId, home, readHire(home));
+      }
+    }
+  }
+
+  /**
+   * DB-7 resume reconciliation of one call seq of a delegated task, before anything is planned for it. Returns
+   * `plan` (no reservation anywhere: plan normally), `resume` (both lines agree: resume that call only) or
+   * `interrupted` (journaled but never reserved in the home: nothing was signed). Any disagreement stops R.
+   */
+  #reconcileTree(seq: number, callNumber: number, reserved: Extract<ReturnType<typeof readLedger>[number], { type: "call_reserved" }> | undefined): "plan" | "resume" | "interrupted" {
+    const tree = this.#options.delegation!.tree;
+    const taskId = this.#input.task.taskId;
+    const journaled = treeReservationOf(tree.state, taskId, seq);
+    if (journaled === undefined) {
+      if (reserved !== undefined) throw new TreeCorruptError("call_reserved_without_tree_line");
+      return "plan";
+    }
+    if (journaled.callNumber !== callNumber) throw new TreeCorruptError("tree_reservation_differs");
+    if (reserved === undefined) return "interrupted";
+    const same = reserved.orderId === journaled.orderId && reserved.quoteId === journaled.quoteId && reserved.paymentId === journaled.paymentId && reserved.intentSha256 === journaled.intentSha256 && reserved.total === journaled.total;
+    if (!same) throw new TreeCorruptError("tree_reservation_differs");
+    return "resume";
+  }
+
+  /**
+   * DB-7 (b): `tree_reserved` exists, `call_reserved` does not, so nothing was signed (signing follows both appends).
+   * The home's ledger is completed with the reservation exactly as journaled (from the call record written before
+   * the tree line, checked against it) and `not_signed (reservation_interrupted)`, so the amount stays charged in both
+   * books and the call number is never reused; the call gets a not-verified verdict and the seq ends `failed` with
+   * reason `reservation_interrupted`. Never planned, quoted or signed again.
+   */
+  #interrupted(entry: SeqRecord, callNumber: number): SeqRecord {
+    const home = this.#options.home;
+    const journaled = treeReservationOf(this.#options.delegation!.tree.state, this.#input.task.taskId, entry.seq)!;
+    const call = readJson(path.join(callDirOf(home, callNumber), "call.json")) as CallRecord | undefined;
+    if (!isRecord(call) || call.version !== "subetha-call-v1" || call.callNumber !== callNumber || call.orderId !== journaled.orderId || call.quoteId !== journaled.quoteId || call.paymentId !== journaled.paymentId || call.intentSha256 !== journaled.intentSha256 || call.amounts.total !== journaled.total) {
+      throw new TreeCorruptError("tree_reservation_without_call_record");
+    }
+    const ledgerFile = path.join(home, "ledger.jsonl");
+    // The marker first: a crash anywhere in this repair is completed the same way on the next resume (idempotent).
+    const marker = path.join(callDirOf(home, callNumber), INTERRUPTED_FILE);
+    if (!existsSync(marker)) writePrivateJson(marker, { version: "subetha-reservation-interrupted-v1", seq: entry.seq, callNumber, orderId: call.orderId });
+    const lines = readLedger(ledgerFile).filter((line) => "callNumber" in line && line.callNumber === callNumber);
+    if (!lines.some((line) => line.type === "call_reserved")) appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId: call.orderId, intentSha256: call.intentSha256, quoteId: call.quoteId, paymentId: call.paymentId, total: call.amounts.total, upstream: call.amounts.upstream, routerFee: call.amounts.routerFee }, this.#now);
+    if (lines.some((line) => line.type === "call_signed")) throw new TreeCorruptError("interrupted_call_was_signed");
+    if (!lines.some((line) => line.type === "call_purchase")) appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "not_signed", reason: "reservation_interrupted" }, this.#now);
+    if (!lines.some((line) => line.type === "call_verdict")) recordUnverified({ home, callNumber }, "reservation_interrupted", this.#now);
+    this.#log(`requester: call ${callNumber} was journaled but never reserved: not signed, stays charged (reservation_interrupted)`);
+    return this.#push(entry.seq, { state: "refused", reason: "failed:reservation_interrupted" });
   }
 
   /** Runs (or resumes) the hire to its end. */
@@ -281,11 +425,21 @@ export class Hire {
       const task: TaskBody = { taskId: mandate.taskId, instruction: this.#options.instruction, apis: this.#options.apis.map((api) => ({ id: api.id, description: api.description })), maxCalls: mandate.maxCalls };
       // Validates both (throws a fixed code on an invalid binding or task: nothing has been sent).
       acceptanceText(hire, task);
-      this.#input = { version: "subetha-hire-input-v1", hire, task, taskSecret: Buffer.from(this.#random(32)).toString("hex"), apis: this.#options.apis, requests: 0 };
+      const delegation = this.#options.delegation;
+      if (delegation !== undefined) {
+        // The terms must describe this very task (checked before anything is written or sent).
+        const terms = parseDelegatedTerms(delegation.terms);
+        if (!terms.ok || (terms.value.depth === 0) !== (terms.value.rootTaskId === mandate.taskId) || terms.value.budget.maxCalls !== mandate.maxCalls) return { ok: false, reason: "delegated_terms_invalid" };
+      }
+      this.#input = { version: "subetha-hire-input-v1", hire, task, taskSecret: Buffer.from(this.#random(32)).toString("hex"), apis: this.#options.apis, requests: 0, ...(delegation === undefined ? {} : { delegated: delegation.terms }) };
       this.#saveInput({});
       this.#record = { version: HIRE_RECORD_VERSION, taskId: mandate.taskId, worker: this.#options.worker, seqs: [], supplied: [] };
       this.#save();
     }
+    // Delegated mode is fixed at creation: a resumed hire keeps the mode (and terms) it was created with.
+    if ((this.#input.delegated === undefined) !== (this.#options.delegation === undefined)) return { ok: false, reason: "delegated_mode_differs" };
+    // Delegated mode: the tree is opened and every home reconciled (DB-7) before anything else, ended hires included.
+    if (this.#options.delegation !== undefined) this.#openTree(mandate, this.#options.delegation);
     // An ended hire is final, with or without a worker result (e.g. `idle_timeout`, `mandate_expired`): a later run
     // only re-decides its verdict from the records and never re-enters the request loop (no new call is planned).
     // The one exception is `worker_gone` without a result: W may only have been unreachable, so a later run resumes
@@ -300,7 +454,8 @@ export class Hire {
       if (this.#stopping()) return STOPPING;
       let output: unknown;
       try {
-        output = await this.#deps.worker.acceptTask({ hire: this.#input.hire, task: this.#input.task, taskSecret: this.#input.taskSecret });
+        // DH-2: the delegated terms only in delegated mode; the default input is byte-for-byte today's.
+        output = await this.#deps.worker.acceptTask({ hire: this.#input.hire, task: this.#input.task, taskSecret: this.#input.taskSecret, ...(this.#input.delegated === undefined ? {} : { delegated: this.#input.delegated }) } as AcceptTaskInput);
       } catch {
         return this.#end("worker_gone");
       }
@@ -315,22 +470,25 @@ export class Hire {
       const valid = check?.valid === true && check.text === text;
       this.#record = { ...this.#record, acceptance: { text, signature, valid } };
       this.#save();
+      this.#deps.onAccepted?.(valid);
     }
     if (!this.#record.acceptance!.valid) return this.#end("worker_not_authenticated");
 
     // 3a. Reconcile first: every recorded seq that has not reached `supplied` is resumed from its persisted state
     // before W is asked for anything new (a paid call is finished and verified from R's records whatever W says next;
     // a persisted payload is re-sent byte for byte and W's idempotency answers it).
-    for (const pending of [...this.#record.seqs].sort((a, b) => a.seq - b.seq)) {
-      if (this.#lastState(pending).state === "supplied") continue;
-      const continued = await this.#continueSeq(pending);
+    // In delegated mode the task's hire seqs are reconciled in the same seq order.
+    const pendingSeqs = [...this.#record.seqs.filter((entry) => this.#lastState(entry).state !== "supplied").map((entry) => ({ seq: entry.seq, hire: false })), ...(this.#hireSeqs?.pending() ?? []).map((seq) => ({ seq, hire: true }))].sort((a, b) => a.seq - b.seq);
+    for (const pending of pendingSeqs) {
+      const continued = pending.hire ? await this.#hireSeqs!.handle(pending.seq, undefined, this.#parentPort()) : await this.#continueSeq(this.#record.seqs.find((entry) => entry.seq === pending.seq)!);
       if (continued === "stopping") return STOPPING;
       if (continued === "task_closed") return this.#collectResult();
       if (continued !== undefined) return this.#end(continued);
     }
 
     // 3. The request loop.
-    const maxRequests = mandate.maxCalls + 4;
+    const delegated = this.#hireSeqs !== undefined;
+    const maxRequests = mandate.maxCalls + 4 + (delegated ? (this.#input.delegated?.maxChildren ?? 0) : 0);
     const idleTimeoutMs = this.#options.idleTimeoutMs ?? 180_000;
     let lastActivity = this.#now();
     for (;;) {
@@ -342,7 +500,7 @@ export class Hire {
       } catch {
         return this.#end("worker_gone");
       }
-      const action = parseNextAction(raw);
+      const action = delegated ? parseDelegatedNextAction(raw) : parseNextAction(raw);
       if (!action.ok) return this.#end("worker_gone");
       if (action.value.kind === "done") break;
       if (action.value.kind === "waiting") {
@@ -351,7 +509,29 @@ export class Hire {
         continue;
       }
       lastActivity = this.#now();
+      if (action.value.kind === "hire") {
+        // Delegated mode only (the default parser has no `hire`). One seq namespace per task (DB-3): a seq used by a
+        // call is never a hire seq and vice versa.
+        const hireAction = action.value;
+        if (this.#record.seqs.some((entry) => entry.seq === hireAction.seq)) return this.#end("seq_conflict");
+        if (!this.#hireSeqs!.has(hireAction.seq)) {
+          if (this.#input.requests >= maxRequests) return this.#end("request_limit");
+          this.#saveInput({ requests: this.#input.requests + 1 });
+          const lastSeq = this.#lastSeq();
+          if (hireAction.seq !== lastSeq + 1) {
+            this.#log(`requester: hire: seq ${hireAction.seq} out of order (expected ${lastSeq + 1}); not recorded`);
+            continue;
+          }
+        }
+        const continued = await this.#hireSeqs!.handle(hireAction.seq, hireAction, this.#parentPort());
+        if (continued === "stopping") return STOPPING;
+        if (continued === "task_closed") break;
+        if (continued !== undefined) return this.#end(continued);
+        lastActivity = this.#now();
+        continue;
+      }
       const { seq, apiId } = action.value;
+      if (this.#hireSeqs?.has(seq) === true) return this.#end("seq_conflict");
       const known = this.#record.seqs.find((entry) => entry.seq === seq);
       if (known !== undefined) {
         // Known seq first: neither case consumes the request counter.
@@ -364,7 +544,7 @@ export class Hire {
       }
       if (this.#input.requests >= maxRequests) return this.#end("request_limit");
       this.#saveInput({ requests: this.#input.requests + 1 });
-      const last = this.#record.seqs.reduce((max, entry) => Math.max(max, entry.seq), 0);
+      const last = this.#lastSeq();
       if (seq !== last + 1) {
         this.#log(`requester: hire: seq ${seq} out of order (expected ${last + 1}); not recorded`);
         continue;
@@ -450,9 +630,22 @@ export class Hire {
   async #plan(entry: SeqRecord, callNumber: number): Promise<SeqRecord | HireEnd | "stopping"> {
     const home = this.#options.home;
     const ledger = readLedger(path.join(home, "ledger.jsonl"));
-    const reserved = ledger.some((line) => line.type === "call_reserved" && line.callNumber === callNumber);
+    const reservedLine = ledger.find((line): line is Extract<(typeof ledger)[number], { type: "call_reserved" }> => line.type === "call_reserved" && line.callNumber === callNumber);
+    const reserved = reservedLine !== undefined;
     const api = this.#input.apis.find((candidate) => candidate.id === entry.apiId)!;
     const deps = { router: this.#deps.router, lab: this.#deps.lab, transport: this.#deps.transport, now: this.#now, log: this.#log };
+    // Delegated mode: DB-7 before anything is planned or resumed for this seq.
+    const delegation = this.#options.delegation;
+    if (delegation !== undefined) {
+      const reconciled = this.#reconcileTree(entry.seq, callNumber, reservedLine);
+      // DB-7 (b), or a resume of an interrupted repair (its marker is written before the repair's first line).
+      if (reconciled === "interrupted" || existsSync(path.join(callDirOf(home, callNumber), INTERRUPTED_FILE))) return this.#interrupted(entry, callNumber);
+    }
+    const treeReserve =
+      delegation === undefined
+        ? undefined
+        : (call: { readonly callNumber: number; readonly orderId: string; readonly intentSha256: string; readonly quoteId: string; readonly paymentId: string; readonly total: string }) =>
+            delegation.tree.reserve(this.#input.task.taskId, { seq: entry.seq, apiId: entry.apiId, ...call }, this.#now());
     if (!reserved) {
       const reservations = ledger.filter((line) => line.type === "call_reserved").length;
       if (reservations + 1 !== callNumber) return "internal_mismatch";
@@ -462,7 +655,7 @@ export class Hire {
       if (this.#deps.beforeCall !== undefined) await this.#deps.beforeCall();
       if (this.#stopping()) return "stopping";
       // The planner asserts the number under its own lock, before reserving or signing anything.
-      const planned = await planCall({ ...deps, randomBytes: this.#random }, { home, handoffDir: this.#options.handoffDir, target: api.target, trust: this.#options.trust, expectCallNumber: callNumber });
+      const planned = await planCall({ ...deps, randomBytes: this.#random }, { home, handoffDir: this.#options.handoffDir, target: api.target, trust: this.#options.trust, expectCallNumber: callNumber, ...(treeReserve === undefined ? {} : { treeReserve }) });
       if (!planned.ok && planned.stage === "internal") return "internal_mismatch";
       if (planned.ok && planned.callNumber !== callNumber) return "internal_mismatch";
       if (!planned.ok && planned.callNumber === undefined) {
@@ -512,6 +705,7 @@ export class Hire {
   }
 
   async #collectResult(): Promise<HireResult> {
+    if (this.#hireSeqs !== undefined) return this.#collectDelegatedResult();
     const worker = this.#record.worker as EnsWorker;
     let result: WorkerResult | undefined;
     const until = this.#now() + (this.#options.idleTimeoutMs ?? 180_000);
@@ -563,6 +757,70 @@ export class Hire {
     return this.#end("done");
   }
 
+  /**
+   * The signed result in delegated mode (DH-9): the 7.2 text with the delegated claims and supplied digests (equal to
+   * witness.ts's when there are no child rows), rebuilt from R's own records (call seqs from the hire record, hire
+   * seqs from `hire-seqs.json`), signed by the resolved address. Claims citing a child call are kept apart from the
+   * task's own claims: `worker-answer.json` holds the own claims (today's verdict rules), `delegated-answer.json`
+   * the whole answer with every claim (R2's task verdict reads it).
+   */
+  async #collectDelegatedResult(): Promise<HireResult> {
+    const worker = this.#record.worker as EnsWorker;
+    let result: DelegatedWorkerResult | undefined;
+    const until = this.#now() + (this.#options.idleTimeoutMs ?? 180_000);
+    while (result === undefined) {
+      if (this.#stopping()) return STOPPING;
+      let raw: unknown;
+      try {
+        raw = await this.#deps.worker.getResult({ taskId: this.#input.task.taskId, taskSecret: this.#input.taskSecret });
+      } catch {
+        return this.#end("worker_gone");
+      }
+      const parsed = parseDelegatedWorkerResult(raw);
+      if (parsed.ok) {
+        result = parsed.value;
+        break;
+      }
+      if (!isRecord(raw) || raw["kind"] !== "waiting" || this.#now() >= until) return this.#end(this.#now() >= until ? "idle_timeout" : "worker_gone");
+      const retry = typeof raw["retryAfterMs"] === "number" && Number.isFinite(raw["retryAfterMs"]) ? raw["retryAfterMs"] : 1_000;
+      await this.#sleep(Math.max(250, Math.min(retry, 5_000)));
+    }
+    let valid = false;
+    let reason: string | undefined;
+    let claimsDigest = "";
+    try {
+      claimsDigest = delegatedClaimsSha256(result.claims);
+    } catch {
+      reason = "answer_signature_invalid";
+    }
+    if (reason === undefined && result.taskId !== this.#input.task.taskId) reason = "answer_signature_invalid";
+    // A claim may cite only a child of THIS task (a child, which may not hire, cites none).
+    const ownChildren = new Set(this.#hireSeqs!.records.seqs.flatMap((entry) => entry.history.flatMap((state) => (state.state === "bound" ? [state.childTaskId] : []))));
+    if (reason === undefined && result.claims.some((claim) => claim.childTaskId !== undefined && !ownChildren.has(claim.childTaskId))) reason = "claim_child_unknown";
+    if (reason === undefined) {
+      try {
+        const supplied = delegatedSuppliedOf(this.#record, this.#hireSeqs!.records);
+        const acceptance = acceptanceText(this.#input.hire, this.#input.task);
+        const text = answerText({ acceptanceSha256: acceptanceSha256(acceptance), taskId: result.taskId, answerSha256: answerSha256(result.answer), claimsSha256: claimsDigest, suppliedSha256: delegatedSuppliedSha256(supplied.entries) });
+        const signer = await recoverTextSigner(text, result.signature);
+        valid = supplied.consistent && signer !== undefined && signer === worker.address;
+        if (!supplied.consistent) reason = "supplied_results_differ";
+        else if (!valid) reason = "answer_signature_invalid";
+      } catch {
+        reason = "answer_signature_invalid";
+      }
+    }
+    this.#record = {
+      ...this.#record,
+      result: { answerSha256: answerSha256(result.answer), claimsSha256: claimsDigest === "" ? claimsSha256([]) : claimsDigest, signature: result.signature, valid, ...(reason === undefined ? {} : { reason }) },
+    };
+    this.#save();
+    const ownClaims = result.claims.filter((claim) => claim.childTaskId === undefined).map((claim) => ({ text: claim.text, callNumber: claim.callNumber, quote: claim.quote }));
+    writePrivateJson(path.join(this.#options.home, "delegated-answer.json"), { version: "subetha-delegated-answer-v1", taskId: result.taskId, answer: result.answer, claims: result.claims });
+    writePrivateJson(path.join(this.#options.home, "worker-answer.json"), { version: AGENT_ANSWER_VERSION, taskId: result.taskId, answer: result.answer, claims: ownClaims });
+    return this.#end("done");
+  }
+
   #end(why: HireEnd): HireResult {
     if (this.#input !== undefined) this.#saveInput({ ended: why });
     return this.#finish(why);
@@ -596,6 +854,32 @@ export class Hire {
   }
 }
 
+/**
+ * DB-1 / DB-7 at open, before anything is resumed or sent: every per-home reservation of a node has its tree line with
+ * the same identity (and a seq that planned that call number), and every tree reservation of the node has its
+ * per-home line, except one whose seq is still `planning` that call number (DB-7 b, decided when that seq is resumed).
+ * Anything else stops R.
+ */
+export function reconcileNode(tree: BudgetTree, taskId: string, home: string, record: HireRecord | undefined): void {
+  const ledger = readLedger(path.join(home, "ledger.jsonl"));
+  const mine = [...tree.state.reservations.values()].filter((reservation) => reservation.path[reservation.path.length - 1] === taskId);
+  const seqs = record?.seqs ?? [];
+  for (const line of ledger) {
+    if (line.type !== "call_reserved") continue;
+    const journaled = mine.find((reservation) => reservation.callNumber === line.callNumber);
+    if (journaled === undefined) throw new TreeCorruptError("call_reserved_without_tree_line");
+    if (journaled.orderId !== line.orderId || journaled.quoteId !== line.quoteId || journaled.paymentId !== line.paymentId || journaled.intentSha256 !== line.intentSha256 || journaled.total !== line.total) throw new TreeCorruptError("tree_reservation_differs");
+    const seq = seqs.find((entry) => entry.seq === journaled.seq);
+    if (seq === undefined || !seq.history.some((state) => state.state === "planning" && state.callNumber === line.callNumber)) throw new TreeCorruptError("tree_reservation_seq_differs");
+  }
+  for (const journaled of mine) {
+    if (ledger.some((line) => line.type === "call_reserved" && line.callNumber === journaled.callNumber)) continue;
+    const seq = seqs.find((entry) => entry.seq === journaled.seq);
+    const state = seq === undefined ? undefined : seq.history[seq.history.length - 1]!;
+    if (state === undefined || state.state !== "planning" || state.callNumber !== journaled.callNumber) throw new TreeCorruptError("tree_reservation_without_call_reserved");
+  }
+}
+
 /** Runs or resumes the hire in `options.home` (one data directory per hire). */
 export async function hireWorker(deps: HireDeps, options: HireOptions): Promise<HireResult> {
   return new Hire(deps, options).run();
@@ -624,7 +908,11 @@ export async function mcpWorkerClient(endpoint: string, pin: PinnedHost, fetchOp
     return JSON.parse(text) as unknown;
   };
   return {
-    acceptTask: (input) => call("accept_task", { hire: input.hire, task: input.task, taskSecret: input.taskSecret }),
+    // The `delegated` member only when R set it (delegated mode, DH-2); the default arguments are unchanged.
+    acceptTask: (input) => {
+      const delegated = (input as AcceptTaskInput & { readonly delegated?: DelegatedTerms }).delegated;
+      return call("accept_task", { hire: input.hire, task: input.task, taskSecret: input.taskSecret, ...(delegated === undefined ? {} : { delegated }) });
+    },
     nextAction: (input) => call("next_action", { taskId: input.taskId, taskSecret: input.taskSecret }),
     supplyResult: (input) => call("supply_result", { ...input }),
     getResult: (input) => call("get_result", { taskId: input.taskId, taskSecret: input.taskSecret }),

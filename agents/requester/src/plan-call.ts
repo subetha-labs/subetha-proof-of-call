@@ -58,6 +58,14 @@ export interface PlanCallOptions {
   readonly trust: Trust;
   /** The hire orchestrator's persisted `planning.callNumber` (design 6.2): asserted under the plan lock before any reservation. */
   readonly expectCallNumber?: number;
+  /**
+   * Delegated mode only (specs/delegated-d.md DB-2, DB-5): the budget-tree check of this quoted call against every
+   * ancestor and its fsynced `tree_reserved` line, in one synchronous call. It runs after the node's own `checkQuote`
+   * and immediately before the per-home `call_reserved` (order: tree_reserved → call_reserved → sign). A refusal
+   * ends the call before anything is reserved or signed; a throw (the journal could not be written or is corrupt)
+   * propagates and nothing is signed. Absent: the default path, unchanged.
+   */
+  readonly treeReserve?: (call: { readonly callNumber: number; readonly orderId: string; readonly intentSha256: string; readonly quoteId: string; readonly paymentId: string; readonly total: string }) => { readonly ok: true } | { readonly ok: false; readonly reason: string };
 }
 
 export type PlanCallStage = "mandate" | "lock" | "internal" | "policy" | "capacity" | "keygen" | "quote" | "sign" | "purchase" | "finalize" | "execution";
@@ -207,6 +215,17 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       amounts: { total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee, asset: mandate.inbound.asset, network: mandate.inbound.network },
     };
     writePrivateJson(path.join(callDir, "call.json"), call);
+
+    // 4a. Delegated mode: every ancestor's budget, checked and journaled in one synchronous step (DB-2).
+    if (options.treeReserve !== undefined) {
+      const tree = options.treeReserve({ callNumber, orderId, intentSha256, quoteId: quote.quoteId, paymentId: quote.paymentId, total: decision.total });
+      if (!tree.ok) {
+        discard();
+        appendLedger(ledgerFile, { type: "call_refused", reason: tree.reason, host: api.host, path: api.path }, now);
+        log(`requester: refused before any payment: ${tree.reason}`);
+        return { ok: false, stage: "policy", reason: tree.reason, signed: false };
+      }
+    }
 
     // 5. Reserve in the ledger (durable) BEFORE signing. From here on the amount is spent.
     appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId, intentSha256, quoteId: quote.quoteId, paymentId: quote.paymentId, total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee }, now);

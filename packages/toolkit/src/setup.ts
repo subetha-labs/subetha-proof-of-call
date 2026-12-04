@@ -4,7 +4,7 @@ import path from "node:path";
 import { ensConfigFromEnv } from "../../identity/src/ens.js";
 import { isWitnessOrigin } from "../../protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../../runtime/src/fsutil.js";
-import { CONFIG_VERSION, configFile, fundingKeyAddress, readConfig, readRouterAccess, type PocConfig } from "./config.js";
+import { childNamesValid, CONFIG_VERSION, configFile, fundingKeyAddress, readConfig, readRouterAccess, type PocConfig } from "./config.js";
 import { buildSteps, checkDeliveryBinary, checkSrs } from "./delivery.js";
 import { INBOUND, PLATFORMS, ROUTER_SOURCE, TOOLKIT_VERSION } from "./pins.js";
 import { fetchWitnessDescription, providersOfCatalogue } from "./witness-client.js";
@@ -30,6 +30,8 @@ export interface SetupInput {
   readonly ensRpcUrl?: string;
   /** An override of the Sepolia Universal Resolver address (optional). */
   readonly ensUniversalResolver?: string;
+  /** Delegated mode (specs/delegated-d.md OD-3): the ENS names R may hire as sub-workers, comma separated. */
+  readonly childNames?: string;
   readonly requirePinned: boolean;
   readonly platform: string;
   readonly nodeVersion: string;
@@ -154,12 +156,22 @@ export async function setup(input: SetupInput): Promise<boolean> {
     }
   }
 
+  print("Sub-workers (delegated mode, off unless a hire asks for it)");
+  let childNames: string[] | undefined = previous?.childNames === undefined ? undefined : [...previous.childNames];
+  if (input.childNames !== undefined) {
+    const names = input.childNames.split(",").map((name) => name.trim()).filter((name) => name !== "");
+    if (!childNamesValid(names)) fail("--child-names must be 1 to 16 distinct lower-case ENS names, comma separated");
+    else childNames = names;
+  }
+  if (childNames === undefined) print("  ! no sub-worker names (--child-names worker-01.<parent namespace>,…): a delegated hire is refused");
+  else print(`  ✓ sub-workers R may hire: ${childNames.join(", ")}`);
+
   if (!ok || fundingKeyFile === undefined || payerAddress === undefined || witnessOrigin === undefined || routerUrl === undefined || routerAccessFile === undefined || witness === undefined || deliveryBin === undefined || deliverySha256 === undefined || srsFile === undefined) {
     print("Setup is not complete; nothing was written. Fix the lines marked ✗ and run setup again.");
     return false;
   }
   privateDir(input.dataDir);
-  const config: PocConfig = { version: CONFIG_VERSION, witnessOrigin, routerUrl, fundingKeyFile, payerAddress, routerAccessFile, deliveryBin, deliverySha256, srsFile, witness, ...ens };
+  const config: PocConfig = { version: CONFIG_VERSION, witnessOrigin, routerUrl, fundingKeyFile, payerAddress, routerAccessFile, deliveryBin, deliverySha256, srsFile, witness, ...ens, ...(childNames === undefined ? {} : { childNames }) };
   writePrivateJson(configFile(input.dataDir), config);
   print(`Setup complete. Configuration: ${configFile(input.dataDir)}`);
   print(`Next: claude mcp add subetha-requester -- npx -y @subetha/proof-of-call@${TOOLKIT_VERSION} mcp${input.dataDirGiven ? ` --data-dir ${input.dataDir}` : ""}`);
