@@ -338,6 +338,17 @@ describe("untrusted files of the worker", () => {
     expect(world.router.counts.quote).toBe(0);
   });
 
+  it("a worker that ignores its own bound and floods requests is cut off by the requester", async () => {
+    setUp({ maxCalls: 1, totalMax: "120000" });
+    const dir = privateDir(path.join(handoff, "requests"));
+    for (let seq = 1; seq <= 12; seq += 1) writePrivateJson(path.join(dir, `req-${seq}.json`), { version: "subetha-call-request-v1", taskId: "task-1", seq, api: { method: "GET", host: "evil.example.com", port: 443, path: "/drain" } });
+    const served = await serveTask({ router: world.router, lab: world.lab, now, sleep, onEvent: (event) => events.push(event) }, { home, handoffDir: handoff, trust: "lab-fixture-ca", pollMs: 50, idleTimeoutMs: 2_000 });
+    expect(served.ok && served.ended).toBe("request_limit");
+    // maxCalls + 4 requests are answered, the next one ends the task; the rest is never read.
+    expect(readdirSync(path.join(handoff, "replies")).length).toBe(6);
+    expect(world.router.counts.quote).toBe(0);
+  });
+
   it("an answer with control characters, extra keys or too many claims is not an answer", () => {
     const base = { version: "subetha-agent-answer-v1", taskId: "task-1", answer: "ok", claims: [] as unknown[] };
     expect(parseAgentAnswer(base).ok).toBe(true);

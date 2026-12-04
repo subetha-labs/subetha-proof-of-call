@@ -678,6 +678,44 @@ export class LiveService {
     }
   }
 
+  // -------------------------------------------------------------------------------------------------------------
+  // Agent tasks (bring-your-own-agent over MCP) spend from the same budget, count against the same rate limits and
+  // pace against the same Router limits as the scenario runs. These four methods are that shared gate.
+  // -------------------------------------------------------------------------------------------------------------
+
+  /** Admits one agent task for an address and reserves its whole mandate cap. */
+  admitTask(address: string, cap: bigint): { readonly ok: true } | { readonly ok: false; readonly status: 429 | 503; readonly error: string; readonly detail: string } {
+    const now = this.#now();
+    if (this.#config.disabled) return { ok: false, status: 503, error: "demo_paused", detail: "The operator has paused new runs." };
+    const rate = this.#rate.check(address, now);
+    if (!rate.ok) return { ok: false, status: 429, error: rate.reason, detail: rate.reason === "rate_limited_address" ? "This address has started the allowed number of runs for now." : "The demo has reached its hourly number of runs." };
+    const budget = this.#budget.reserve(cap, now);
+    if (!budget.ok) return { ok: false, status: 503, error: budget.reason, detail: budget.reason === "budget_exhausted_today" ? "Today's test-fund budget for paid runs is used up." : "The test-fund budget of this demo is used up." };
+    this.#rate.record(address, now);
+    return { ok: true };
+  }
+
+  /** Returns what an agent task did not spend of its reservation. */
+  settleTask(reserved: bigint, spent: bigint): void {
+    this.#budget.settle(reserved, spent, this.#now());
+  }
+
+  /** Waits until the Router's limits allow one more paid call, then notes the quote and the opened session. */
+  async paceCall(session: string): Promise<void> {
+    for (let round = 0; round < 6; round += 1) {
+      const pacing = pacingOf(this.#usage(), this.#now(), 1, this.#config.pacing);
+      if (pacing.waitMs <= 0) break;
+      await this.#sleep(pacing.waitMs);
+    }
+    this.#note("quote");
+    this.#note(`open ${session}`);
+  }
+
+  /** The Router session of a call ended with a proof (or was never opened). */
+  closeCall(session: string): void {
+    this.#note(`close ${session}`);
+  }
+
   get(id: string): { readonly record: RunRecord; readonly queue: QueueView } | undefined {
     const record = isRunId(id) ? this.#public.get(id) : undefined;
     return record === undefined ? undefined : { record, queue: this.#queueView(id) };

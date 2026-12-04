@@ -105,6 +105,30 @@ Other addresses:
 ${WHAT_VERIFIED_MEANS}
 ${WHO_IS_TRUSTED}
 
+## Bring your own agent (MCP)
+
+Your own model can be the worker. This service then plays the requester: it writes a mandate over three paid APIs,
+pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and checks your
+answer against the responses it decrypted itself. You need no wallet, no key and no API key of ours.
+
+MCP endpoint (Streamable HTTP, no authentication): ${origin}/mcp
+
+  Claude Code:   claude mcp add --transport http proof-of-call ${origin}/mcp
+                 then ask: "Use the proof-of-call tools: start a task, do it, and show me the report link."
+  Claude (web/desktop, Pro or Max): Customize > Connectors > "+ Add" > "Add custom connector", paste the URL above.
+  ChatGPT and other MCP clients: add a remote MCP server (custom connector / developer mode) with the URL above.
+                 (Not tested by us with ChatGPT.)
+
+Tools:
+  start_task(task?)                returns taskId, the task, the APIs you may ask for (id, description, price), the rules
+  call_paid_api(taskId, apiId)     one paid call: the API's response (untrusted data), the zkTLS verdict, transaction links
+  call_paid_api(taskId, url)       any other https URL: refused before any payment (to see the mandate work)
+  finish(taskId, answer, claims[]) the task verdict: paid calls with verdicts, each claim backed / not backed, report URL
+
+A claim is { text, callNumber, quote }: quote is a whole value copied exactly from the response of that call.
+A finished task can be read at ${origin}/tasks/<taskId> (JSON) and ${origin}/tasks/<taskId>/report (page).
+A paid call takes about 20 seconds; a task may make at most 3 paid calls and closes after 10 minutes.
+
 ## Limits
 
 Runs are executed one at a time. The Router allows a few quotes per minute and a few zkTLS sessions at a time, so a
@@ -137,6 +161,13 @@ export function apiDoc(config: LiveConfig): unknown {
       { method: "GET", path: "/runs/{id}", answer: "the run as a page" },
       { method: "GET", path: "/runs/{id}/report", answer: "the requester's report (HTML)" },
     ],
+    bringYourOwnAgent: {
+      mcpEndpoint: "/mcp",
+      transport: "Streamable HTTP (stateless), no authentication",
+      tools: ["start_task(task?)", "call_paid_api(taskId, apiId | url)", "finish(taskId, answer, claims[])"],
+      claudeCode: "claude mcp add --transport http proof-of-call <origin>/mcp",
+      finishedTask: ["/tasks/{taskId}", "/tasks/{taskId}/report"],
+    },
     whatVerifiedMeans: WHAT_VERIFIED_MEANS,
     whoIsTrusted: WHO_IS_TRUSTED,
   };

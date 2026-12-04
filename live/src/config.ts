@@ -100,6 +100,16 @@ export function apisOf(env: Env): readonly ApiChoice[] {
   ];
 }
 
+/** The APIs an agent task (bring your own agent, over MCP) may use: the two above plus a second market snapshot. */
+export function agentApisOf(env: Env): readonly (ApiChoice & { readonly description: string })[] {
+  const [eth, hello] = apisOf(env) as [ApiChoice, ApiChoice];
+  return [
+    { ...eth, description: "ETH perpetual market snapshot: mark price, previous day price, 24h change (JSON). 0.01 test USDC per call." },
+    { ...eth, key: "sol-snapshot", label: "SOL market snapshot (SubEtha's own x402 Provider, 0.01 test USDC per call)", path: "/v1/sol/snapshot", description: "SOL perpetual market snapshot: mark price, previous day price, 24h change (JSON). 0.01 test USDC per call." },
+    { ...hello, description: "A greeting from a third-party test API (JSON). Not market data. 0.001 test USDC per call." },
+  ];
+}
+
 export function configOf(env: Env, repoRoot: string): LiveConfig {
   const dataDir = path.resolve(text(env, "LIVE_DATA_DIR") ?? path.join(repoRoot, "runtime", "live"));
   const origin = text(env, "LIVE_PUBLIC_ORIGIN") ?? "";
