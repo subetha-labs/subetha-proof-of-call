@@ -100,7 +100,7 @@ function registerCommon(server: McpServer, core: RequesterCore): void {
 /** The local server: workers started on this machine (`hire_subagent`, `hire_worker` with a local kind). */
 export function serverFor(core: RequesterCore, ens: { readonly resolve?: EnsResolutionPort } = {}): McpServer {
   const server = new McpServer({ name: "subetha-proof-of-call-requester", version: "0.1.0" }, { instructions: INSTRUCTIONS });
-  registerResolveWorker(server, ens.resolve);
+  registerResolveWorker(server, ens.resolve, (result) => core.guarded(result));
   server.registerTool("list_providers", { title: "List the paid APIs", description: "The paid APIs this requester's SubEtha Router can reach (id, what it returns, price per call), and this requester's spending ceilings. Costs nothing.", inputSchema: {} }, async () => textOf(core.listProviders()));
   registerMandate(server, core);
   server.registerTool(
@@ -147,7 +147,7 @@ export function serverFor(core: RequesterCore, ens: { readonly resolve?: EnsReso
 export function toolkitServerFor(core: RequesterCore, version: string, ens: { readonly resolve?: EnsResolutionPort } = {}): McpServer {
   const server = new McpServer({ name: "subetha-proof-of-call-requester", version }, { instructions: TOOLKIT_INSTRUCTIONS });
   server.registerTool("list_providers", { title: "List the paid APIs", description: "The paid APIs in SubEtha's witness catalogue (enabled zkTLS-compatible profiles: id, what it returns, price per call), and this requester's spending ceilings. Costs nothing.", inputSchema: {} }, async () => textOf(core.listProviders()));
-  registerResolveWorker(server, ens.resolve);
+  registerResolveWorker(server, ens.resolve, (result) => core.guarded(result));
   registerMandate(server, core);
   server.registerTool(
     "hire_worker",

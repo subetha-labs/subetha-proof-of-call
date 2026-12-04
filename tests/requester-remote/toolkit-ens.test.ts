@@ -18,7 +18,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HireBudget } from "../../agents/requester-mcp/src/budget.js";
 import { RequesterCore, type Provider } from "../../agents/requester-mcp/src/core.js";
 import { serverFor, toolkitServerFor } from "../../agents/requester-mcp/src/tools.js";
-import type { EnsResolutionPort, WorkerConnection } from "../../agents/requester/src/hire-ens.js";
+import type { EnsHireSeam, EnsResolutionPort, WorkerConnection } from "../../agents/requester/src/hire-ens.js";
+import { readHire } from "../../agents/requester/src/hire.js";
 import { signPersonalWithKey } from "../../agents/requester/src/router.js";
 import { WitnessTransport } from "../../agents/requester/src/transport-witness.js";
 import { quoteFirstValues, scriptedBrain } from "../../agents/worker/src/agent.js";
@@ -120,17 +121,24 @@ interface Setup {
   close(): Promise<void>;
 }
 
-async function setupToolkit(options: { readonly local?: boolean; readonly maxTotalAtomic?: bigint } = {}): Promise<Setup> {
-  const opened = HireBudget.open(baseDir);
-  if (!opened.ok) throw new Error("budget");
-  const transportFor = (home: string): WitnessTransport =>
-    new WitnessTransport({ home, witnessOrigin: gateway.origin, access: { principalId: "witness-judge", token: "witness-token" }, signText: async (text) => signPersonalWithKey(world.fundingKey, text), now: world.now, sleep: world.sleep, pollMs: 1_000 });
+const transportFor = (home: string): WitnessTransport =>
+  new WitnessTransport({ home, witnessOrigin: gateway.origin, access: { principalId: "witness-judge", token: "witness-token" }, signText: async (text) => signPersonalWithKey(world.fundingKey, text), now: world.now, sleep: world.sleep, pollMs: 1_000 });
+
+function seamOf(): EnsHireSeam {
   const ens = toolkitEns({}, {}, { router: world.router, lab: world.lab, transportFor, requester: world.payer, resolve, connection: connection(), now: world.now, sleep, idleTimeoutMs: 60_000 });
   if (!ens.ok || ens.seam === undefined) throw new Error("ens seam");
+  return ens.seam;
+}
+
+async function setupToolkit(options: { readonly local?: boolean; readonly maxTotalAtomic?: bigint; readonly providers?: readonly Provider[]; readonly quotesPerMinute?: number } = {}): Promise<Setup> {
+  const opened = HireBudget.open(baseDir);
+  if (!opened.ok) throw new Error("budget");
+  const seam = seamOf();
   const core = new RequesterCore({
+    ...(options.quotesPerMinute === undefined ? {} : { quotesPerMinute: options.quotesPerMinute }),
     router: world.router,
     lab: world.lab,
-    providers: [PROVIDER],
+    providers: options.providers ?? [PROVIDER],
     limits: { maxTotalAtomic: options.maxTotalAtomic ?? 60_000n, maxPerCallAtomic: 20_000n, maxCalls: 6, maxExpiryMinutes: 60 },
     budget: opened.budget,
     baseDir,
@@ -140,7 +148,7 @@ async function setupToolkit(options: { readonly local?: boolean; readonly maxTot
       throw new Error("no local workers");
     },
     transportFor,
-    hireEns: ens.seam,
+    hireEns: seam,
     secrets: ["witness-token"],
     now: world.now,
     sleep,
@@ -255,7 +263,65 @@ describe("toolkit MCP server: hiring by ENS name", () => {
 
     const audited = await t.call("audit_task", { taskId });
     expect(audited).toMatchObject({ taskId, disagreements: 0, hire: { acceptanceValid: true, answerSignatureValid: true, suppliedDigestsMatch: true } });
+
+    // ENS records are written by whoever controls the name: a lookup that would echo a task's secret, or this
+    // process's Router token, is withheld like every other result.
+    current = { ...snapshotOf(worker), agentContext: `hello ${hireInput.taskSecret}` };
+    expect(await t.call("resolve_worker", { name: NAME })).toMatchObject({ error: "withheld" });
+    current = { ...snapshotOf(worker), endpoints: { mcp: `${worker.endpoint}?k=witness-token` } };
+    expect(await t.call("resolve_worker", { name: NAME })).toMatchObject({ error: "withheld" });
     await t.close();
+  });
+
+  it("shutdown stops a running ENS hire at its next safe point; the hire resumes from its record", async () => {
+    const worker = hostWorker("a");
+    current = snapshotOf(worker);
+    const t = await setupToolkit();
+    const mandate = (await t.call("create_mandate", MANDATE)) as { mandateId: string };
+    const hired = await t.core.hireEns({ mandateId: mandate.mandateId, task: "Report the ETH reference price.", name: NAME });
+    if (!hired.ok) throw new Error(hired.error);
+    const taskId = String(hired.value["taskId"]);
+    // The hire has started (the worker is being contacted); shutdown is asked now.
+    await t.client.close();
+    await t.core.shutdown();
+    const home = path.join(baseDir, taskId, "requester-home");
+    expect(t.core.taskStatus(taskId)).toMatchObject({ ok: true, value: { state: "failed", failure: "requester_stopping" } });
+    // Stopped after the signed acceptance and before any request: nothing quoted or paid, nothing marked ended.
+    expect(readHire(home)?.acceptance?.valid).toBe(true);
+    expect(world.router.counts.quote).toBe(0);
+    expect(existsSync(path.join(home, "hire.lock"))).toBe(false);
+    // Resumed from the record (no new resolution): it runs to its end.
+    const before = resolutions;
+    const resumed = await seamOf().run({ home, handoffDir: path.join(baseDir, taskId, "handoff"), trust: "lab-fixture-ca", worker: readHire(home)!.worker as never, instruction: "Report the ETH reference price.", apis: [{ id: PROVIDER.id, description: PROVIDER.description, target: { method: "GET", host: PROVIDER.host, path: PROVIDER.path } }] });
+    expect(resumed.ok && resumed.ended).toBe("done");
+    expect(world.router.counts.purchase).toBe(1);
+    expect(resolutions).toBe(before);
+  });
+
+  it("ENS hires share the requester's quote pacing", async () => {
+    const other: Provider = { ...PROVIDER, id: "eth-other", description: "Another ETH figure", path: "/v1/other" };
+    const gapWith = async (quotesPerMinute: number): Promise<number> => {
+      const worker = hostWorker(`p${quotesPerMinute}`);
+      current = snapshotOf(worker);
+      const times: number[] = [];
+      const quote = world.router.privateQuote.bind(world.router);
+      world.router.privateQuote = async (input) => {
+        times.push(world.clock);
+        return quote(input);
+      };
+      const t = await setupToolkit({ providers: [PROVIDER, other], quotesPerMinute });
+      const mandate = await t.call("create_mandate", { ...MANDATE, allowedApis: ["eth-price", "eth-other"] });
+      const hired = await t.call("hire_worker", { mandateId: mandate["mandateId"], task: "Report both ETH figures.", worker: { kind: "ens", name: NAME } });
+      await t.core.idle();
+      expect(await t.call("task_status", { taskId: hired["taskId"] })).toMatchObject({ state: "done" });
+      world.router.privateQuote = quote;
+      await t.close();
+      expect(times).toHaveLength(2);
+      return times[1]! - times[0]!;
+    };
+    expect(await gapWith(3)).toBeLessThan(61_000);
+    rmSync(baseDir, { recursive: true, force: true });
+    expect(await gapWith(1)).toBeGreaterThanOrEqual(61_000);
   });
 
   it("an ENS address that is not the worker's key: the task fails worker_not_authenticated, nothing quoted or paid", async () => {

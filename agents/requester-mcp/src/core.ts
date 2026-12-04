@@ -299,6 +299,11 @@ export class RequesterCore {
     return result;
   }
 
+  /** The same last check for a result built outside the core (`resolve_worker`: the ENS records are untrusted text). */
+  guarded<T>(result: Result<T>): Result<T> {
+    return this.#guard(result);
+  }
+
   #id(prefix: string): string {
     return `${prefix}-${(this.#deps.newId ?? (() => randomBytes(6).toString("hex")))()}`;
   }
@@ -537,7 +542,9 @@ export class RequesterCore {
     }
     task.state = "running";
     try {
-      const result = await seam.run({ home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, worker: ens.snapshot, instruction: task.instruction, apis: ens.apis });
+      // Shutdown stops the hire at its next safe point (a reserved call is finished first); quotes share the pacing
+      // of local hires.
+      const result = await seam.run({ home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, worker: ens.snapshot, instruction: task.instruction, apis: ens.apis, shouldStop: () => this.#stopping, beforeCall: () => this.#paceQuote() });
       if (!result.ok) {
         task.state = "failed";
         task.failure = result.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);

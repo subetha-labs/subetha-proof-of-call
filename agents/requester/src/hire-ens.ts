@@ -223,6 +223,10 @@ export interface EnsSeamRun {
   readonly worker: EnsWorker;
   readonly instruction: string;
   readonly apis: readonly HireApi[];
+  /** The core's shutdown flag (`HireDeps.shouldStop`). */
+  readonly shouldStop?: () => boolean;
+  /** The core's shared quote pacing (`HireDeps.beforeCall`). */
+  readonly beforeCall?: () => Promise<void>;
 }
 
 export interface EnsHireSeam {
@@ -242,7 +246,7 @@ export function ensHireSeam(deps: EnsSeamDeps): EnsHireSeam {
     resolve: (name) => resolveForHire(resolve, name, connection ?? {}),
     run: (run) =>
       hireEns(
-        { ...hireDeps, resolve, ...(connection === undefined ? {} : { connection }), transport: transportFor(run.home) },
+        { ...hireDeps, resolve, ...(connection === undefined ? {} : { connection }), transport: transportFor(run.home), ...(run.shouldStop === undefined ? {} : { shouldStop: run.shouldStop }), ...(run.beforeCall === undefined ? {} : { beforeCall: run.beforeCall }) },
         { home: run.home, handoffDir: run.handoffDir, trust: run.trust, requester, name: run.worker.ensName, resolved: run.worker, instruction: run.instruction, apis: run.apis, ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }) },
       ),
   };
