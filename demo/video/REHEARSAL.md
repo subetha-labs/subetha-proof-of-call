@@ -74,6 +74,10 @@ Spent in this take: 0.022 test USDC by the requester (calls 3 and 4 of the 6 in 
 
 Times from the reliability runs of the same day ([../RELIABILITY.md](../RELIABILITY.md), `evidence/reliability-20261204.json`): the longest single step seen was 7.7 s. Plan for 8 s per step; every terminal scene is longer than that.
 
+## After the demo Router's change of facilitator (2026-12-04, about 06:30 UTC)
+
+The demo Router was restarted to settle inbound payments through the own EVM facilitator, with a higher lifetime limit (see [../RELIABILITY.md](../RELIABILITY.md)). With the facilitator URL loaded from a private file, the live preflight for the own provider printed `GO` on all seven checks, `preflight: GO` and `"ok":true`, and exited 0. No paid take was run with these video commands after the change; the launcher runs after the change are recorded in `evidence/README.md`.
+
 ## Not rehearsed yet
 
 - The live `node buy.mjs buy` of scene H1 (a purchase on the public Router). Its record is the example-client run in `evidence/README.md` (router 200 in about 4.5 s).

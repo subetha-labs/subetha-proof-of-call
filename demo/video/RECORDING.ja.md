@@ -61,11 +61,13 @@ export DEMO_UPSTREAM_PAY_TO=0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1
 export DEMO_UPSTREAM_MAX=10000
 export DEMO_PER_CALL_MAX=11000
 export DEMO_TOTAL_MAX=30000
-export DEMO_INBOUND_FACILITATOR_URL=https://facilitator.payai.network
 export DEMO_ROUTER_OUTBOUND_ADDRESS=0x8763Ce96FFacE4C7A92D40B049704632785b2b19
+. <受信の facilitator の URL を export する非公開のファイル>
 ```
 
-下の 5 行は、録画の前の確認（preflight）が読む値。
+上限の 3 行と下の 2 行は、録画の前の確認（preflight）が読む値。
+
+**最後の行に注意。** デモ用の Router は、受信の決済に自前の facilitator を使う。その URL（`DEMO_INBOUND_FACILITATOR_URL`）には呼び出し用の token が入っているので、値をこのファイルに直接書かない。token をファイルから読み込む非公開のファイル（Router の作業ツリーにある）を、上のように読み込むだけにする。録画する端末でこの変数を手で打たない。`env`・`echo`・`set -x` で映さない。この行を省くと、preflight の facilitator の確認が「未確認」になるだけで、ほかは動く。
 
 ### 動作の確認
 
