@@ -81,14 +81,25 @@
     var result = run.result;
     if (!result) { box.hidden = true; return; }
     box.hidden = false;
-    box.appendChild(el("p", "headline " + result.outcome, result.headline));
     var known = result.payment || (result.paid ? "unknown" : "none");
+    // The same marks as on the front page and in the reports, one fixed meaning each. None says an answer is right.
+    var marks = el("p", "marks");
+    if (result.outcome === "refused_before_payment") marks.appendChild(el("span", "badge refusedmark", "REFUSED BEFORE PAYMENT"));
+    else {
+      if (known === "settlement_confirmed") marks.appendChild(el("span", "badge paid", "PAYMENT RECORDED"));
+      else if (known === "signed") marks.appendChild(el("span", "badge paid", "PAYMENT SIGNED"));
+      else if (known === "unknown") marks.appendChild(el("span", "badge none", "PAYMENT STATUS UNKNOWN"));
+      if (result.outcome === "verified") marks.appendChild(el("span", "badge pass", "CALL VERIFIED"));
+      else if (result.outcome === "not_verified") marks.appendChild(el("span", "badge fail", "CALL NOT VERIFIED"));
+    }
+    if (marks.firstChild) box.appendChild(marks);
+    box.appendChild(el("p", "headline " + result.outcome, result.headline));
     // What is said about the requester's payment follows result.payment, never the outcome alone.
     var NOT_VERIFIED = {
-      none: "Nothing shows that the API was called, so the call is not accepted. The requester signed no payment.",
-      signed: "The requester signed a payment for the Router (no transaction reference was obtained for it), but nothing shows that the API was called, so the call is not accepted. The amount counts against the budget.",
-      settlement_confirmed: "The requester's payment to the Router was settled, but nothing shows that the API was called, so the call is not accepted. The amount counts against the budget.",
-      unknown: "Nothing shows that the API was called, so the call is not accepted. Whether the requester's payment went through could not be established; the amount stays counted against the budget."
+      none: "Nothing shows that the API was called, so the call remains unverified. The requester signed no payment.",
+      signed: "The requester signed a payment for the Router (no transaction reference was obtained for it), but nothing shows that the API was called, so the call remains unverified. The amount counts against the budget.",
+      settlement_confirmed: "The requester's payment to the Router was settled, but nothing shows that the API was called, so the call remains unverified. The amount counts against the budget.",
+      unknown: "Nothing shows that the API was called, so the call remains unverified. Whether the requester's payment went through could not be established; the amount stays counted against the budget."
     };
     var lines = {
       refused_before_payment: "The requester compared the API the worker asked for with the mandate and refused. It signed nothing, asked the Router for nothing, and no funds moved.",
@@ -108,6 +119,8 @@
       unknown: "unknown: the run broke before this could be established; the amount stays counted as spent"
     };
     box.appendChild(el("p", null, lines[result.outcome] || ""));
+    if (result.outcome === "verified") box.appendChild(el("p", "limit-line", "This says the call happened. It does not say the worker's report is right."));
+    if (result.outcome === "not_verified") box.appendChild(el("p", "limit-line", "This says nothing shows the call happened. It does not say the worker's report is wrong."));
     if (result.reason) { var reason = el("p", "meta", "Recorded reason: "); reason.appendChild(el("code", null, result.reason)); box.appendChild(reason); }
     if (result.routerChecks && result.requesterChecks) {
       var grid = el("div", "checks");

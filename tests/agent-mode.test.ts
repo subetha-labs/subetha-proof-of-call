@@ -647,7 +647,7 @@ describe("the task report page", () => {
     expect(html.includes("<img src=x>")).toBe(false);
     expect(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;")).toBe(true);
     expect(html.includes("QUOTE MATCHED")).toBe(true);
-    expect(html.includes("NOT BACKED")).toBe(true);
+    expect(html.includes("QUOTE NOT MATCHED")).toBe(true);
     expect(html.includes("data.markPx")).toBe(true);
     expect(html.includes("1 of 2 submitted quotes matched proven API responses")).toBe(true);
     expect(html.includes("Not checked:")).toBe(true);

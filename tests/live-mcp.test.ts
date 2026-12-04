@@ -344,7 +344,7 @@ describe("a visitor's own agent as the worker, over MCP", () => {
     expect(report.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(html).toContain("2 of 3 submitted quotes matched proven API responses");
     expect(html).toContain("Not checked:");
-    expect(html.includes("NOT BACKED")).toBe(true);
+    expect(html.includes("QUOTE NOT MATCHED")).toBe(true);
     expect(readdirSync(path.join(root, "agent-work"))).toEqual([]);
     for (const secret of Object.values(CANARY).filter((value) => value !== CANARY.response)) {
       for (const text of [begun.text, eth.text, refused.text, sol.text, finished.text, html, JSON.stringify(record)]) expect(text.includes(secret)).toBe(false);

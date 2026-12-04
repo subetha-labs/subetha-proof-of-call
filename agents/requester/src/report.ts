@@ -314,6 +314,7 @@ function verdictCard(verdict: unknown): string {
 
   return `<section class="card ${verified ? "ok" : "bad"}">
 <p class="kicker">${title}</p>
+<p class="marks">${MARK_PAYMENT_RECORDED}${verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}</p>
 <h3>${headline}</h3>
 ${lead}
 <div class="cols">
@@ -334,6 +335,7 @@ ${responseSha === undefined ? "" : infoRow("Proven response", `${responseBytes =
 function refusedCard(event: ReportEvent): string {
   return `<section class="card refused">
 <p class="kicker">Before any call</p>
+<p class="marks">${MARK_REFUSED}</p>
 <h3><span class="state">Refused before any payment</span></h3>
 <p>${reasonText(event.reason)}</p>
 <p>${event.api === undefined ? "" : `Asked for: <code>${e(event.api)}</code>. `}The requester signed nothing and no funds moved.</p>
@@ -358,8 +360,8 @@ function timelineRow(event: ReportEvent): string {
   const detail =
     event.type === "call_verdict"
       ? event.verified === true
-        ? '<span class="badge pass">VERIFIED</span>'
-        : '<span class="badge fail">NOT VERIFIED</span>'
+        ? MARK_CALL_VERIFIED
+        : MARK_CALL_NOT_VERIFIED
       : event.type === "call_refused"
         ? `<code>${e(event.reason)}</code>`
         : event.type === "call_purchase"
@@ -372,52 +374,73 @@ function bar(label: string, valueText: string, width: number, tone: string): str
   return `<div class="meter"><div class="meter-head"><span>${label}</span><span>${valueText}</span></div><div class="track"><div class="fill ${tone}" style="width:${width.toFixed(1)}%"></div></div></div>`;
 }
 
+/** The line at the top of every report page: the product's name and descriptor, as on the demo page. */
+export const BRAND_BAR = '<p class="brandbar"><strong>SubEtha Proof of Call</strong><span>Receipts for paid API calls.</span></p>';
+/**
+ * The marks every page uses, with one fixed meaning each. None of them says an answer is right, so none is green:
+ * "Call verified" is the blue stamp, "Quote matched" the teal underline, "not verified / not matched" amber and
+ * dashed, "not checked / not evaluated" a neutral dashed outline. Text and border shape carry the meaning, not colour.
+ */
+export const MARK_CALL_VERIFIED = '<span class="badge pass">CALL VERIFIED</span>';
+export const MARK_CALL_NOT_VERIFIED = '<span class="badge fail">CALL NOT VERIFIED</span>';
+export const MARK_PAYMENT_RECORDED = '<span class="badge paid">PAYMENT RECORDED</span>';
+export const MARK_REFUSED = '<span class="badge refusedmark">REFUSED BEFORE PAYMENT</span>';
+export const MARK_NOT_CHECKED = '<span class="badge none">NOT CHECKED</span>';
+
 /** The page style, shared with the task report of agent mode. */
 export const STYLE = `
-:root{color-scheme:light}
+:root{color-scheme:light;--paper:#f6f3ec;--surface:#fffdf8;--ink:#14161a;--ink2:#454a53;--ink3:#6b717b;--rule:#d8d2c3;--rule2:#b9b2a0;--call:#1b3a9c;--call-tint:#e8ecfa;--quote:#0a655e;--quote-tint:#dff1ee;--warn:#8a4a00;--warn-tint:#fbefdc;--slate:#39424f;--serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,ui-serif,serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
 *{box-sizing:border-box}
-body{margin:0;background:#f6f7f9;color:#14181f;font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
-main{max-width:1040px;margin:0 auto;padding:40px 28px 72px}
-h1{font-size:40px;line-height:1.15;margin:0 0 8px;letter-spacing:-.01em}
-h2{font-size:26px;margin:48px 0 16px}
-h3{font-size:26px;line-height:1.25;margin:4px 0 12px}
-h4{font-size:16px;text-transform:uppercase;letter-spacing:.06em;color:#4a5361;margin:20px 0 8px}
+body{margin:0;background:var(--paper);color:var(--ink);font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,system-ui,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:0 28px 72px}
+.brandbar{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;border-bottom:1px solid var(--rule);padding:16px 0 14px;margin:0 0 44px;font-size:16px}
+.brandbar strong{letter-spacing:.01em}
+.brandbar span{font-family:var(--mono);font-size:13px;color:var(--ink2)}
+h1{font-family:var(--serif);font-weight:600;font-size:46px;line-height:1.08;margin:0 0 10px;letter-spacing:-.015em}
+h2{font-family:var(--serif);font-weight:600;font-size:30px;line-height:1.12;margin:56px 0 16px;letter-spacing:-.01em}
+h3{font-family:var(--serif);font-weight:600;font-size:26px;line-height:1.25;margin:8px 0 12px}
+h4{font-family:var(--mono);font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.12em;color:var(--ink3);margin:22px 0 8px}
 p{margin:0 0 12px}
-code{font:0.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#eceff3;padding:1px 6px;border-radius:4px;overflow-wrap:anywhere}
-a{color:#0b4fbf}
-.sub{font-size:20px;color:#3a4350;margin:0}
-.dim{color:#5b6472;font-size:.9em}
-.panel,.card{background:#fff;border:1px solid #d9dee6;border-radius:12px;padding:24px 28px;margin:0 0 20px}
-.card{border-left-width:8px}
-.card.ok{border-left-color:#1f7a3d}
-.card.bad{border-left-color:#b42318}
-.card.refused{border-left-color:#8a5a00}
-.card.pending{border-left-color:#5b6472}
-.kicker{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:#4a5361;margin:0}
-.ok .state{color:#1f7a3d}.bad .state{color:#b42318}.refused .state{color:#8a5a00}.pending .state{color:#3a4350}
+code{font:0.86em var(--mono);background:#f1eee5;padding:1px 6px;border-radius:3px;overflow-wrap:anywhere}
+a{color:var(--call);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--call);outline-offset:2px;border-radius:3px}
+.sub{font-size:20px;color:var(--ink2);margin:0;max-width:44em}
+.dim{color:var(--ink3);font-size:.9em}
+.panel,.card{background:var(--surface);border:1px solid var(--rule2);border-radius:6px;padding:24px 28px;margin:0 0 20px}
+.card{border-left-width:6px}
+.card.ok{border-left-color:var(--call)}
+.card.bad{border-left-color:var(--warn);border-left-style:dashed}
+.card.refused{border-left-color:var(--slate)}
+.card.pending{border-left-color:var(--ink3)}
+.kicker{font-family:var(--mono);font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:var(--ink3);margin:0}
+.ok .state{color:var(--call)}.bad .state{color:var(--warn)}.refused .state{color:var(--slate)}.pending .state{color:var(--ink2)}
+.marks{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 14px}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:8px 32px}
 table{border-collapse:collapse;width:100%}
-.checks td{padding:8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.checks td{padding:8px 0;border-top:1px solid var(--rule);vertical-align:top}
 .checks .result{text-align:right;width:92px}
 .checks .result.wide{width:170px}
-.badge.none{color:#4a5361;border-color:#8a93a1;background:#eef0f3}
 .facts{margin-top:20px}
-.facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid #e6e9ee}
-.facts td{padding:8px 0;border-top:1px solid #e6e9ee}
-.badge{display:inline-block;font-size:14px;font-weight:700;letter-spacing:.05em;padding:2px 10px;border-radius:999px;border:2px solid}
-.badge.pass{color:#1f7a3d;border-color:#1f7a3d;background:#eaf6ee}
-.badge.fail{color:#b42318;border-color:#b42318;background:#fdecea}
+.facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid var(--rule)}
+.facts td{padding:8px 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}
+.badge{display:inline-block;font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;padding:4px 9px 3px;border-radius:3px;border:2px solid currentColor;line-height:1.2;white-space:nowrap}
+.badge.pass{color:var(--call);background:var(--call-tint)}
+.badge.fail{color:var(--warn);background:var(--warn-tint);border-style:dashed}
+.badge.none{color:var(--ink3);border:1px dashed var(--ink3);font-weight:600}
+.badge.paid{color:var(--ink2);border-width:1px;font-weight:600}
+.badge.quote{color:var(--quote);background:var(--quote-tint);border-width:0 0 3px;border-radius:2px}
+.badge.refusedmark{color:#fff;background:var(--slate);border-color:var(--slate)}
 .meter{margin:0 0 18px}
-.meter-head{display:flex;justify-content:space-between;gap:16px;font-weight:600;margin-bottom:6px}
-.track{height:18px;background:#e6e9ee;border-radius:9px;overflow:hidden}
-.fill{height:100%}.fill.spend{background:#0b4fbf}.fill.good{background:#1f7a3d}
-.proof{border-left:8px solid #0b4fbf}
-.timeline td{padding:8px 12px 8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.meter-head{display:flex;justify-content:space-between;gap:16px;font-weight:600;margin-bottom:6px;flex-wrap:wrap}
+.track{height:14px;background:#e9e4d7;border-radius:2px;overflow:hidden}
+.fill{height:100%}.fill.spend{background:var(--ink)}.fill.good{background:var(--call)}
+.proof{border-left:6px solid var(--ink)}
+.timeline td{padding:8px 12px 8px 0;border-top:1px solid var(--rule);vertical-align:top}
 .timeline .time{white-space:nowrap;font-variant-numeric:tabular-nums}
 .call{font-weight:600;white-space:nowrap}
 ul{margin:0;padding-left:22px}
-footer{margin-top:40px;color:#5b6472;font-size:15px}
-@media (max-width:760px){body{font-size:16px}h1{font-size:30px}h3{font-size:22px}.cols{grid-template-columns:1fr}.facts th{width:auto;display:block;border-top:1px solid #e6e9ee;padding-bottom:0}.facts td{display:block;border-top:0}}
+footer{margin-top:40px;color:var(--ink3);font-size:15px}
+@media (max-width:760px){body{font-size:16px}main{padding:0 18px 56px}h1{font-size:32px}h2{font-size:24px}h3{font-size:21px}.cols{grid-template-columns:1fr}.panel,.card{padding:20px 18px}.facts th{width:auto;display:block;padding-bottom:0}.facts td{display:block;border-top:0}table.history,table.history tbody,table.history tr,table.history td{display:block}table.history th{display:none}table.history tr{border-top:1px solid var(--rule);padding:10px 0}table.history td{border-top:0;padding:3px 0}table.timeline,table.timeline tbody{display:block}table.timeline tr{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;border-top:1px solid var(--rule);padding:8px 0}table.timeline td{border-top:0;padding:0}table.timeline td:empty{display:none}}
 `;
 
 /** Renders the whole page. */
@@ -441,6 +464,7 @@ export function renderReport(input: ReportInput): string {
 </head>
 <body>
 <main>
+${BRAND_BAR}
 <header>
 <h1>Proof of Call report</h1>
 <p class="sub">A requester agent hired a worker agent, named the paid API it must use and set a budget. This is what happened${input.taskId === undefined ? "" : `, task <code>${e(input.taskId)}</code>`}.</p>

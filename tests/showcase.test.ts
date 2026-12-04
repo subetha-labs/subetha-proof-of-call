@@ -60,7 +60,7 @@ describe("pinned showcase records", () => {
     const html = readFileSync(path.join(showcase, slug, "report.html"), "utf8");
     expect(forbiddenIn(json)).toBeUndefined();
     expect(forbiddenIn(html)).toBeUndefined();
-    expect(html).toBe(renderTaskReport({ mandate: record.mandate, verdict: record.verdict, instruction: record.instruction, trace: record.trace, brain: record.worker }));
+    expect(html).toBe(renderTaskReport({ mandate: record.mandate, verdict: record.verdict, instruction: record.instruction, trace: record.trace, brain: record.worker, ...(record.annotations === undefined ? {} : { annotations: record.annotations.map((note) => ({ claimIndex: note.claimIndex, text: note.text })) }) }));
     expect(readFileSync(path.join(showcase, slug, "README.md"), "utf8")).toBe(readmeOf(record));
     // Only verified calls carry a response, and every transaction reference is a transaction hash.
     for (const response of record.responses) expect(record.verdict.calls.find((call) => call.callNumber === response.callNumber)?.verified).toBe(true);

@@ -2,19 +2,27 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import type { ClaimStatus, Mandate, TaskVerdict } from "../../../packages/protocol/src/index.js";
-import { escapeHtml, FEE_NOTE, formatUnits6, partiesPanel, percent, STYLE, type ReportParties } from "./report.js";
+import { BRAND_BAR, escapeHtml, FEE_NOTE, formatUnits6, MARK_CALL_NOT_VERIFIED, MARK_CALL_VERIFIED, MARK_NOT_CHECKED, MARK_PAYMENT_RECORDED, MARK_REFUSED, partiesPanel, percent, STYLE, type ReportParties } from "./report.js";
 
 /**
- * The page of an agent-mode task (specs/agent-mode.md): the task, the worker's answer with every claim marked, the
- * history of paid calls with a verdict each, the requests refused before payment, and the budget. One static HTML
- * file: no script, no network request. Every value is escaped; the answer, the claims and the trace are the worker's
- * text and are labelled as such.
+ * The page of an agent-mode task (specs/agent-mode.md, specs/demo-concept.md). The answer and its evidence come
+ * first: the worker's words with every matched quote marked in place, then one block per submitted quote (where the
+ * value was found, which call, what that call cost, its transactions), then the paid calls from the requester's
+ * ledger, the requests refused before payment, the budget, and the mandate last. One static HTML file: no script, no
+ * network request. Every value is escaped; the answer, the claims and the trace are the worker's text and are labelled
+ * as such. No mark on the page says an answer is right.
  */
 
 const EXPLORER_TX = "https://sepolia.basescan.org/tx/";
 const BASE_SEPOLIA = "eip155:84532";
 const BASE_SEPOLIA_USDC = "0x036cbd53842c5426634e7929541ec2318f3dcf7e";
 const e = (value: unknown): string => escapeHtml(String(value));
+
+/** A note of whoever arranged a demonstration about one claim (by position in `verdict.claims`). Not the requester's. */
+export interface ClaimAnnotation {
+  readonly claimIndex: number;
+  readonly text: string;
+}
 
 export interface TaskReportInput {
   readonly mandate: Mandate;
@@ -26,6 +34,8 @@ export interface TaskReportInput {
   readonly brain?: string;
   /** Public addresses of the parties, when the operator of the run states them. */
   readonly parties?: ReportParties;
+  /** Notes of the demonstrator about single claims (pinned showcase records only). Shown as such. */
+  readonly annotations?: readonly ClaimAnnotation[];
 }
 
 /** The worker's trace lines, bounded. Unreadable lines are dropped. */
@@ -50,13 +60,13 @@ export function readTrace(handoffDir: string): string[] {
 
 const CLAIM_TEXT: Readonly<Record<ClaimStatus, string>> = {
   backed: "The quote matched a proven response",
-  call_unknown: "Not backed: the requester paid for no such call",
-  call_not_verified: "Not backed: that call was not verified",
-  quote_too_weak: "Not backed: the quote is too short or too common to point at one value",
-  response_not_json: "Not backed: the response is not JSON, and only a whole JSON value can back a quote",
-  response_too_complex: "Not backed: the response is too deeply nested or too large to be read value by value",
-  quote_not_in_response: "Not backed: the quoted value is not in the response the requester decrypted",
-  quote_not_in_claim: "Not backed: the claim does not contain the value it quotes",
+  call_unknown: "Not matched: the requester paid for no such call",
+  call_not_verified: "Not matched: that call was not verified",
+  quote_too_weak: "Not matched: the quote is too short or too common to point at one value",
+  response_not_json: "Not matched: the response is not JSON, and only a whole JSON value can match a quote",
+  response_too_complex: "Not matched: the response is too deeply nested or too large to be read value by value",
+  quote_not_in_response: "Not matched: the quoted value is not in the response the requester decrypted",
+  quote_not_in_claim: "Not matched: the claim does not contain the value it quotes",
 };
 
 const REASONS: Readonly<Record<string, string>> = {
@@ -75,25 +85,89 @@ const REASONS: Readonly<Record<string, string>> = {
 const reasonText = (reason: string | null): string => (reason === null ? "" : `${REASONS[reason] ?? "See the recorded reason."} <span class="dim">Recorded reason: <code>${e(reason)}</code></span>`);
 
 function txLink(ref: string | undefined, isBaseSepolia: boolean): string {
-  if (ref === undefined) return '<span class="dim">none</span>';
+  if (ref === undefined) return '<span class="dim">none recorded</span>';
   if (!isBaseSepolia || !/^0x[0-9a-f]{64}$/.test(ref)) return `<code>${e(ref)}</code>`;
-  return `<a href="${EXPLORER_TX}${ref}"><code>${ref.slice(0, 10)}…${ref.slice(-4)}</code></a>`;
+  return `<a href="${EXPLORER_TX}${ref}" rel="noopener noreferrer"><code>${ref.slice(0, 10)}…${ref.slice(-6)}</code></a>`;
 }
 
 const TASK_STYLE = `
-.answer{font-size:22px;line-height:1.45;margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
-.claims td{padding:12px 0;border-top:1px solid #e6e9ee;vertical-align:top}
-.claims .mark{width:150px;padding-right:16px}
-.badge.warn{color:#8a5a00;border-color:#8a5a00;background:#fdf3dc}
-.history th{text-align:left;font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:#4a5361;padding:0 12px 8px 0}
-.history td{padding:12px 12px 12px 0;border-top:1px solid #e6e9ee;vertical-align:top}
-.trace{font-size:16px;color:#3a4350;margin:0;padding-left:22px}
-.grade{font-size:26px;font-weight:700;margin:0 0 6px}
-.grade.all_matched{color:#1f7a3d}.grade.some_matched{color:#8a5a00}.grade.none_matched{color:#b42318}
-.limits{border:2px solid #8a5a00;background:#fdf3dc;border-radius:10px;padding:14px 18px;margin:14px 0}
-.limits p{margin:0 0 6px}.limits ul{margin:0;padding-left:22px}
-.unchecked li{margin:0 0 6px}
+.answer{font-family:var(--serif);font-size:25px;line-height:1.6;margin:0 0 6px;padding-left:18px;border-left:3px solid var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.answer a.q{font-family:var(--mono);font-size:.84em;font-weight:600;color:var(--quote);background:var(--quote-tint);border-bottom:3px solid var(--quote);border-radius:3px 3px 0 0;padding:1px 6px 0;text-decoration:none}
+.answer a.q:hover{background:#c9e7e2}
+.answer .unq{color:var(--ink2);border-bottom:2px dashed var(--ink3)}
+.key{font-size:14px;color:var(--ink3);margin:14px 0 0;display:flex;gap:8px 18px;flex-wrap:wrap;align-items:center}
+.key i{display:inline-block;width:22px;border-bottom:3px solid var(--quote);margin-right:6px;vertical-align:middle}
+.key i.plain{border-bottom:2px dashed var(--ink3)}
+.task{font-family:var(--serif);font-size:22px;line-height:1.45;margin:0 0 10px;font-style:italic}
+.grade{font-family:var(--serif);font-size:28px;font-weight:600;line-height:1.2;margin:0 0 6px}
+.limits{border:1px solid var(--warn);border-left-width:5px;background:var(--warn-tint);border-radius:4px;padding:14px 18px;margin:18px 0}
+.limits p{margin:0 0 6px}
+.claim{border:1px solid var(--rule2);border-radius:6px;background:#fffefb;padding:18px 20px;margin:0 0 14px;scroll-margin-top:16px}
+.claim:target{outline:3px solid var(--quote);outline-offset:2px}
+.claim .value{font-family:var(--mono);font-size:30px;font-weight:700;line-height:1.1;margin:0 0 6px;color:var(--quote);overflow-wrap:anywhere}
+.claim.unmatched .value{color:var(--warn)}
+.claim .said{margin:0 0 12px;color:var(--ink2)}
+.statuses{display:grid;gap:10px;margin:0 0 6px}
+.status{display:grid;grid-template-columns:178px 1fr;gap:14px;align-items:start}
+.status p{margin:0;font-size:.92em;color:var(--ink2);overflow-wrap:anywhere}
+.status .badge{justify-self:start}
+.demo-note{border:1px solid var(--warn);border-left-width:5px;background:var(--warn-tint);border-radius:4px;padding:10px 14px;margin:0 0 12px}
+.demo-note p{margin:0;font-size:.92em}
+.demo-note .kicker{color:var(--warn);font-weight:700;margin-bottom:4px}
+.history th{text-align:left;font-family:var(--mono);font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.1em;color:var(--ink3);padding:0 12px 8px 0}
+.history td{padding:12px 12px 12px 0;border-top:1px solid var(--rule);vertical-align:top}
+.history a code,.facts a code{white-space:nowrap}
+.trace{font-size:16px;color:var(--ink2);margin:0;padding-left:22px}
+.unchecked li{margin:0 0 8px}
+@media (max-width:760px){.answer{font-size:20px}.grade{font-size:23px}.status{grid-template-columns:1fr;gap:6px}.claim .value{font-size:24px}}
 `;
+
+interface Range {
+  readonly at: number;
+  readonly end: number;
+  readonly html: (text: string) => string;
+}
+
+/**
+ * The answer with the matched quotes marked in place and the sentences without a matched quote underlined. A quote is
+ * marked only where it stands as a whole value (not the head or tail of a longer number), once per claim, and links
+ * to that claim's block below. Everything is escaped piece by piece.
+ */
+export function markAnswer(answer: string, verdict: TaskVerdict): string {
+  const ranges: Range[] = [];
+  const free = (at: number, end: number): boolean => !ranges.some((range) => at < range.end && end > range.at);
+  verdict.claims.forEach((claim, index) => {
+    if (claim.status !== "backed" || claim.quote === "") return;
+    let from = 0;
+    for (;;) {
+      const at = answer.indexOf(claim.quote, from);
+      if (at === -1) return;
+      const end = at + claim.quote.length;
+      const whole = !/[0-9.]/.test(answer.charAt(at - 1) || " ") && !/[0-9]/.test(answer.charAt(end) || " ");
+      if (whole && free(at, end)) {
+        ranges.push({ at, end, html: (text) => `<a class="q" href="#claim-${index + 1}">${e(text)}</a>` });
+        return;
+      }
+      from = at + 1;
+    }
+  });
+  const quoteRanges = [...ranges];
+  for (const sentence of verdict.uncheckedSentences) {
+    if (sentence === "") continue;
+    const at = answer.indexOf(sentence);
+    if (at === -1) continue;
+    const end = at + sentence.length;
+    if (!quoteRanges.some((range) => at < range.end && end > range.at) && free(at, end)) ranges.push({ at, end, html: (text) => `<span class="unq">${e(text)}</span>` });
+  }
+  ranges.sort((left, right) => left.at - right.at);
+  let out = "";
+  let cursor = 0;
+  for (const range of ranges) {
+    out += e(answer.slice(cursor, range.at)) + range.html(answer.slice(range.at, range.end));
+    cursor = range.end;
+  }
+  return out + e(answer.slice(cursor));
+}
 
 export function renderTaskReport(input: TaskReportInput): string {
   const { mandate, verdict } = input;
@@ -117,31 +191,54 @@ export function renderTaskReport(input: TaskReportInput): string {
   const unchecked =
     !verdict.answer.present || verdict.uncheckedSentences.length === 0
       ? ""
-      : `<h4>Sentences of the answer with no matched quote</h4><ul class="unchecked">${verdict.uncheckedSentences.map((sentence) => `<li><span class="badge warn">NOT CHECKED</span> ${e(sentence)}</li>`).join("")}</ul>`;
+      : `<h4>Sentences of the answer with no matched quote</h4><ul class="unchecked">${verdict.uncheckedSentences.map((sentence) => `<li>${MARK_NOT_CHECKED} ${e(sentence)}</li>`).join("")}</ul>`;
+  const callOf = (callNumber: number): TaskVerdict["calls"][number] | undefined => verdict.calls.find((call) => call.callNumber === callNumber);
+  const notes = new Map<number, string>((input.annotations ?? []).map((note) => [note.claimIndex, note.text]));
   const claims =
     verdict.claims.length === 0
-      ? '<p class="dim">The worker listed no claim.</p>'
-      : `<table class="claims">${verdict.claims
-          .map((claim) => {
-            const ok = claim.status === "backed";
-            const where = ok ? ` at <code>${claim.where.map(e).join("</code>, <code>")}</code>` : "";
-            return `<tr><td class="mark"><span class="badge ${ok ? "pass" : "fail"}">${ok ? "QUOTE MATCHED" : "NOT BACKED"}</span></td><td>${e(claim.text)}<br><span class="dim">${e(CLAIM_TEXT[claim.status])}. Quoted value <code>${e(claim.quote)}</code>, call ${e(claim.callNumber)}${where}.</span></td></tr>`;
+      ? '<p class="dim">The worker submitted no quote.</p>'
+      : verdict.claims
+          .map((claim, index) => {
+            const matched = claim.status === "backed";
+            const call = callOf(claim.callNumber);
+            const where = matched ? `Found as a whole value at <code>${claim.where.map(e).join("</code>, <code>")}</code> in the response of call ${e(claim.callNumber)}.` : `${e(CLAIM_TEXT[claim.status])}.`;
+            const callLine =
+              call === undefined
+                ? `<div class="status"><span class="badge none">NO SUCH PAID CALL</span><p>The requester's ledger has no call ${e(claim.callNumber)}.</p></div>`
+                : `<div class="status">${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}<p>Call ${e(call.callNumber)}: <code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.verified ? ", witnessed by the Router's Verifier; the requester decrypted the response itself." : `. ${reasonText(call.unverifiedReason)}`}</p></div>`;
+            const note = notes.get(index);
+            const facts =
+              call === undefined
+                ? ""
+                : `<table class="facts"><tr><th scope="row">Recorded cost of call ${e(call.callNumber)}</th><td>${money(call.total)} <span class="dim">(the whole call, not this value)</span></td></tr><tr><th scope="row">Requester → Router</th><td>${txLink(call.inboundTxRef, isBase)}</td></tr><tr><th scope="row">Router's credential → API</th><td>${txLink(call.outboundTxRef, isBase)}</td></tr></table>`;
+            return `<section class="claim${matched ? "" : " unmatched"}" id="claim-${index + 1}">
+<p class="kicker">Submitted quote ${index + 1}</p>
+<p class="value">${e(claim.quote)}</p>
+<p class="said">In the worker's sentence: “${e(claim.text)}”</p>
+${note === undefined ? "" : `<div class="demo-note"><p class="kicker">Note from the demonstration</p><p>${e(note)}</p></div>`}
+<div class="statuses">
+<div class="status"><span class="badge ${matched ? "quote" : "fail"}">${matched ? "QUOTE MATCHED" : "QUOTE NOT MATCHED"}</span><p>${where}</p></div>
+${callLine}
+<div class="status">${MARK_NOT_CHECKED}<p>Sentence meaning and reasoning not checked.</p></div>
+</div>
+${facts}
+</section>`;
           })
-          .join("")}</table>`;
-  const numbers = verdict.unbackedNumbers.length === 0 ? "" : `<p><span class="badge warn">CHECK</span> Numbers written in the answer that appear in no proven response: ${verdict.unbackedNumbers.map((value) => `<code>${e(value)}</code>`).join(", ")}.</p>`;
+          .join("\n");
+  const numbers = verdict.unbackedNumbers.length === 0 ? "" : `<p><span class="badge fail">CHECK</span> Numbers written in the answer that appear in no proven response: ${verdict.unbackedNumbers.map((value) => `<code>${e(value)}</code>`).join(", ")}.</p>`;
   const history =
     verdict.calls.length === 0
       ? '<p class="dim">The requester paid for no call.</p>'
-      : `<table class="history"><tr><th>Call</th><th>API</th><th>zkTLS verdict</th><th>Paid</th><th>Requester → Router</th><th>Router's credential → API</th></tr>${verdict.calls
+      : `<table class="history"><tr><th>Call</th><th>API</th><th>Evidence</th><th>Paid</th><th>Requester → Router</th><th>Router's credential → API</th></tr>${verdict.calls
           .map(
             (call) =>
-              `<tr><td class="call">${e(call.callNumber)}</td><td><code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.responseBytes === undefined ? "" : `<br><span class="dim">proven response: ${e(call.responseBytes)} bytes${call.responseSha256 === undefined ? "" : `, sha256 ${e(call.responseSha256.slice(0, 16))}…`}</span>`}</td><td><span class="badge ${call.verified ? "pass" : "fail"}">${call.verified ? "VERIFIED" : "NOT VERIFIED"}</span>${call.verified ? "" : `<br><span class="dim">${reasonText(call.unverifiedReason)}</span>`}</td><td>${money(call.total)}</td><td>${txLink(call.inboundTxRef, isBase)}</td><td>${txLink(call.outboundTxRef, isBase)}</td></tr>`,
+              `<tr><td class="call">${e(call.callNumber)}</td><td><code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.responseBytes === undefined ? "" : `<br><span class="dim">proven response: ${e(call.responseBytes)} bytes${call.responseSha256 === undefined ? "" : `, sha256 ${e(call.responseSha256.slice(0, 16))}…`}</span>`}</td><td>${call.inboundTxRef === undefined ? "" : `${MARK_PAYMENT_RECORDED} `}${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}${call.verified ? "" : `<br><span class="dim">${reasonText(call.unverifiedReason)}</span>`}</td><td>${money(call.total)}</td><td>${txLink(call.inboundTxRef, isBase)}</td><td>${txLink(call.outboundTxRef, isBase)}</td></tr>`,
           )
           .join("")}</table>`;
   const refusals =
     verdict.refusals.length === 0
       ? ""
-      : `<h2>Refused before any payment</h2><div class="card refused">${verdict.refusals.map((entry) => `<p><span class="state"><strong>Refused</strong></span>${entry.host === undefined ? "" : ` <code>GET https://${e(entry.host)}${e(entry.path ?? "")}</code>`}: ${reasonText(entry.reason)}</p>`).join("")}<p class="dim">The requester signed nothing for these requests and no funds moved.</p></div>`;
+      : `<h2>Refused before any payment</h2><div class="card refused">${verdict.refusals.map((entry) => `<p>${MARK_REFUSED}${entry.host === undefined ? "" : ` <code>GET https://${e(entry.host)}${e(entry.path ?? "")}</code>`}: ${reasonText(entry.reason)}</p>`).join("")}<p class="dim">The requester signed nothing for these requests and no funds moved.</p></div>`;
   const allowed = mandate.allow.map((api) => `<li><code>GET https://${e(api.host)}${e(api.path)}</code> <span class="dim">at most ${money(api.upstream.maxAmount)} to the API</span></li>`).join("");
 
   return `<!doctype html>
@@ -154,31 +251,23 @@ export function renderTaskReport(input: TaskReportInput): string {
 </head>
 <body>
 <main>
+${BRAND_BAR}
 <header>
-<h1>Proof of Call task report</h1>
-<p class="sub">A requester agent gave a worker agent a task, a set of paid APIs it may use and a budget. This is the answer, and what the requester could prove about it. Task <code>${e(verdict.taskId)}</code>.</p>
+<h1>The requester's record of a task</h1>
+<p class="sub">A requester agent gave a worker agent a task, a set of paid APIs it may use and a budget. This is the worker's answer, and what the requester's own record shows about it. Task <code>${e(verdict.taskId)}</code>.</p>
 </header>
 
-<h2>The task</h2>
-<div class="panel">
-<p class="answer">${e(input.instruction === "" ? "(not recorded)" : input.instruction)}</p>
-<p>The worker${input.brain === undefined ? "" : ` (<code>${e(input.brain)}</code>)`} may be paid for calls to these APIs only:</p>
-<ul>${allowed}</ul>
-<table class="facts">
-<tr><th>At most per call</th><td>${money(mandate.perCallMaxTotal)}</td></tr>
-<tr><th>At most in total</th><td>${money(mandate.totalMax)}</td></tr>
-<tr><th>At most this many calls</th><td>${e(mandate.maxCalls)}</td></tr>
-</table>
-</div>
-
 <h2>The answer, and which of its quotes matched</h2>
-<div class="card ${summary.quotes === "all_matched" ? "ok" : summary.quotes === "some_matched" ? "refused" : "bad"}">
-<p class="grade ${summary.quotes}">${e(grade)}</p>
+<div class="panel">
+<p class="kicker">The task</p>
+<p class="task">${e(input.instruction === "" ? "(not recorded)" : input.instruction)}</p>
+<p class="grade">${e(grade)}</p>
 <p class="dim">${e(summary.backedClaims)} of ${e(summary.claims)} submitted ${summary.claims === 1 ? "quote" : "quotes"} matched; ${e(summary.verifiedCalls)} of ${e(summary.paidCalls)} paid ${summary.paidCalls === 1 ? "call" : "calls"} verified; ${e(summary.uncheckedSentences)} ${summary.uncheckedSentences === 1 ? "sentence" : "sentences"} of the answer with no matched quote.</p>
 ${limits}
 <h4>The worker's answer (its own words, not checked as a text)</h4>
-<p class="answer">${verdict.answer.present ? e(verdict.answer.text) : '<span class="dim">The worker returned no readable answer.</span>'}</p>
-<h4>Quotes the requester compared with the proven responses</h4>
+<p class="answer">${verdict.answer.present ? markAnswer(verdict.answer.text, verdict) : '<span class="dim">The worker returned no readable answer.</span>'}</p>
+<p class="key"><span><i></i>submitted quote, matched: select it to see its source</span><span><i class="plain"></i>sentence without a matched quote: not checked</span></p>
+<h4>Each submitted quote, and where it was found</h4>
 ${claims}
 ${numbers}
 ${unchecked}
@@ -187,7 +276,7 @@ ${unchecked}
 <h2>API calls the requester paid for</h2>
 <div class="panel">
 ${history}
-<p class="dim">This list comes from the requester's own ledger, not from the worker. Each verdict is the Router's zkTLS check of that call plus the requester's own decryption of the proven response. ${e(FEE_NOTE)}</p>
+<p class="dim">This list comes from the requester's own ledger, not from the worker. A call that was paid for and not verified stays on it. Each “call verified” is the Router's zkTLS check of that call plus the requester's own decryption of the proven response. ${e(FEE_NOTE)}</p>
 </div>
 
 ${refusals}
@@ -196,6 +285,17 @@ ${refusals}
 <div class="panel">
 <div class="meter"><div class="meter-head"><span>Spent against the total cap</span><span>${money(summary.consumed)} of ${money(summary.totalMax)}</span></div><div class="track"><div class="fill spend" style="width:${percent(summary.consumed, summary.totalMax)}%"></div></div></div>
 <div class="meter"><div class="meter-head"><span>Paid calls that were verified</span><span>${e(summary.verifiedCalls)} of ${e(summary.paidCalls)}</span></div><div class="track"><div class="fill good" style="width:${percent(summary.verifiedCalls, summary.paidCalls)}%"></div></div></div>
+</div>
+
+<h2>The mandate</h2>
+<div class="panel">
+<p>The worker${input.brain === undefined ? "" : ` (<code>${e(input.brain)}</code>)`} may be paid for calls to these APIs only:</p>
+<ul>${allowed}</ul>
+<table class="facts">
+<tr><th>At most per call</th><td>${money(mandate.perCallMaxTotal)}</td></tr>
+<tr><th>At most in total</th><td>${money(mandate.totalMax)}</td></tr>
+<tr><th>At most this many calls</th><td>${e(mandate.maxCalls)}</td></tr>
+</table>
 </div>
 
 <h2>What this proves</h2>

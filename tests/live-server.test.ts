@@ -64,7 +64,7 @@ afterEach(async () => {
 describe("pages and guides", () => {
   it("serves the page, its script and style, the plain-text guide and the JSON guide with the security headers", async () => {
     await boot();
-    const page = await get("/");
+    const page = await get("/run");
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
@@ -99,7 +99,7 @@ describe("pages and guides", () => {
     await boot();
     const script = await (await get("/app.js")).text();
     const guide = await (await get("/llms.txt")).text();
-    const page = await (await get("/")).text();
+    const page = await (await get("/run")).text();
     for (const text of [script, guide, page]) {
       expect(text).not.toContain("the API was not paid");
       expect(text).not.toContain("the API was never paid");

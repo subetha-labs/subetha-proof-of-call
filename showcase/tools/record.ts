@@ -169,7 +169,7 @@ function write(record: ShowcaseRecord): void {
   const dir = path.join(showcaseDir, record.slug);
   mkdirSync(dir, { recursive: true });
   const json = `${JSON.stringify(record, null, 2)}\n`;
-  const html = renderTaskReport({ mandate: record.mandate, verdict: record.verdict, instruction: record.instruction, trace: record.trace, brain: record.worker });
+  const html = renderTaskReport({ mandate: record.mandate, verdict: record.verdict, instruction: record.instruction, trace: record.trace, brain: record.worker, ...(record.annotations === undefined ? {} : { annotations: record.annotations.map((note) => ({ claimIndex: note.claimIndex, text: note.text })) }) });
   const readme = readmeOf(record);
   const bad = forbiddenIn(json) ?? forbiddenIn(html) ?? forbiddenIn(readme);
   if (bad !== undefined) fail(`the record contains something it must not (${bad}); nothing was written`);

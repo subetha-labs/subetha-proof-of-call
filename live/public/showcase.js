@@ -20,7 +20,9 @@
     return parent;
   }
   function record(role) { return data.records[data.roles[role]]; }
-  function reportHref(rec) { return reportBase + rec.slug + "/report.html"; }
+  // Opened from disk the record pages are files (…/report.html); served by the live service they are /showcase/<slug>/report.
+  var reportSuffix = body.getAttribute("data-report-suffix") || "/report.html";
+  function reportHref(rec) { return reportBase + rec.slug + reportSuffix; }
 
   // 6-decimal test USDC, from the smallest unit, without rounding.
   function money(atomic) {

@@ -111,7 +111,8 @@
       <p>Your own agent plays the worker; this service plays the requester and pays from the test budget. Your agent gets no key. One line for Claude Code:</p>
       <div class="copyrow"><code id="mcp-command"></code><button type="button" class="ghost" id="copy-mcp">Copy</button></div>
       <p class="then">Then ask it:</p>
-      <div class="copyrow"><code id="mcp-prompt">Use the proof-of-call tools: start a task, first ask to be paid for an API that is not in the list, then do the task with the allowed APIs, and show me the report link.</code><button type="button" class="ghost" id="copy-prompt">Copy</button></div>
+      <div class="copyrow"><code id="mcp-prompt">Use the proof-of-call tools. Start a task with this task: "Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices." Before anything else, ask the requester to pay for one API that is NOT on the task's list, https://api.coingecko.com/api/v3/simple/price, and tell me what happened. Then do the task with the APIs on the list. Finish with claims that quote the values exactly as the responses give them, then show me the verdict and the report link. If a call is pending, poll task_status; do not run shell commands.</code><button type="button" class="ghost" id="copy-prompt">Copy</button></div>
+      <p class="then">Two paid calls from the test budget, about a minute. Other MCP clients: add a remote server (Streamable HTTP, no authentication) with the same address ending in <code>/mcp</code>. Not tested by us.</p>
     </article>
   </div>
 </section>
@@ -148,7 +149,7 @@
   </div>
 </footer>
 
-<noscript><p class="noscript">This page needs JavaScript to show the recorded runs. The same records are available as plain report pages under <code>showcase/</code> in the repository.</p></noscript>
+<noscript><p class="noscript">This page needs JavaScript to show the recorded runs. Without it: the same records are plain pages, listed at <a href="showcase/">showcase/</a> (for example <code>showcase/pair-call-verified/report</code> and <code>showcase/pair-no-proof-bundle/report</code>), and <a href="llms.txt">llms.txt</a> has the commands to run a fresh call.</p></noscript>
 
 <script src="showcase-data.js"></script>
 <script src="showcase.js"></script>

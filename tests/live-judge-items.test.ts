@@ -148,7 +148,7 @@ describe("a run without JavaScript", () => {
     const front = await (await get("/")).text();
     expect(front).not.toContain('<noscript><section class="panel">');
     expect(front).toContain("<noscript>");
-    expect(front).toContain("/llms.txt");
+    expect(front).toContain("llms.txt");
   });
 
   it("every value in that block is escaped", () => {
@@ -191,7 +191,7 @@ describe("limits, said in words and in the refusal", () => {
     const status = (await (await get("/api/status")).json()) as { rateLimits: ReturnType<typeof rateLimitsOf> };
     expect(status.rateLimits.paid).toMatchObject({ perIpPerHour: 6, perIpPerDay: 20 });
     expect(status.rateLimits.free).toMatchObject({ perIpPerHour: 30, perIpPerDay: 100 });
-    expect(await (await get("/")).text()).toContain('id="limits"');
+    expect(await (await get("/run")).text()).toContain('id="limits"');
     expect(readFileSync(path.join(publicDir, "app.js"), "utf8")).toContain("rateLimits");
   });
 
