@@ -1,0 +1,132 @@
+# Site block for the witness origin (witness design 12, D1-A steps 2a and 4), to be added to /etc/caddy/Caddyfile on
+# the demo host NEXT TO the existing demo.subethalabs.com block (which does not change). DNS: witness.subethalabs.com
+# A 54.209.82.135, DNS only (Caddy obtains the certificate itself, as for the demo).
+#
+# Two lines are also added to the GLOBAL log filter that is already there (the owner key is a bearer capability; the
+# principal is published but is not needed in logs), next to the existing `request>headers>Authorization delete`:
+#
+#     request>headers>X-Router-Owner-Key delete
+#     request>headers>X-Router-Principal delete
+#
+# The global `servers` options already on the host (read_header 10s, read_body 10s, idle 60s, max_header_size 16KB)
+# apply to this site too. Like the demo block, there is no rate limiter in Caddy's standard build: per-principal and
+# per-address limits are in the services behind it (gateway: 30 POST and 600 GET per minute per principal and per
+# address; the Router: its own per-principal limits; the worker: at most 4 open tasks), and the per-source connection
+# limit is the host firewall rule of live/DEPLOY.md (port 443, both sites).
+#
+# Exactly these requests are routed; every other one answers 404 here and never reaches a service:
+#   witness gateway   (127.0.0.1:8610, the live unit's second listener)
+#     GET  /v1/witness
+#     POST /v1/execution-slots
+#     POST /v1/executions
+#     GET  /v1/executions/{paymentId}
+#   witness Router    (127.0.0.1:8510, its MAIN listener; the routes a requester uses, design 12 step 2a)
+#     POST /v1/private/quotes
+#     POST /v1/private/purchases
+#     POST /v1/private/purchases/{id}/attest
+#     GET  /v1/private/purchases/{id}/record
+#     GET  /v1/purchases/{id}
+#   worker service    (127.0.0.1:8790; the ENS agent-endpoint[mcp] record)
+#     POST, GET, DELETE /worker/mcp  (rewritten to /mcp; the worker itself answers 405 to GET and DELETE, which
+#     Streamable HTTP clients expect from a server without a stream)
+# Never routed: the Router's facts-only listener (ROUTER_PRIVATE_FACTS_PORT, 8511) and any /internal/... path, the
+# Router's other routes (/v1/routes, /v1/quotes, /x402/..., ...), the live service (8600; it has its own site).
+#
+# Matching is on the RAW request target as the client sent it (`{http.request.orig_uri}`), anchored and
+# case-sensitive, so a path that only becomes an allowed one after Caddy's normalization (other case, `.`/`..`
+# segments, percent-encoding, a query string, a doubled slash) matches nothing and gets the catch-all 404. Caddy's
+# `path` matcher is NOT used: it is case-insensitive and normalizes. Ids are as the Router accepts them
+# ([A-Za-z0-9._-]{1,64}) but never start with a dot. Body limits are in KiB, at least each service's own limit.
+
+witness.subethalabs.com {
+	# --- witness gateway --------------------------------------------------------------------------------------------
+	@gateway_get {
+		method GET
+		vars_regexp {http.request.orig_uri} ^/v1/(witness|executions/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63})$
+	}
+	@gateway_post {
+		method POST
+		vars_regexp {http.request.orig_uri} ^/v1/(executions|execution-slots)$
+	}
+	handle @gateway_get {
+		request_body {
+			max_size 1KiB
+		}
+		reverse_proxy 127.0.0.1:8610 {
+			# Replace (not append to) whatever the client sent: the gateway's per-address limit reads the last entry,
+			# on loopback connections only (LIVE_TRUST_PROXY=1).
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	handle @gateway_post {
+		# The gateway's own limit is 64 KiB (MAX_GATEWAY_BODY_BYTES).
+		request_body {
+			max_size 64KiB
+		}
+		reverse_proxy 127.0.0.1:8610 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	# --- witness Router: exactly the private-purchase routes, by method ----------------------------------------------
+	@router_buy {
+		method POST
+		vars_regexp {http.request.orig_uri} ^/v1/private/(quotes|purchases)$
+	}
+	handle @router_buy {
+		# The Router's own limit for these bodies is 16 KiB.
+		request_body {
+			max_size 16KiB
+		}
+		reverse_proxy 127.0.0.1:8510 {
+			header_up -X-Router-Source
+		}
+	}
+
+	@router_attest {
+		method POST
+		vars_regexp {http.request.orig_uri} ^/v1/private/purchases/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/attest$
+	}
+	handle @router_attest {
+		# The proof bundle: the Router's limit is 4096 + 4/3 x maxBundleBytes (262144 by default) = 353622 bytes.
+		request_body {
+			max_size 384KiB
+		}
+		reverse_proxy 127.0.0.1:8510 {
+			header_up -X-Router-Source
+		}
+	}
+
+	@router_read {
+		method GET
+		vars_regexp {http.request.orig_uri} ^/v1/(private/purchases/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/record|purchases/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63})$
+	}
+	handle @router_read {
+		request_body {
+			max_size 1KiB
+		}
+		reverse_proxy 127.0.0.1:8510 {
+			header_up -X-Router-Source
+		}
+	}
+
+	# --- worker service --------------------------------------------------------------------------------------------
+	@worker {
+		method POST GET DELETE
+		vars_regexp {http.request.orig_uri} ^/worker/mcp$
+	}
+	handle @worker {
+		# The worker's own limit is 256 KiB (MAX_WORKER_PAYLOAD_BYTES).
+		request_body {
+			max_size 256KiB
+		}
+		# The worker serves /mcp; its Host check accepts witness.subethalabs.com (the host of WORKER_ENDPOINT).
+		rewrite * /mcp
+		reverse_proxy 127.0.0.1:8790
+	}
+
+	# --- everything else ---------------------------------------------------------------------------------------------
+	handle {
+		respond 404
+	}
+}

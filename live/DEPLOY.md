@@ -297,6 +297,229 @@ Before pointing people at it, run the launcher's read-only preflight for each AP
   what is left of the unit and starts the service again; the interrupted run is resolved as after a crash.
 - See "The budget file" for a missing, invalid or unwritable `budget.json`.
 
+## Witness rollout (demo host, D1-A)
+
+The witness gateway (`witness/src/`, specs/witness-design.md) runs inside this service on the demo host
+(`demo.subethalabs.com`, AL2023 arm64) on a second loopback listener, and shares ONE scheduler with the demo's lab
+step: a demo run's session and proof, an agent task's call and a witness execution never run at the same time, and
+a demo run takes its unit of that capacity before it pays (it waits, unpaid, while the witness holds every unit). The
+witness origin is `https://witness.subethalabs.com` (DNS only, pointing at the same Elastic IP).
+
+Files (no secrets in any of them; placeholders in `<...>`):
+
+| File | Installed as |
+|---|---|
+| `live/deploy/proof-of-call-live.service` | `/etc/systemd/system/proof-of-call-live.service` (the demo unit plus `LimitCORE=0`, the witness data directory in `ReadWritePaths=`, `RuntimeDirectory=proof-of-call-witness` with `RuntimeDirectoryPreserve=restart`; `KillMode=mixed` kept) |
+| `live/deploy/proof-of-call-live.witness.env.example` | lines added to `/etc/proof-of-call-live.env` |
+| `live/deploy/witness-catalogue.example.json` | `/srv/poc/witness-catalogue.json` (`WITNESS_CATALOGUE_FILE`) |
+| `live/deploy/poc-router.witness.env.example` | lines added to the witness Router's environment (`/srv/poc/start-router.sh`) |
+| `live/deploy/proof-of-call-worker.service` | `/etc/systemd/system/proof-of-call-worker.service` |
+| `live/deploy/proof-of-call-worker.env.example` | `/etc/proof-of-call-worker.env` (root, 0600) |
+| `live/deploy/witness.Caddyfile` | a second site block in `/etc/caddy/Caddyfile`, and two lines in its global log filter |
+
+Ports on the host, all bound to 127.0.0.1: Router main 8510 (proxied, exact routes only), **Router facts 8511
+(`ROUTER_PRIVATE_FACTS_PORT`: never proxied, never opened; only the gateway in this process reads it)**, live 8600,
+witness gateway 8610, worker 8790. The security group keeps 80/443 open to the world and 22 to the owner only; none
+of these ports is ever added to it.
+
+**Every step that changes the host is marked "owner go-ahead required"** (human-sensitive steps of the witness tasks
+document: deployments, running a Router build, DNS/Caddy, enabling public admission, model spend). Read-only checks
+are marked "read-only". The witness rollout is done with the demo's paid runs left as they are; restarts are done at
+a moment with no demo run in progress (`curl -s http://127.0.0.1:8600/api/status` shows `"running":false` and no
+queue).
+
+**Before every Router restart** (step 3, rollback step 5): the Router keeps the hand-over of a private purchase in
+memory, so a restart loses it for any purchase not yet past its session. An observation ("nothing is running right
+now") is not enough: new purchases must be made impossible first. In this order:
+
+1. **Pause, applied:** set `LIVE_DISABLED=1` (and, once the witness exists, `WITNESS_ENABLED=0`) in
+   `/etc/proof-of-call-live.env` and restart the live service (its ordinary stop lets a run past its paid step and
+   every admitted witness execution finish first); once the witness site exists, remove the Caddy `@router_buy` block
+   and `sudo systemctl reload caddy`.
+2. **Confirm the pause:** `POST /api/runs` with a paid scenario answers 503 `demo_paused`; `GET /v1/witness` says
+   `"admission":"off"`; `POST https://witness.subethalabs.com/v1/private/quotes` answers 404 from Caddy.
+3. **Drain:** no demo run or agent call in progress (`/api/status`), every witness execution terminal (no record in
+   `admitted`, `started`, `session_done` or `proving` under `/var/lib/proof-of-call-witness/executions`), and the
+   latest private purchase's Router deadlines (`sessionBy`, `attestBy`) passed.
+4. Restart the Router; check it (step 3's checks); then undo 1 in reverse order (Caddy block back, then the
+   environment lines, then a restart of the live service).
+
+The journal is never replaced.
+
+### 0. Look before changing anything (read-only)
+
+1. Record: the units' state (`systemctl status poc-router proof-of-call-live caddy`), the listening ports
+   (`ss -ltnp`), the Router checkout's commit and its journal path (`ROUTER_JOURNAL_PATH` in its start script), the
+   lab binary's sha256 (`sha256sum "$SUBETHA_ZKTLS_DELIVERY_BIN"`) and the Router's pinned hash, the deployed commit
+   of this repository, and the budget file's figures. Nothing below may lower the budget's `spentLifetime`.
+2. Disk and memory headroom (`df -h /srv /var/lib /run`, `free -m`): `/run` is the tmpfs that holds the
+   per-execution directories.
+
+### 1. Backups — owner go-ahead required
+
+Copy, with a UTC timestamp suffix, keeping the originals in place: `/etc/proof-of-call-live.env`,
+`/etc/systemd/system/proof-of-call-live.service`, `/etc/caddy/Caddyfile`, `/srv/poc/start-router.sh`,
+`/etc/systemd/system/poc-router.service`, `/var/lib/proof-of-call-live/budget.json`, and a copy of the Router's journal
+file(s). The copies are for reading only: **a payment journal is never restored over a newer one**, in rollback or
+otherwise (a restored journal forgets purchases that were made).
+
+### 2. Build the witness Router at merged main — owner go-ahead required
+
+1. In a **new** directory next to the current Router checkout (for example `/srv/poc/router-<commit>`), check out
+   `subetha-router` `main` at a commit that contains PR #235 (payer recorded on the private purchase's settle row;
+   facts-only listener), record the commit, install its dependencies and build it the same way as the current
+   checkout. The current checkout stays untouched for rollback.
+2. Run the Router repository's own tests there if its build steps include them; a failure stops the rollout here.
+
+### 2b. (Optional) Switch the lab binary — owner go-ahead required
+
+Only if the new public zkTLS build is used instead of the current Linux arm64 `delivery` (sha256 recorded in step 0):
+put the new binary next to the old one (do not overwrite it), point the Router's pinned binary hash at the new
+binary's sha256 and `SUBETHA_ZKTLS_DELIVERY_BIN` (this service, and therefore the witness executor too) at the new
+file, and set `WITNESS_EXECUTOR_VERSION` to the new hash. The Router and this service must always name the same file.
+Run the offline bench of the deployment notes once with the new binary before using it. Skipping this step keeps the
+current binary; nothing else depends on it.
+
+### 3. Switch the Router — owner go-ahead required
+
+1. Add the lines of `live/deploy/poc-router.witness.env.example` to the start script: `ROUTER_PRIVATE_FACTS_PORT=8511`,
+   and the shared witness principal in `ROUTER_PRINCIPAL_TOKENS` (a principal of its own, never the demo's
+   `SUBETHA_ROUTER_PRINCIPAL`; its token is published by design, C6). The journal path stays the same.
+2. Point the unit (or the start script's working directory) at the new build; point `SUBETHA_ROUTER_DIR` in
+   `/etc/proof-of-call-live.env` at the same checkout (the demo's requester tool imports the Router's client from it).
+3. With the prerequisites of "Before every Router restart" met (here: demo paid work paused and drained; the witness
+   does not exist yet): `sudo systemctl restart poc-router`, then lift the demo pause.
+4. Check (read-only): `ss -ltnp` shows the Router on `127.0.0.1:8510` and `127.0.0.1:8511` and nowhere else;
+   `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8511/` is `404`; the journal file is the same file and
+   has grown, not been replaced; one demo `refused` run and one `verified` run through the public demo address still
+   end as before.
+
+### 4. Deploy this repository with the witness off — owner go-ahead required
+
+1. Check out the commit to deploy in `/srv/poc/poc`, `npm ci`.
+2. `sudo install -d -o proofofcall -g proofofcall -m 0700 /var/lib/proof-of-call-witness`; install the catalogue
+   file (`/srv/poc/witness-catalogue.json`, readable by `proofofcall`).
+3. Append the witness lines of `live/deploy/proof-of-call-live.witness.env.example` to `/etc/proof-of-call-live.env`
+   with **`WITNESS_ENABLED=0`** and the real `WITNESS_ROUTER_RECIPIENT` and `WITNESS_EXECUTOR_VERSION`.
+4. Install `live/deploy/proof-of-call-live.service` (compare it with the installed unit first: the demo lines must be
+   the ones the host runs today, e.g. `CPUQuota`, `TimeoutStopSec`),
+   `sudo systemd-analyze verify /etc/systemd/system/proof-of-call-live.service`, `sudo systemctl daemon-reload`, and at a moment
+   with no demo run in progress `sudo systemctl restart proof-of-call-live`.
+5. Check (read-only): the journal shows `live: witness gateway started (recovered: …)` (on a first start every count
+   is 0) and `live: witness gateway listening on 127.0.0.1:8610 (admission off)`, then the demo's own `listening`
+   line. `refused to start (cgroup_not_alone | cgroup_unreadable | owner_lock_held | recovery_failed)` means the
+   witness did not start: it opens no listener and the shared scheduler is fenced, so the demo's verified runs and
+   agent calls refuse with `lab_unavailable` (nothing is paid; the `refused` scenario still runs) until an operator
+   has looked and restarted. Stop here and look; to give the demo back its paid runs meanwhile, unset `WITNESS_PORT`
+   and restart. Then:
+   `curl -s -H 'Host: witness.subethalabs.com' http://127.0.0.1:8610/v1/witness` describes the witness;
+   `ls -ld /run/proof-of-call-witness` is `drwx------ proofofcall`; `systemctl show proof-of-call-live -p LimitCORE`
+   is 0; `curl -s http://127.0.0.1:8600/healthz` answers; the budget file's figures are those of step 0; one demo
+   `verified` run ends as before.
+
+### 5. The T2c real run, through an SSH tunnel only — owner go-ahead required
+
+Nothing is public yet (no Caddy site for the witness origin). The owner's requester reaches the gateway and the
+Router's main listener through an SSH tunnel to the same local ports (`-L 8610:127.0.0.1:8610 -L 8510:127.0.0.1:8510`);
+the gateway's default Host allowlist accepts `127.0.0.1:8610`. The 7.3 texts still name the origin
+`https://witness.subethalabs.com` (`WITNESS_ORIGIN`). This spends test USDC (one or two calls).
+
+1. Set `WITNESS_ENABLED=1`, restart the service (no demo run in progress). Admission is now on, reachable only
+   through the tunnel.
+2. **One session and prove:** one witness execution from the owner's requester: quote and purchase through the
+   tunnelled Router, `POST /v1/executions`, then `GET /v1/executions/{paymentId}` until `bundle_ready`; the
+   requester attests and verifies. Save the views (no headers, no owner key) and the journal lines.
+3. **One re-prove from saved session output (C5, AT-5):** a second execution; when its view shows `proving` (the
+   session is done, the proof is running), kill the service's main process:
+   `sudo systemctl kill --kill-whom=main --signal=SIGKILL proof-of-call-live`. systemd kills the rest of the control
+   group and restarts the unit (`Restart=on-failure`); `RuntimeDirectoryPreserve=restart` keeps the session output.
+   The journal then shows `owner_lock_taken_over` and `recovered: {… "reprove":1 …}`; the execution ends
+   `bundle_ready` and the requester attests and verifies it. If the kill lands outside `session_done`/`proving`, the
+   recovery rules of design 5.3 apply (e.g. `started` → `failed{interrupted}`, never re-run) and the step is repeated
+   with a new purchase only with the owner's go-ahead (it spends again).
+4. Set `WITNESS_ENABLED=0` and restart again before the next step.
+
+### 6. The worker service — owner go-ahead required
+
+1. `sudo useradd --system --no-create-home --shell /usr/sbin/nologin pocworker`;
+   `sudo install -d -o pocworker -g pocworker -m 0700 /var/lib/proof-of-call-worker /etc/proof-of-call-worker`.
+   The repository checkout must be readable by `pocworker`; nothing else of the host's secrets is.
+2. Put the worker's identity key file at `/etc/proof-of-call-worker/identity.json` (owner `pocworker`, mode 0600).
+   Its address must be the ENS address record (set `WORKER_EXPECTED_ADDRESS` to enforce it at start).
+3. Write `/etc/proof-of-call-worker.env` (root, 0600) from `live/deploy/proof-of-call-worker.env.example`:
+   `WORKER_ENDPOINT=https://witness.subethalabs.com/worker/mcp` exactly (the ENS `agent-endpoint[mcp]` record), the
+   ENS name, the brain, and the model credential. Nothing from `/etc/proof-of-call-live.env`.
+4. Install `live/deploy/proof-of-call-worker.service`, `sudo systemctl daemon-reload`,
+   `sudo systemctl enable --now proof-of-call-worker`.
+5. Check (read-only): its log line names the signer address (equal to the ENS address record), the endpoint and
+   `listening on 127.0.0.1:8790`; `ss -ltnp` shows it on loopback only; `systemctl show proof-of-call-worker -p User`
+   is `pocworker`.
+
+### 7. The Caddy site block — owner go-ahead required (public exposure)
+
+1. Add the two log-filter lines and the site block of `live/deploy/witness.Caddyfile` to `/etc/caddy/Caddyfile`
+   (the demo block is not changed). `sudo caddy validate --config /etc/caddy/Caddyfile`, then
+   `sudo systemctl reload caddy`.
+2. Check from outside the host (read-only, admission still off):
+   - routed: `GET https://witness.subethalabs.com/v1/witness` (200, `"admission":"off"`);
+     `POST /v1/executions` with an empty body (400 from the gateway, not from Caddy); `POST /v1/private/quotes`
+     without credentials (401 from the Router); `GET /v1/purchases/x` without credentials (401);
+     an MCP `initialize` to `POST /worker/mcp` (answered by the worker);
+   - not routed (404 from Caddy): `/internal/v1/private/purchases/x/facts`, `/v1/routes`, `/v1/quotes`,
+     `/x402/v1/handover`, `GET /v1/private/quotes`, `POST /v1/purchases/x`, `/v1/private/purchases/../x/record`
+     (with `curl --path-as-is`),
+     `/mcp`, `/worker/mcp/x`, `/healthz`, `/`, and the normalization variants (with `curl --path-as-is`):
+     `/V1/witness`, `/WORKER/MCP`, `/internal/../worker/mcp`, `/v1/./witness`, `//v1/witness`,
+     `/v1/executions%2Fx`, `/v1/witness?x=1`;
+   - not reachable: ports 8510, 8511, 8600, 8610, 8790 from outside (connection refused or timed out);
+   - a body larger than the route's limit is refused by Caddy (413);
+   - the per-address limit counts the real address whatever `X-Forwarded-For` the client sends (as for the demo).
+   - the access log (if any) holds no `X-Router-Owner-Key`, `Authorization` or request URI.
+
+### 8. Enable — owner go-ahead required
+
+1. Set `WITNESS_ENABLED=1`, restart the service (no demo run in progress). First for the owner's requester only (the
+   remote-requester tests of the tasks document: AT-1, AT-2, AT-3, AT-5, AT-9), then for `/hire` sponsored traffic.
+2. Watch on the first executions: `systemctl status proof-of-call-live` (memory peak), the journal's witness lines, and
+   that demo runs keep ending as before.
+
+### Rollback (each step: owner go-ahead required; journals and stores are always kept)
+
+1. **Admission off** (first, and usually enough): `WITNESS_ENABLED=0`, restart the service at a moment with no demo
+   run in progress. New `POST /v1/executions` and slots are refused; an existing execution's `POST` retry and every
+   authenticated `GET` still answer; executions already admitted finish through the scheduler (an ordinary stop
+   waits for them up to `TimeoutStopSec`); restart recovery takes care of the rest (5.3). Keep the Caddy site, the
+   worker and `WITNESS_PORT` as they are, so that requesters can still fetch their bundles.
+2. **No new purchases on the witness origin:** remove the `@router_buy` block (quotes, purchases) from the site and
+   reload Caddy. Keep attest, record and status, the gateway paths, until every purchase made through the witness has
+   passed its Router deadlines.
+3. **Worker off:** `sudo systemctl disable --now proof-of-call-worker`. Its task store stays in
+   `/var/lib/proof-of-call-worker`.
+4. **The witness gone from the service** (only after the retention period stated by `GET /v1/witness`: bundles 7 days,
+   tombstones 90 days): unset `WITNESS_PORT` (the gateway is no longer mounted; the demo runs as before, without the
+   shared scheduler), restart; then remove the Caddy site. `/var/lib/proof-of-call-witness` is kept (archive it; never
+   delete it as a fix).
+5. **The Router** (only with the prerequisites of "Before every Router restart" met: demo paid work and witness
+   admission paused, `@router_buy` removed, every purchase finished and past its deadlines): unsetting
+   `ROUTER_PRIVATE_FACTS_PORT` and restarting removes the facts listener (the gateway's new admissions then fail closed
+   with `final_order_unavailable`). Going back to the pre-#235 Router build is done
+   only if the Router repository states that the older build reads a journal the newer one has written (the payer is
+   a new field on the settle row); otherwise the newer build stays. The journal itself is never replaced by a backup.
+6. **The lab binary** (if 2b was done): point the Router's pinned hash and `SUBETHA_ZKTLS_DELIVERY_BIN` back to the
+   old file together, never one without the other.
+
+### Known interactions and open points
+
+- **The Router's own limits are shared.** The demo paces against its own notes (`router-usage.log`); witness
+  purchases on the same Router are not in those notes. A Router refusal of a demo quote happens before signing and
+  costs nothing, but demo runs may be refused more often while the witness is busy.
+- **The published witness principal** shares the Router's per-principal limits among all outside requesters (C6).
+- **The Router's canonical base URL** on the host is its loopback address; whether outside requesters need the quote
+  documents to name the witness origin instead is checked in step 5 (T7) before step 8.
+- **Nothing in this section has been run on the host.** The unit, Caddy and environment files were written from the
+  design and the deployment notes; `caddy validate` and `systemd-analyze verify` run on the host (steps 4 and 7) are
+  their first check.
+
 ## Known gaps
 
 - **Not deployed anywhere public yet.** It has been run on the development machine only (macOS, arm64).
