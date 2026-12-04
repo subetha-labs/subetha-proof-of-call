@@ -90,3 +90,15 @@ Finality was not checked for any of these transactions.
 ## reliability-20261204.json
 
 Aggregate result of the reliability test of the launcher (30 purchases, 141,000 atomic test USDC): 8 of 8 default runs with the third-party API and 7 of 7 runs with the own Provider passed when paced; 0 of 8 runs started back to back passed, because the Router allows 3 quotes a minute and 2 zkTLS sessions at a time. The launcher now waits instead. Failure modes and timings: [`demo/RELIABILITY.md`](../demo/RELIABILITY.md).
+
+## testnet-own-facilitator-20261204T062552Z.json (and .html), and the two switch runs
+
+Base Sepolia, 2026-12-04 (UTC 06:25–06:28), after the demo Router's inbound facilitator was changed from the third-party `facilitator.payai.network` to SubEtha's own EVM facilitator (the one the hosted Router runs). The own provider `GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot`, 11,000 atomic per call.
+
+| Run | Facilitator | Result | Transactions |
+|---|---|---|---|
+| `testnet-own-facilitator-20261204T062552Z` (default sequence) | own | refused before payment; call 1 `verified: true` (paymentId `689e00d7-8a85-4249-a464-ec611a055291`); call 2 without a proof `verified: false` (`no_bundle`, paymentId `703714f5-ae76-4482-b395-b6270c1133eb`); report written | inbound [`0xe0d2a5e8…aebc`](https://sepolia.basescan.org/tx/0xe0d2a5e8353832dfd60aa9740c51acd0adb22d1cc68ced3aad24da839e9caebc) (sender: the own facilitator's signer `0x0968…0480`, checked on chain) and [`0xe36019d1…b05d`](https://sepolia.basescan.org/tx/0xe36019d1e45580261146fcf0d673f48e5b37286205ad72e90aedf6700033b05d), upstream [`0x0f09133b…c47b`](https://sepolia.basescan.org/tx/0x0f09133bb456cf887c3ab8a2bb3770f2bd5a7c2d3137df7974841133c441c47b) |
+| `testnet-payai-switch-20261204T062640Z` (verified call only) | payai (fallback) | `verified: true`, paymentId `8a4eba03-44fd-4dfa-a859-179b50a0cc96` | inbound [`0x8b34c6ac…852e`](https://sepolia.basescan.org/tx/0x8b34c6ac0d7ae023bdd3cc131187cffbeb72cbf1d42450bc902b300447ba852e), upstream [`0x463e586a…db1d`](https://sepolia.basescan.org/tx/0x463e586a9a25551cdb083ec83ee2a50c54c564812aed1310a779b1087dd4db1d) |
+| `testnet-own-facilitator-back-20261204T062717Z` (verified call only) | own again | `verified: true`, paymentId `c80fe550-2100-4838-8b29-6a035c6ff943` | inbound [`0xc5b2b4ad…0f61`](https://sepolia.basescan.org/tx/0xc5b2b4addc983ad26438a83943b06994e0699c1a83b74481e108184a7b560f61), upstream [`0xb6ed4c92…736c`](https://sepolia.basescan.org/tx/0xb6ed4c9292362f74238c48cdfbcd6b801e579a9d422eab1503c8b1f5fca6736c) |
+
+The preflight's facilitator check answered GO for both facilitators. Each switch is a stop of the demo Router by its pid and a start with the other start script. Finality was not checked.

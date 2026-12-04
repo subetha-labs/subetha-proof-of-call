@@ -108,8 +108,8 @@ verdict stays `verified: false` (`no_bundle`) and the report shows the Router's 
 | Dependency | Fallback |
 |---|---|
 | Third-party test API (`tollbooth-hello-testnet…`) | The own Provider, profile `priv-a-x402-get`: `DEMO_API_HOST=provider-x402-base.subethalabs.com`, `DEMO_API_PATH=/v1/eth/snapshot`, `DEMO_UPSTREAM_PAY_TO` from its 402, `DEMO_UPSTREAM_MAX=10000`, `DEMO_PER_CALL_MAX=12000`, `DEMO_TOTAL_MAX=30000`. 7 of 7 runs passed. And the reverse |
-| Inbound facilitator (`facilitator.payai.network`, third party) | **None that works today.** The x402.org facilitator's Base Sepolia signer holds about 1e-7 ETH and cannot pay gas. The hosted Router's own facilitator needs its token and a recipient allowlist entry, which is an operator action on the host. If payai is down, no payment can be taken: show the committed report (`evidence/report-testnet-full-20261204.html`) and record later |
-| Local Router (port 8510) | Restart it with its own start script; a run right after a restart passed. Its lifetime purchase limit is 100 and 44 are used: about 28 default runs are left before the limit must be raised by its operator |
+| Inbound facilitator | **Since 2026-12-04 06:25 UTC the demo Router settles through SubEtha's own EVM facilitator** (the one the hosted Router runs, at `router.subethalabs.com/evm-facilitator`); `facilitator.payai.network` (third party) is the fallback, and the reverse. Each is a start script of the demo Router; switching is: stop the Router by its pid, start it with the other script, wait for `listening`. Both directions were run once (verified call each; see `evidence/README.md`). The own facilitator only settles to recipients it allows, so the demo Router now receives at the hosted Router's receiving address; it also refuses payments above 20,000 atomic, which the demo's 11,000 stays under. Its caller token lives in a 0600 file next to the start script and must never be printed or recorded (keep it off screen). The x402.org facilitator is still not an option (its Base Sepolia signer holds about 1e-7 ETH) |
+| Local Router (port 8510) | Restart it with its own start script; a run right after a restart passed. Its lifetime purchase limit was raised from 100 to 500 on 2026-12-04 (owner's decision) and 50 are used: about 225 default runs are left |
 | Base Sepolia and its public RPC | none; settlement took 1–3 s in every run |
 | zkTLS lab binary and SRS file (local) | none needed; the preflight checks them |
 
@@ -119,7 +119,7 @@ Hosts that must be reachable: the Router, the API, the inbound facilitator, a Ba
 ## Recording-day checklist
 
 1. No other run in the last 3 minutes (rehearsals included).
-2. `DEMO_INBOUND_FACILITATOR_URL` and `DEMO_ROUTER_OUTBOUND_ADDRESS` set; run the preflight by hand and read `GO`.
+2. `DEMO_INBOUND_FACILITATOR_URL` and `DEMO_ROUTER_OUTBOUND_ADDRESS` set; run the preflight by hand and read `GO`. With the own facilitator that URL contains its caller token: load it from a file by sourcing a private env file, never type or `echo` it on a recorded screen (leaving the variable unset only skips that one check).
 3. One full rehearsal run. Read `verified: true`, then `verified: false`, and open the report it wrote.
 4. Wait 3 minutes (or let the launcher wait: it says how long).
 5. Record. Do not set `DEMO_RUN_DIR`; do not start a second run while one is going.
