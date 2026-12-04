@@ -80,7 +80,17 @@ export interface RunRecord {
 }
 
 /** What every status answer adds about the queue. */
+/**
+ * What a paid run (or one paid call of an agent task) takes on this host, in words: the figure the service measured
+ * itself, or a range when it has measured nothing yet. Never a fixed figure nobody measured here.
+ */
+export function paidRunTakes(typicalSeconds: number | undefined): string {
+  return typicalSeconds === undefined ? "typically 20–90 seconds depending on the host" : `about ${typicalSeconds} seconds on this host (the median of its recent verified runs)`;
+}
+
 export interface QueueView {
   readonly position: number;
   readonly etaSeconds: number;
+  /** Median duration of the recent verified paid runs this service measured on its host. Absent until one finished. */
+  readonly typicalPaidRunSeconds?: number;
 }

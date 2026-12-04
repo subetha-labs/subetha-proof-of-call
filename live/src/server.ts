@@ -305,9 +305,9 @@ export function createLiveServer(deps: ServerDeps): Server {
       if (route === "/llms.txt") {
         // Without a configured public origin, the commands in the guide use the host the reader asked for (shape-checked).
         const host = request.headers.host ?? "";
-        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, /^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : undefined));
+        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, /^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : undefined, service.typicalPaidSeconds()));
       }
-      if (route === "/api") return json(response, 200, apiDoc(config));
+      if (route === "/api") return json(response, 200, apiDoc(config, service.typicalPaidSeconds()));
       if (route === "/api/status") return json(response, 200, service.status());
       if (route === "/api/runs") return json(response, 200, { runs: service.list(30).map(summaryOf) });
 

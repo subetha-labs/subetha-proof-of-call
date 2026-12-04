@@ -4,6 +4,16 @@
  * limit the service does not have.
  */
 import type { LiveConfig } from "./config.js";
+import { paidRunTakes } from "./model.js";
+
+/** Paid calls one agent task may make (the mandate of every task). */
+const TASK_CALLS = 3;
+/** One paid call of an agent task, and a whole task of up to three, in words — from the same measurement. */
+export function agentTaskTakes(typicalSeconds: number | undefined): string {
+  return typicalSeconds === undefined
+    ? `one paid call takes ${paidRunTakes(undefined)}; a task of ${TASK_CALLS} calls up to ${TASK_CALLS} times that`
+    : `one paid call takes about ${typicalSeconds} seconds on this host (the median of its recent verified calls), so a task of 2 calls about ${2 * typicalSeconds} seconds and one of ${TASK_CALLS} about ${TASK_CALLS * typicalSeconds} seconds, plus any wait in the queue`;
+}
 
 export const WHAT_VERIFIED_MEANS =
   "Verified means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.";
@@ -18,7 +28,7 @@ function base(config: LiveConfig): string {
  * `requestOrigin` is used only when no public origin is configured: the address the reader used to reach this
  * service (taken from the request by the server after checking its shape), so the commands can be copied as they are.
  */
-export function llmsTxt(config: LiveConfig, requestOrigin?: string): string {
+export function llmsTxt(config: LiveConfig, requestOrigin?: string, typicalPaidSeconds?: number): string {
   const origin = base(config) !== "" ? base(config) : requestOrigin ?? "<this site>";
   const apis = config.apis.map((api) => `- ${api.key}: GET https://${api.host}${api.path} (${api.label}; mandate cap ${api.perCallMax} in the smallest unit of test USDC, 6 decimals)`).join("\n");
   return `# SubEtha Proof of Call: live demo
@@ -60,8 +70,9 @@ For the refused scenario you may name any other API yourself, to see that the re
 If your tool cannot send a POST request, you cannot start a run with it; you can still read the recent runs
 (${origin}/api/runs) and any run's result and transactions.
 
-The answer contains "id" and "links". Then read the run until "state" is "done" (a paid run takes about
-20 seconds once it starts; it may wait in a queue first, see "queue.etaSeconds"):
+The answer contains "id" and "links". Then read the run until "state" is "done". Once it starts, a paid run takes
+${paidRunTakes(typicalPaidSeconds)}; it may wait in a queue first (see "queue.etaSeconds", and
+"queue.typicalPaidRunSeconds" for the measured figure):
 
   curl -s ${origin}/api/runs/<id>
 
@@ -127,8 +138,9 @@ Tools:
   finish(taskId, answer, claims[]) the task verdict: paid calls with verdicts, each quote matched / not, what was NOT checked, report URL
 
 call_paid_api takes an optional idempotencyKey: asking again with the same key returns the same operation and never
-pays twice. A paid call usually takes about 20 seconds. If it has to wait (for the Router's limits or for another
-run), call_paid_api answers outcome "pending" within 45 seconds: then poll task_status; do not ask again.
+pays twice. Timing: ${agentTaskTakes(typicalPaidSeconds)}.
+call_paid_api answers within 45 seconds: when the call is not done by then (on a small host it usually is not), the
+answer is outcome "pending". Then poll task_status every few seconds; do not ask again.
 
 A claim is { text, callNumber, quote }: quote is a whole value copied exactly from the JSON response of that call
 (at least two letters or digits; not true/false/null), and text contains it.
@@ -149,9 +161,10 @@ Source: https://github.com/subetha-labs/subetha-proof-of-call
 `;
 }
 
-export function apiDoc(config: LiveConfig): unknown {
+export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number): unknown {
   return {
     name: "SubEtha Proof of Call live demo",
+    timing: { paidRun: paidRunTakes(typicalPaidSeconds), ...(typicalPaidSeconds === undefined ? {} : { typicalPaidRunSeconds: typicalPaidSeconds }), agentTask: agentTaskTakes(typicalPaidSeconds) },
     network: "Base Sepolia (testnet); team-funded; no wallet needed",
     guide: "/llms.txt",
     scenarios: {

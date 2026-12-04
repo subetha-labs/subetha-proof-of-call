@@ -158,6 +158,15 @@ How it is held to the same rules as the scenario runs (Codex review 1 of the age
   port, and the host of `LIVE_PUBLIC_ORIGIN`) and whose `Origin`, if a browser sent one, is the service's own; the
   MCP SDK's DNS-rebinding protection is on with the same lists. **Behind a reverse proxy, set
   `LIVE_PUBLIC_ORIGIN`**, or every MCP request is refused with `host_not_allowed`.
+- **Paid work is turned off for tasks as for runs.** The gate before a task's paid step (`paceCall`) rechecks
+  that paid work is still on; when the pause trips, queued paid calls of tasks are cancelled unpaid with the reason,
+  and new paid calls are not accepted. When no representation of a task passes the output guard, nothing of it is
+  published.
+- **How long it takes is measured, not assumed.** The service keeps the durations of its recent verified paid runs
+  and verified task calls and reports their median (`typicalPaidRunSeconds` in `/api/status` and next to the queue
+  estimate, in words in `/llms.txt`, `/api`, the page and `start_task`). Until one has finished on the host it says
+  "typically 20–90 seconds depending on the host". On a 2-vCPU host a verified call takes over a minute, so
+  `call_paid_api` normally answers `pending` there and the client polls `task_status`.
 - **What is not checked** is part of every result: the answer's own text, and what a claim means (`notChecked`,
   `uncheckedSentences`, `nonClaims`, and the box at the top of the report).
 

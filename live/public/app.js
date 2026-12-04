@@ -36,7 +36,7 @@
     if (!status.acceptingRuns) { node.textContent = "New runs are paused by the operator. Earlier runs can still be read."; node.className = "status no"; }
     else if (status.paidRunsOff) { node.textContent = (status.paidRunsOff === "paid_runs_paused" ? "Paid runs are paused by the service until an operator has looked at recent failed runs." : "Paid runs are off: the service cannot account for its spending right now.") + " The “different API” scenario still runs (it costs nothing)."; node.className = "status no"; }
     else if (!status.paidRunsPossible) { node.textContent = "Today's test budget for paid runs is used up. The “different API” scenario still runs (it costs nothing)."; node.className = "status no"; }
-    else { node.textContent = "Ready. Paid runs use the team's test funds (" + units(status.remainingTodayAtomic) + " left today)." + (status.running ? " One run is in progress." : "") + queue; node.className = "status ok"; }
+    else { node.textContent = "Ready. Paid runs use the team's test funds (" + units(status.remainingTodayAtomic) + " left today)." + (status.paidRunTakes ? " A paid run takes " + status.paidRunTakes + "." : "") + (status.running ? " One run is in progress." : "") + queue; node.className = "status ok"; }
     var apis = $("apis");
     if (!apis.firstChild) {
       status.apis.forEach(function (api, index) {
@@ -139,7 +139,7 @@
     var asked = run.askedApi ? " The worker asks for GET https://" + run.askedApi.host + run.askedApi.path + "." : "";
     $("run-meta").textContent = "Mandate names GET https://" + run.api.host + run.api.path + "." + asked + " Started " + time(run.createdAt) + ". Run id " + run.id + ".";
     var wait = $("run-wait");
-    if (run.state === "queued" && view.queue) { wait.hidden = false; wait.textContent = "Waiting in the queue: position " + view.queue.position + ", about " + view.queue.etaSeconds + " s."; }
+    if (run.state === "queued" && view.queue) { wait.hidden = false; wait.textContent = "Waiting in the queue: position " + view.queue.position + ", about " + view.queue.etaSeconds + " s." + (view.queue.typicalPaidRunSeconds ? " A paid run takes about " + view.queue.typicalPaidRunSeconds + " s on this host (measured)." : " A paid run takes 20–90 s depending on the host."); }
     else if (run.state === "waiting" && run.wait) { wait.hidden = false; wait.textContent = "Waiting for the Router's own limits until about " + time(run.wait.untilAt) + ": " + run.wait.reason + "."; }
     else { wait.hidden = true; }
     var steps = $("steps");

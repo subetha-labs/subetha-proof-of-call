@@ -24,7 +24,7 @@ import { responseTextOf } from "../agents/worker/src/agent.js";
 import { workOnCall } from "../agents/worker/src/work.js";
 import { AgentTasks, MAX_OPEN_TASKS, MAX_OPEN_TASKS_PER_ADDRESS, TASK_TTL_MS, WHAT_A_TASK_RESULT_MEANS, type AgentSteps } from "../live/src/agent-tasks.js";
 import type { ApiChoice, LiveConfig } from "../live/src/config.js";
-import { outputGuard } from "../live/src/guard.js";
+import { outputGuard, type OutputGuard } from "../live/src/guard.js";
 import { MCP_INSTRUCTIONS, mcpAccessOf, mcpRefusal } from "../live/src/mcp.js";
 import { createLiveServer } from "../live/src/server.js";
 import { LiveService } from "../live/src/service.js";
@@ -89,6 +89,8 @@ let tasks: AgentTasks;
 let offlineCalls: number;
 let client: Client | undefined;
 const started: AgentTasks[] = [];
+/** The guard of each service built in a test (the last one is the running one). */
+const guards: OutputGuard[] = [];
 
 /** The steps of an agent task, run in this process with the doubles (what the child processes do for real). */
 function inProcessSteps(): AgentSteps {
@@ -171,6 +173,7 @@ function build(overrides: Partial<LiveConfig> = {}, options: { toolWaitMs?: numb
   // The one-time step of a new deployment; "the next process" finds the file there.
   if (!existsSync(path.join(root, "budget.json"))) expect(initializeBudget(root, clock.ms)).toEqual({ ok: true });
   const guard = outputGuard([root, os.tmpdir(), FORBIDDEN, ...Object.values(CANARY).filter((value) => value !== CANARY.response)]);
+  guards.push(guard);
   const service = new LiveService({ config, steps: web.steps, now: () => clock.ms, sleep: async (ms) => void (clock.ms += ms), guard });
   const agentTasks = new AgentTasks({ config, service, steps: inProcessSteps(), apis: APIS, guard, now: () => clock.ms, noTimer: true, toolWaitMs: options.toolWaitMs ?? 8_000 });
   started.push(agentTasks);
@@ -222,6 +225,7 @@ beforeEach(() => {
   hooks = { plans: 0, finishes: 0 };
   offlineCalls = 0;
   started.length = 0;
+  guards.length = 0;
 });
 afterEach(async () => {
   hooks = { plans: 0, finishes: 0 };
@@ -260,6 +264,9 @@ describe("a visitor's own agent as the worker, over MCP", () => {
     expect(taskId).toMatch(/^[0-9a-f]{24}$/);
     expect(begun.value.apis.map((api: { id: string }) => api.id)).toEqual(["eth-snapshot", "sol-snapshot", "hello"]);
     expect(begun.value.mandate).toMatchObject({ maxPaidCalls: 3, totalCap: "24000" });
+    // Nothing was measured on this host yet: the timing is a range in words, not a figure.
+    expect(begun.value.timing).toMatchObject({ oneCallTakes: "typically 20–90 seconds depending on the host", toolAnswersWithinSeconds: 8 });
+    expect(begun.value.timing.typicalCallSeconds).toBeUndefined();
     // What the worker is told carries no payment term of the requester's side beyond the caps, and no secret.
     for (const term of ["payTo", "priv-a-x402-get", PAY_TO]) expect(begun.text.includes(term)).toBe(false);
 
@@ -277,6 +284,11 @@ describe("a visitor's own agent as the worker, over MCP", () => {
     const sol = await tool("call_paid_api", { taskId, apiId: "sol-snapshot" });
     expect(sol.value).toMatchObject({ callNumber: 2, outcome: "verified" });
     expect(world.router.counts).toMatchObject({ quote: 2, sign: 2, purchase: 2 });
+    // The verified calls are now this host's measure of what a call takes.
+    expect(live.typicalPaidSeconds()).toBeGreaterThanOrEqual(1);
+    const tools = JSON.stringify(await client!.listTools());
+    expect(tools).toContain("well over a minute");
+    expect(tools).toContain("do NOT call call_paid_api again");
 
     const state = await tool("task_status", { taskId });
     expect(state.value).toMatchObject({ state: "open", paidCalls: 2 });
@@ -332,6 +344,10 @@ describe("a visitor's own agent as the worker, over MCP", () => {
     expect((await tool("finish", { taskId, answer: "again", claims: [] })).value).toEqual(finished.value);
     expect(hooks.finishes).toBe(1);
     expect((await tool("task_status", { taskId })).value).toMatchObject({ state: "closed", record: { taskId, closedBy: "finished" } });
+    // The next task is told the figure measured on this host instead of the range.
+    const later = await tool("start_task", {});
+    expect(later.value.timing.typicalCallSeconds).toBe(live.typicalPaidSeconds());
+    expect(later.value.timing.oneCallTakes).toContain("on this host");
   });
 
   it("an unknown api id is not a request; a URL of one of the task's APIs must be asked for by id", async () => {
@@ -559,6 +575,51 @@ describe("one execution gate for scenario runs and agent tasks", () => {
     expect(live.create({ scenario: "verified", api: "eth-snapshot" }, "198.51.100.7")).toMatchObject({ ok: false, error: "paid_runs_paused" });
   });
 
+  it("when the pause trips, a task admitted earlier does not pay: its queued call is cancelled, a new one refused, the gate says no", async () => {
+    await boot({ ambiguousLimit: 1 }, { toolWaitMs: 30 });
+    const ambiguous: string = (await tool("start_task", {})).value.taskId;
+    const other: string = (await tool("start_task", {})).value.taskId;
+    hooks.planAnswerLost = true;
+    hooks.ledgerFails = true;
+    const lost = await tool("call_paid_api", { taskId: ambiguous, apiId: "eth-snapshot", idempotencyKey: "lost" });
+    await until(() => hooks.plans === 1);
+    await live.idle();
+    expect(["pending", "failed"]).toContain(lost.value.outcome);
+    hooks.planAnswerLost = false;
+    // The other task has one call inside its paid step and one waiting in the queue behind it.
+    const gate = defer();
+    hooks.beforePlan = () => gate.promise;
+    expect((await tool("call_paid_api", { taskId: other, apiId: "eth-snapshot", idempotencyKey: "in-flight" })).value.outcome).toBe("pending");
+    await until(() => hooks.plans === 2);
+    expect((await tool("call_paid_api", { taskId: other, apiId: "sol-snapshot", idempotencyKey: "queued" })).value.outcome).toBe("pending");
+    // The first task ends with an unknown payment status: with a limit of one, paid work is paused now.
+    hooks.finishFails = true;
+    expect((await tool("finish", { taskId: ambiguous, answer: "x", claims: [] })).value.summary).toMatchObject({ payment: "unknown" });
+    hooks.finishFails = false;
+    hooks.ledgerFails = false;
+    expect(live.status().paidRunsOff).toBe("paid_runs_paused");
+    // The queued paid call was taken off the queue, unpaid, with the reason.
+    const queued = await tool("call_paid_api", { taskId: other, apiId: "sol-snapshot", idempotencyKey: "queued" });
+    expect(queued.value).toMatchObject({ outcome: "failed", reason: "paid_runs_paused", paid: false, payment: "none" });
+    // A new paid request is not accepted; an unpaid one (a refusal) still is.
+    expect((await tool("call_paid_api", { taskId: other, apiId: "hello" })).value.error).toBe("paid_runs_paused");
+    expect((await tool("call_paid_api", { taskId: other, url: "https://evil.example.com/x", idempotencyKey: "unpaid" })).value.outcome).toBe("pending");
+    // The gate before a paid step answers the same to anything that reaches it.
+    expect(await live.paceCall("task:probe:1")).toEqual({ ok: false, reason: "paid_runs_paused" });
+    expect(usage()).not.toContain("task:probe:1");
+    gate.resolve();
+    await live.idle();
+    expect((await tool("call_paid_api", { taskId: other, url: "https://evil.example.com/x", idempotencyKey: "unpaid" })).value.outcome).toBe("refused_before_payment");
+    // The call that was already inside its paid step went on and was paid. (Whether it verifies is not the point
+    // here: the Router double hands its next session to the earlier purchase whose answer was lost.)
+    const went = (await tool("call_paid_api", { taskId: other, apiId: "eth-snapshot", idempotencyKey: "in-flight" })).value;
+    expect(["verified", "not_verified"]).toContain(went.outcome);
+    expect(went).toMatchObject({ callNumber: 1, paid: "11000" });
+    // Only the call that was already inside its paid step went on.
+    expect(hooks.plans).toBe(2);
+    expect(world.router.counts.sign).toBe(2);
+  });
+
   it("the open-task slots are taken before anything is awaited, and one address cannot hold them all", async () => {
     await boot();
     const gate = defer();
@@ -690,6 +751,22 @@ describe("every end of a task leaves a ledger-derived record and a settled reser
     expect(next.tasks.record(taskId)).toMatchObject({ closedBy: "recovered", decided: false, summary: { spent: "24000" } });
     // One task with unreadable books and one with no files at all: both reservations stay counted.
     expect(remaining(next.live)).toBe(String(600_000 - 48_000));
+  });
+
+  it("when no representation of a task is clean (even its id is forbidden), nothing of it is published, and its books are still closed", async () => {
+    await boot();
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    await tool("call_paid_api", { taskId, apiId: "eth-snapshot" });
+    guards.at(-1)!.add(taskId);
+    const finished = await tasks.finish(taskId, "The price is 1548.2.", [{ text: "The price is 1548.2", callNumber: 1, quote: "1548.2" }]);
+    expect(finished).toEqual({ ok: true, value: { decided: false, withheld: true } });
+    expect(tasks.record(taskId)).toBeUndefined();
+    expect(existsSync(path.join(root, "tasks", taskId))).toBe(false);
+    expect((await fetch(`${base}/tasks/${taskId}`)).status).toBe(404);
+    expect((await fetch(`${base}/tasks/${taskId}/report`)).status).toBe(404);
+    // Private matters go on unchanged: the reservation is settled to the ledger and the working files are removed.
+    expect(remaining()).toBe(String(600_000 - 11_000));
+    expect(readdirSync(path.join(root, "agent-work"))).toEqual([]);
   });
 
   it("a record or a report that would carry a forbidden value is not published", async () => {

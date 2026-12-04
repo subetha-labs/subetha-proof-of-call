@@ -22,6 +22,7 @@ import path from "node:path";
 import { privateDir, writePrivate, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import { EXPLORER_TX, NETWORK, USDC, type ApiChoice, type LiveConfig } from "./config.js";
 import { NO_GUARD, type OutputGuard } from "./guard.js";
+import { paidRunTakes } from "./model.js";
 import { sensitiveValuesOf } from "./runner.js";
 import { nodeExec, offlineRequesterEnvOf, requesterEnvOf, workerEnvOf, type Exec, type RunDirs, type StepResult } from "./steps.js";
 
@@ -70,7 +71,7 @@ export interface GateJob<T> {
   readonly paid: boolean;
   run(): Promise<T>;
   /** The answer when the job is taken off the queue before it started (the service is stopping). */
-  cancelled(): T;
+  cancelled(reason: string): T;
 }
 
 /** What agent tasks need of the service: the same admission, budget, queue and pacing as the scenario runs. */
@@ -88,8 +89,15 @@ export interface TaskGate {
   unresolvedTasks(): { readonly id: string; readonly amount: bigint }[];
   /** Puts a job behind every queued run and job. Refused when the queue is full or the service is stopping. */
   submit<T>(job: GateJob<T>): { readonly ok: true; readonly done: Promise<T> } | { readonly ok: false; readonly error: string; readonly detail: string };
-  /** Inside a job: waits for the Router's limits, then notes the quote and the opened session. `false`: stopping, nothing noted. */
-  paceCall(session: string): Promise<boolean>;
+  /**
+   * Inside a job, the gate before the paid step: waits for the Router's limits, rechecks that paid work is still on,
+   * then notes the quote and the opened session. Not ok (stopping, or paid work was turned off): nothing noted, do not pay.
+   */
+  paceCall(session: string): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }>;
+  /** Notes how long one verified paid call took on this host (the service's own measure of "how long does it take"). */
+  notePaidDuration(ms: number): void;
+  /** Median seconds of the recent verified paid calls measured on this host, if any. */
+  typicalPaidSeconds(): number | undefined;
   /** The Router session of a call ended with a proof, or was never opened. */
   closeCall(session: string): void;
 }
@@ -379,6 +387,8 @@ export class AgentTasks {
         task: text,
         apis: this.apisView(),
         mandate: { maxPaidCalls: TASK_MAX_CALLS, totalCap: reserved.toString(), asset: "test USDC on Base Sepolia (smallest unit, 6 decimals)", expiresInSeconds: Math.floor(TASK_TTL_MS / 1000), note: "price is what the API charges for one call. The requester pays that plus the Router's fee (about 1000 per call), so a call's `paid` is a little more than its price." },
+        // Measured on this host, not assumed: a number of seconds when a verified call has finished here, else a range.
+        timing: { oneCallTakes: paidRunTakes(this.#gate.typicalPaidSeconds()), ...(this.#gate.typicalPaidSeconds() === undefined ? {} : { typicalCallSeconds: this.#gate.typicalPaidSeconds() }), toolAnswersWithinSeconds: Math.round(this.#toolWaitMs / 1000), note: "When a call is not done within the tool's answer time, call_paid_api answers \"pending\": poll task_status, do not ask again." },
         rules: TASK_RULES,
       },
     };
@@ -447,7 +457,7 @@ export class AgentTasks {
     const submitted = this.#gate.submit<Record<string, unknown>>({
       paid: api !== undefined,
       run: () => (api !== undefined ? this.#paidCall(task, seq, api, label) : this.#refusedCall(task, asked!, label)),
-      cancelled: () => ({ api: label, outcome: "failed", reason: "service_stopping", paid: false, payment: "none", note: "The service stopped before this request started. Nothing was signed and no funds moved." }),
+      cancelled: (reason) => notStarted(label, reason),
     });
     if (!submitted.ok) {
       task.requests -= 1;
@@ -487,7 +497,9 @@ export class AgentTasks {
   async #paidCall(task: OpenTask, seq: number, api: ApiChoice, label: string): Promise<Record<string, unknown>> {
     const session = `task:${task.id}:${seq}`;
     // Nothing has been asked of the Router yet: a stop request ends the request here, unpaid.
-    if (!(await this.#gate.paceCall(session))) return { api: label, outcome: "failed", reason: "service_stopping", paid: false, payment: "none", note: "The service stopped before this request started. Nothing was signed and no funds moved." };
+    const gate = await this.#gate.paceCall(session);
+    if (!gate.ok) return notStarted(label, gate.reason);
+    const startedAt = Date.now();
     const before = (await this.#consumed(task.dirs)) ?? 0n;
     // From here only the requester's ledger can say that nothing was paid.
     task.planAttempted = true;
@@ -527,7 +539,11 @@ export class AgentTasks {
     const router = isRecord(verdict["router"]) ? verdict["router"] : {};
     const isVerified = verdict["verified"] === true;
     // A session that ended with a proof is free again; an unproven one is held by the Router until its deadline.
-    if (isVerified) this.#gate.closeCall(session);
+    if (isVerified) {
+      this.#gate.closeCall(session);
+      // Real elapsed time of a verified call on this host: what the guides quote instead of a fixed figure.
+      this.#gate.notePaidDuration(Date.now() - startedAt);
+    }
     const inbound = match(router["inboundTxRef"], TX);
     const outbound = match(router["outboundTxRef"], TX);
     const reason = isVerified ? undefined : match(verdict["unverifiedReason"], REASON) ?? match(work["reason"], REASON) ?? "not_verified";
@@ -729,11 +745,19 @@ export class AgentTasks {
       if (!this.#guard.clean(JSON.stringify(out))) out = { taskId: id, decided: false, withheld: true };
     }
     const dir = path.join(this.#tasksDir, id);
+    // The exact text that is written is checked once more. When no representation of the task is clean (even its
+    // id is not), nothing of it is public: nothing is stored or served, while its budget is settled as usual.
+    const text = `${JSON.stringify(out, null, 2)}\n`;
+    if (!this.#guard.clean(text)) {
+      this.#log("live: no representation of an agent task passed the output guard; nothing of it is published");
+      rmSync(dir, { recursive: true, force: true });
+      return { decided: false, withheld: true };
+    }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     // Durable write (temporary file, fsync, rename): a reader sees the whole report or none.
     if (report !== undefined) writePrivate(path.join(dir, "report.html"), report);
     else rmSync(path.join(dir, "report.html"), { force: true });
-    writePrivateJson(path.join(dir, "record.json"), out);
+    writePrivate(path.join(dir, "record.json"), text);
     return out;
   }
 
@@ -781,6 +805,13 @@ export class AgentTasks {
     this.#timer = undefined;
     await this.closeAll();
   }
+}
+
+/** The answer for a request that ended before anything was asked of the Router: nothing signed, with the reason. */
+function notStarted(label: string, reason: string): Record<string, unknown> {
+  const why = match(reason, REASON) ?? "not_started";
+  const note = why === "service_stopping" ? "The service stopped before this request started." : why === "paid_runs_paused" ? "Paid work was paused by the service before this request started (repeated calls whose payment status could not be established)." : "Paid work was turned off before this request started.";
+  return { api: label, outcome: "failed", reason: why, paid: false, payment: "none", note: `${note} Nothing was signed and no funds moved.` };
 }
 
 function dirsOf(root: string): RunDirs {
