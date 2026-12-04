@@ -18,10 +18,12 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-import { MANDATE_VERSION, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type Trust } from "../../../packages/protocol/src/index.js";
+import { MANDATE_VERSION, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { answerOptionFor, auditTask } from "../../requester/src/audit.js";
+import type { EnsHireSeam } from "../../requester/src/hire-ens.js";
+import { readHire, type EnsWorker, type HireApi } from "../../requester/src/hire.js";
 import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
 import type { ReportParties } from "../../requester/src/report.js";
 import type { RouterPort } from "../../requester/src/router.js";
@@ -86,11 +88,11 @@ export interface CoreDeps {
    */
   readonly transportFor?: (home: string) => RequesterTransport;
   /**
-   * Witness design 6.2/6.4: hiring an ENS-named worker. Absent until lane W's resolver and pinned transport are
-   * integrated (then this runs `hireWorker` from agents/requester/src/hire.ts); `hireEns` answers
-   * `ens_worker_not_available` while it is absent. Nothing is committed or spent before it is called.
+   * Witness design 6.2/6.4: hiring an ENS-named worker (`ensHireSeam` from agents/requester/src/hire-ens.ts: lane W's
+   * resolver and pinned transport plugged into `hireWorker`). Absent when no ENS RPC is configured; `hireEns` then
+   * answers `ens_worker_not_available` and nothing is committed, started or spent.
    */
-  readonly hireEns?: (input: { readonly mandate: { readonly id: string; readonly providers: readonly Provider[]; readonly perCallMax: string; readonly totalMax: string; readonly maxCalls: number; readonly expiresAtMs: number }; readonly task: string; readonly name: string }) => Promise<Result<Record<string, unknown>>>;
+  readonly hireEns?: EnsHireSeam;
   /** Values that must never appear in a result (the requester's key, the Router token). */
   readonly secrets: readonly string[];
   readonly parties?: ReportParties;
@@ -114,10 +116,20 @@ interface MandateTerms {
   readonly expiresAtMs: number;
 }
 
+/** An ENS-named worker's task: the snapshot resolved for it and the APIs it is offered. */
+interface EnsTask {
+  readonly snapshot: EnsWorker;
+  readonly apis: readonly HireApi[];
+  /** The hire's worker section of the verdict (signature checks), once the hire has ended. */
+  checks?: TaskVerdictWorker;
+}
+
 interface TaskState {
   readonly id: string;
   readonly mandateId: string;
-  readonly worker: WorkerKind;
+  /** A local worker kind, or `ens` (then `ens` holds the snapshot). */
+  readonly worker: WorkerKind | "ens";
+  readonly ens?: EnsTask;
   readonly instruction: string;
   readonly dirs: { readonly home: string; readonly handoffDir: string; readonly workDir: string; readonly reportFile: string };
   readonly mandate: Mandate;
@@ -162,6 +174,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The ENS snapshot a hire records, as shown to the client (the worker's own agent-context text is left out). */
+function snapshotView(worker: EnsWorker): Record<string, unknown> {
+  return { ensName: worker.ensName, chainId: worker.chainId, blockNumber: worker.blockNumber, blockHash: worker.blockHash, address: worker.address, endpoint: worker.endpoints.mcp, pinnedAddress: worker.pinnedAddress };
+}
+
 /** The values under names that mean a private key (`sk`, `secret…`, `private…`), at any depth of a key file. */
 function privateKeysOf(value: unknown, found: (value: string) => void, depth = 0): void {
   if (depth > 4 || !isRecord(value)) return;
@@ -182,11 +199,14 @@ export function callSecretsOf(home: string): string[] {
   const add = (value: unknown, min: number): void => {
     if (typeof value === "string" && value.length >= min) out.add(value);
   };
+  // An ENS hire's task secret (what authenticates the requester to the worker for this task).
+  const hireInput = readJson(path.join(home, "hire-input.json"), 256 * 1024);
+  if (isRecord(hireInput)) add(hireInput["taskSecret"], 16);
   let calls: string[] = [];
   try {
     calls = readdirSync(path.join(home, "calls"));
   } catch {
-    return [];
+    return [...out];
   }
   for (const name of calls.slice(0, 64)) {
     const dir = path.join(home, "calls", name);
@@ -419,10 +439,20 @@ export class RequesterCore {
     });
   }
 
+  /** The ceiling and the queue, checked again right before anything is committed. */
+  #roomFor(terms: MandateTerms): { readonly ok: false; readonly error: string; readonly detail: string } | undefined {
+    const committed = this.#deps.budget.committed;
+    const total = BigInt(terms.totalMax);
+    if (committed + total > this.#deps.limits.maxTotalAtomic) return { ok: false, error: "over_ceiling", detail: `Hiring under this mandate would commit ${committed + total} in total, above this requester's ceiling of ${this.#deps.limits.maxTotalAtomic} for all hires.` };
+    if ([...this.#tasks.values()].filter((task) => task.state === "queued" || task.state === "running").length >= 4) return { ok: false, error: "busy", detail: "Four hires are already queued or running; wait for one to finish." };
+    return undefined;
+  }
+
   /**
-   * Witness design 6.4: `hire_worker` with `worker: { kind: "ens", name }`. The seam for lane W's resolver: the
-   * mandate and the task are checked here as for a local worker, then the hire is handed to `deps.hireEns`. While that
-   * is not integrated, nothing is committed, started or spent.
+   * Witness design 6.4: `hire_worker` with `worker: { kind: "ens", name }`. The mandate and the task are checked as for
+   * a local worker; the name is then resolved afresh and its endpoint pinned (a refusal commits nothing). Only then is
+   * the total cap committed and the task created; the hire runs in the background like a local one (one hire at a
+   * time) and the task id is returned at once.
    */
   async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string }): Promise<Result<Record<string, unknown>>> {
     const off = this.#hiringOff();
@@ -433,8 +463,160 @@ export class RequesterCore {
     const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
     if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
     if (this.#now() >= terms.expiresAtMs) return fail("mandate_expired", "This mandate has expired; create a new one.");
-    if (this.#deps.hireEns === undefined) return fail("ens_worker_not_available", "Hiring a worker by ENS name is not available in this version of the requester. Nothing was committed, started or spent.");
-    return this.#guard(await this.#deps.hireEns({ mandate: terms, task: instruction, name: input.name }));
+    const seam = this.#deps.hireEns;
+    if (seam === undefined) return fail("ens_worker_not_available", "Hiring a worker by ENS name needs an ENS RPC (poc setup --ens-rpc-url, or ENS_RPC_URL). Nothing was committed, started or spent.");
+    const room = this.#roomFor(terms);
+    if (room !== undefined) return room;
+
+    let resolved: Awaited<ReturnType<EnsHireSeam["resolve"]>>;
+    try {
+      resolved = await seam.resolve(input.name);
+    } catch {
+      resolved = { ok: false, reason: "ens_unreachable" };
+    }
+    if (!resolved.ok) return this.#guard(fail(resolved.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120), "The worker could not be resolved and pinned for this hire. Nothing was committed, contacted or spent."));
+    // The resolution took time: everything that may have changed meanwhile is checked again, then the rest runs
+    // without a pause until the hire is queued.
+    const offNow = this.#hiringOff();
+    if (offNow !== undefined) return offNow;
+    if (this.#now() >= terms.expiresAtMs) return fail("mandate_expired", "This mandate has expired; create a new one.");
+    const roomNow = this.#roomFor(terms);
+    if (roomNow !== undefined) return roomNow;
+
+    const id = this.#id("task");
+    const first = terms.providers[0]!;
+    const parsed = parseMandate({
+      version: MANDATE_VERSION,
+      taskId: id,
+      worker: "ens-worker",
+      profileId: first.profileId,
+      inbound: this.#deps.inbound,
+      allow: terms.providers.map((provider) => ({ method: provider.method, host: provider.host, path: provider.path, upstream: provider.upstream, ...(provider.profileId === first.profileId ? {} : { profileId: provider.profileId }) })),
+      perCallMaxTotal: terms.perCallMax,
+      totalMax: terms.totalMax,
+      maxCalls: terms.maxCalls,
+      acceptTlsModes: ["proxy"],
+      createdAtMs: this.#now(),
+      expiresAtMs: terms.expiresAtMs,
+    });
+    if (!parsed.ok) return fail("bad_mandate", "The mandate could not be written for this task.");
+    // The hire's total cap is on disk before anything of the task exists and before the worker is contacted.
+    if (!this.#deps.budget.commit(id, BigInt(terms.totalMax))) return fail("budget_unavailable", "The hire could not be recorded; nothing was started.");
+    let dirs: TaskState["dirs"];
+    try {
+      const dir = privateDir(path.join(this.#deps.baseDir, id));
+      // No worker runs here: `workDir` is never created for an ENS hire.
+      dirs = { home: privateDir(path.join(dir, "requester-home")), handoffDir: privateDir(path.join(dir, "handoff")), workDir: path.join(dir, "worker-home"), reportFile: path.join(dir, "report.html") };
+      writePrivateJson(path.join(dirs.home, "mandate.json"), parsed.value);
+      appendLedger(path.join(dirs.home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, this.#now);
+    } catch {
+      return fail("task_not_created", "The task's files could not be written; nothing was started.");
+    }
+    const apis: HireApi[] = terms.providers.map((provider) => ({ id: provider.id, description: provider.description, target: { method: "GET", host: provider.host, path: provider.path } }));
+    const task: TaskState = { id, mandateId: terms.id, worker: "ens", ens: { snapshot: resolved.worker, apis }, instruction, dirs, mandate: parsed.value, state: "queued", events: [] };
+    this.#tasks.set(id, task);
+    this.#chain = this.#chain.then(() => this.#runEns(task, seam)).catch(() => undefined);
+    return this.#guard({
+      ok: true,
+      value: {
+        taskId: id,
+        state: task.state,
+        worker: { kind: "ens", name: resolved.worker.ensName },
+        ensSnapshot: snapshotView(resolved.worker),
+        note: "The name was resolved for this hire at one pinned block and its endpoint pinned; the hire records this snapshot and every request to the worker goes to the pinned address. The worker must sign its acceptance with the snapshot's address before anything is paid. Wait with task_status (waitSeconds) until the state is done or failed, then call get_result. A paid call takes about 15 seconds or more.",
+      },
+    });
+  }
+
+  async #runEns(task: TaskState, seam: EnsHireSeam): Promise<void> {
+    const ens = task.ens!;
+    if (this.#stopping || this.#halted || this.#now() >= task.mandate.expiresAtMs) {
+      task.state = "failed";
+      task.failure = this.#stopping ? "requester_stopping" : this.#halted ? "worker_cleanup_failed" : "mandate_expired_before_start";
+      return;
+    }
+    task.state = "running";
+    try {
+      const result = await seam.run({ home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, worker: ens.snapshot, instruction: task.instruction, apis: ens.apis });
+      if (!result.ok) {
+        task.state = "failed";
+        task.failure = result.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+        return;
+      }
+      task.ended = result.ended;
+      if (result.verdict !== undefined) {
+        const { worker, ...verdict } = result.verdict;
+        ens.checks = worker;
+        task.verdict = verdict;
+        this.#writeReport(task, verdict);
+      }
+      if (result.ended === "done") task.state = "done";
+      else {
+        // Paid calls (if any) are in the verdict as always.
+        task.state = "failed";
+        task.failure = result.ended;
+      }
+    } catch {
+      task.state = "failed";
+      task.failure = "requester_error";
+    }
+  }
+
+  /** What the hire record of an ENS task says so far: snapshot, signature checks, and each request's last state. */
+  #hireView(task: TaskState): Record<string, unknown> | undefined {
+    const ens = task.ens;
+    if (ens === undefined) return undefined;
+    const record = readHire(task.dirs.home);
+    const worker = record !== undefined && record.worker.kind === "ens" ? record.worker : ens.snapshot;
+    const clean = (value: string): string => value.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+    const check = (entry: { readonly valid: boolean } | undefined): string => (entry === undefined ? "pending" : entry.valid ? "valid" : "invalid");
+    return {
+      ensSnapshot: snapshotView(worker),
+      signatureChecks: {
+        acceptance: check(record?.acceptance),
+        answer: check(record?.result),
+        ...(record?.result?.reason === undefined ? {} : { answerReason: clean(record.result.reason) }),
+        ...(ens.checks?.reason === undefined ? {} : { reason: clean(ens.checks.reason) }),
+        signer: worker.address,
+        note: "Both texts are rebuilt from the requester's own values and must be signed by the address resolved from ENS for this hire.",
+      },
+      requests: (record?.seqs ?? []).slice(0, 64).map((entry) => {
+        const last = entry.history[entry.history.length - 1];
+        return {
+          seq: entry.seq,
+          apiId: clean(entry.apiId),
+          state: last?.state ?? "received",
+          ...(last !== undefined && "callNumber" in last && typeof last.callNumber === "number" ? { callNumber: last.callNumber } : {}),
+          ...(last?.state === "call_ended" ? { verified: last.verified } : {}),
+          ...(last?.state === "refused" ? { reason: clean(last.reason) } : {}),
+          ...(last?.state === "supplied" ? { suppliedOutcome: clean(last.outcome) } : {}),
+        };
+      }),
+    };
+  }
+
+  /** The progress of an ENS task as events, derived from its hire record. */
+  #ensEvents(task: TaskState): Record<string, unknown>[] {
+    const record = readHire(task.dirs.home);
+    if (record === undefined) return [];
+    const clean = (value: string): string => value.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+    const events: Record<string, unknown>[] = [];
+    if (record.acceptance !== undefined) events.push({ type: "worker_accepted", signatureValid: record.acceptance.valid });
+    for (const entry of record.seqs.slice(0, 64)) {
+      for (const state of entry.history) {
+        if (state.state === "received") events.push({ type: "worker_asked", seq: entry.seq, apiId: clean(entry.apiId) });
+        else if (state.state === "refused") events.push(state.reason.startsWith("failed:") ? { type: "failed_before_payment", seq: entry.seq, reason: clean(state.reason.slice("failed:".length)) } : { type: "refused_before_payment", seq: entry.seq, reason: clean(state.reason) });
+        else if (state.state === "call_ended") events.push({ type: "call_verdict", seq: entry.seq, callNumber: state.callNumber, verified: state.verified });
+        else if (state.state === "supplied") events.push({ type: "result_supplied_to_worker", seq: entry.seq, outcome: clean(state.outcome) });
+      }
+    }
+    if (record.result !== undefined) events.push({ type: "worker_answered", signatureValid: record.result.valid });
+    if (task.ended !== undefined) events.push({ type: "ended", why: task.ended });
+    return events;
+  }
+
+  #workerShown(task: TaskState): unknown {
+    return task.ens === undefined ? task.worker : { kind: "ens", name: task.ens.snapshot.ensName };
   }
 
   async #paceQuote(): Promise<void> {
@@ -474,11 +656,17 @@ export class RequesterCore {
       task.failure = this.#stopping ? "requester_stopping" : this.#halted ? "worker_cleanup_failed" : "mandate_expired_before_start";
       return;
     }
+    if (task.worker === "ens") {
+      task.state = "failed";
+      task.failure = "requester_error";
+      return;
+    }
+    const kind = task.worker;
     task.state = "running";
     let worker: WorkerHandle | undefined;
     let gone = false;
     try {
-      worker = this.#deps.startWorker(task.worker, { handoffDir: task.dirs.handoffDir, workDir: task.dirs.workDir });
+      worker = this.#deps.startWorker(kind, { handoffDir: task.dirs.handoffDir, workDir: task.dirs.workDir });
       this.#current = worker;
       void worker.done.then((exit) => {
         gone = true;
@@ -524,7 +712,7 @@ export class RequesterCore {
       const secrets = [...this.#deps.secrets, ...callSecretsOf(task.dirs.home)];
       const shown = this.#shown(verdict, secrets).verdict;
       const trace = readTrace(task.dirs.handoffDir).map((line) => (containsSecret(line, secrets) ? WITHHELD_TEXT : line));
-      const html = renderTaskReport({ mandate: task.mandate, verdict: shown, instruction: task.instruction, trace, brain: task.worker, ...(this.#deps.parties === undefined ? {} : { parties: this.#deps.parties }) });
+      const html = renderTaskReport({ mandate: task.mandate, verdict: shown, instruction: task.instruction, trace, brain: task.ens === undefined ? task.worker : `ens:${task.ens.snapshot.ensName}`, ...(this.#deps.parties === undefined ? {} : { parties: this.#deps.parties }) });
       // The page is checked as a whole before it exists as a file: a report that would carry a secret is not written.
       if (containsSecret(html, secrets)) return;
       writePrivate(task.dirs.reportFile, html);
@@ -552,8 +740,9 @@ export class RequesterCore {
       value: {
         taskId: task.id,
         state: task.state,
-        worker: task.worker,
-        events: task.events.map((event) => {
+        worker: this.#workerShown(task),
+        ...(task.ens === undefined ? {} : { hire: this.#hireView(task) }),
+        events: task.ens !== undefined ? this.#ensEvents(task) : task.events.map((event) => {
           if (event.type === "request") return { type: "worker_asked", api: `https://${event.host}${event.path}`.slice(0, 200) };
           if (event.type === "refused") return { type: event.signed ? "call_failed_after_payment" : "refused_before_payment", reason: event.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120) };
           if (event.type === "handed_over") return { type: "paid_and_handed_to_worker", callNumber: event.callNumber, totalAtomic: event.total };
@@ -595,7 +784,8 @@ export class RequesterCore {
       return fail("books_unreadable", "The requester's ledger of this task could not be read.");
     }
     const spent = { consumedAtomic: consumed, consumed: `${units6(consumed)} test USDC`, totalMaxAtomic: task.mandate.totalMax, perCallMaxAtomic: task.mandate.perCallMaxTotal, paidCalls: calls, maxCalls: task.mandate.maxCalls };
-    if (task.verdict === undefined) return this.#guard({ ok: true, value: { taskId: task.id, state: task.state, worker: task.worker, failure: task.failure ?? "no_verdict", spent, note: "No verdict could be decided for this task. Amounts come from the requester's ledger." } });
+    const hire = task.ens === undefined ? {} : { hire: this.#hireView(task) };
+    if (task.verdict === undefined) return this.#guard({ ok: true, value: { taskId: task.id, state: task.state, worker: this.#workerShown(task), failure: task.failure ?? "no_verdict", ...hire, spent, note: "No verdict could be decided for this task. Amounts come from the requester's ledger." } });
     const { verdict, withheld } = this.#shown(task.verdict, [...this.#deps.secrets, ...this.#secretsOf(task)]);
     const tx = (hash: string | undefined): string | undefined => (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? `https://sepolia.basescan.org/tx/${hash}` : undefined);
     const report = task.reportWritten === true && existsSync(task.dirs.reportFile) ? { reportFile: path.relative(this.#deps.baseDir, task.dirs.reportFile), reportFileAbsolute: task.dirs.reportFile } : {};
@@ -604,9 +794,10 @@ export class RequesterCore {
       value: {
         taskId: task.id,
         state: task.state,
-        worker: task.worker,
+        worker: this.#workerShown(task),
         endedBecause: task.ended,
         ...(task.failure === undefined ? {} : { failure: task.failure }),
+        ...hire,
         answerFromWorker: { untrusted: true, present: verdict.answer.present, text: verdict.answer.text },
         paidCalls: verdict.calls.map((call) => ({
           callNumber: call.callNumber,

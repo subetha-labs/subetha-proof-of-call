@@ -16,7 +16,7 @@ import { TOOLKIT_VERSION } from "./pins.js";
 import { setup } from "./setup.js";
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs"],
+  setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs", "ens-rpc-url", "ens-universal-resolver"],
   mcp: ["data-dir"],
   audit: ["data-dir"],
 });
@@ -26,12 +26,14 @@ export const USAGE = [
   `poc ${TOOLKIT_VERSION}: SubEtha Proof of Call requester toolkit (Base Sepolia test funds only)`,
   "",
   "  poc setup --witness <https origin> --funding-key-file <path> --router-access-file <path>",
-  "            --delivery-bin <path> --srs <path> [--router-url <https origin>] [--pinned-build] [--data-dir <dir>]",
+  "            --delivery-bin <path> --srs <path> [--ens-rpc-url <https Sepolia RPC>] [--ens-universal-resolver <address>]",
+  "            [--router-url <https origin>] [--pinned-build] [--data-dir <dir>]",
   "  poc mcp [--data-dir <dir>]",
   "  poc audit <taskId> [--data-dir <dir>]",
   "",
   "The funding key and the Router token are read from files (chmod 600), never from the command line.",
   "Data directory: --data-dir, else POC_DATA_DIR, else ~/.subetha-proof-of-call.",
+  "ENS: poc mcp uses ENS_RPC_URL (and ENS_UNIVERSAL_RESOLVER) when set, else the values given to setup.",
 ].join("\n");
 
 /** Anything that looks like a 32-byte hex secret (with or without 0x), anywhere in an argument. */
@@ -98,6 +100,10 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
       ...optional("routerAccessFile", value("router-access-file")),
       ...optional("deliveryBin", value("delivery-bin", "SUBETHA_ZKTLS_DELIVERY_BIN")),
       ...optional("srsFile", value("srs", "DELIVERY_SRS_DAT", "SUBETHA_ZKTLS_SRS_DAT")),
+      // From the flags only: an ENS_RPC_URL in the environment is read by poc mcp itself and never copied into the
+      // configuration (it may carry an API key).
+      ...optional("ensRpcUrl", value("ens-rpc-url")),
+      ...optional("ensUniversalResolver", value("ens-universal-resolver")),
       requirePinned: parsed.flags.has("pinned-build"),
       platform: `${process.platform}-${process.arch}`,
       nodeVersion: process.version,

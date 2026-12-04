@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
+import { ensConfigFromEnv } from "../../identity/src/ens.js";
 import { isWitnessOrigin } from "../../protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../../runtime/src/fsutil.js";
 import { CONFIG_VERSION, configFile, fundingKeyAddress, readConfig, readRouterAccess, type PocConfig } from "./config.js";
@@ -25,6 +26,10 @@ export interface SetupInput {
   readonly routerAccessFile?: string;
   readonly deliveryBin?: string;
   readonly srsFile?: string;
+  /** A Sepolia https RPC for resolving workers' ENS names (optional). */
+  readonly ensRpcUrl?: string;
+  /** An override of the Sepolia Universal Resolver address (optional). */
+  readonly ensUniversalResolver?: string;
   readonly requirePinned: boolean;
   readonly platform: string;
   readonly nodeVersion: string;
@@ -126,12 +131,30 @@ export async function setup(input: SetupInput): Promise<boolean> {
     else print(`  ✓ SRS ${srsFile} (sha256 checked)`);
   }
 
+  print("ENS (finding workers by name on Sepolia)");
+  const ensRpcUrl = input.ensRpcUrl ?? previous?.ensRpcUrl;
+  const ensUniversalResolver = input.ensUniversalResolver ?? previous?.ensUniversalResolver;
+  let ens: Pick<PocConfig, "ensRpcUrl" | "ensUniversalResolver"> = {};
+  if (ensRpcUrl === undefined) {
+    if (ensUniversalResolver !== undefined) fail("--ens-universal-resolver needs --ens-rpc-url");
+    else print("  ! no ENS RPC given (--ens-rpc-url <https Sepolia RPC>): resolve_worker and hire_worker will answer that ENS is not configured unless ENS_RPC_URL is set for poc mcp");
+  } else {
+    const checked = ensConfigFromEnv({ ENS_RPC_URL: ensRpcUrl, ...(ensUniversalResolver === undefined ? {} : { ENS_UNIVERSAL_RESOLVER: ensUniversalResolver }) });
+    if (!checked.ok) fail(checked.reason.replace("ENS_RPC_URL", "--ens-rpc-url").replace("ENS_UNIVERSAL_RESOLVER", "--ens-universal-resolver"));
+    else {
+      ens = { ensRpcUrl: checked.config.rpcUrl, ...(checked.config.universalResolverAddress === undefined ? {} : { ensUniversalResolver: checked.config.universalResolverAddress }) };
+      // Only the origin is shown: an RPC URL can carry an API key in its path or query.
+      print(`  ✓ ENS RPC ${new URL(checked.config.rpcUrl).origin} (Sepolia; names are resolved afresh for every hire, at one pinned block)${checked.config.universalResolverAddress === undefined ? "" : `, Universal Resolver ${checked.config.universalResolverAddress}`}`);
+      print("    The URL is kept in config.json (mode 600). If it carries an API key you would rather not store, leave it out here and set ENS_RPC_URL for poc mcp instead.");
+    }
+  }
+
   if (!ok || fundingKeyFile === undefined || payerAddress === undefined || witnessOrigin === undefined || routerUrl === undefined || routerAccessFile === undefined || witness === undefined || deliveryBin === undefined || deliverySha256 === undefined || srsFile === undefined) {
     print("Setup is not complete; nothing was written. Fix the lines marked ✗ and run setup again.");
     return false;
   }
   privateDir(input.dataDir);
-  const config: PocConfig = { version: CONFIG_VERSION, witnessOrigin, routerUrl, fundingKeyFile, payerAddress, routerAccessFile, deliveryBin, deliverySha256, srsFile, witness };
+  const config: PocConfig = { version: CONFIG_VERSION, witnessOrigin, routerUrl, fundingKeyFile, payerAddress, routerAccessFile, deliveryBin, deliverySha256, srsFile, witness, ...ens };
   writePrivateJson(configFile(input.dataDir), config);
   print(`Setup complete. Configuration: ${configFile(input.dataDir)}`);
   print(`Next: claude mcp add subetha-requester -- npx -y @subetha/proof-of-call@${TOOLKIT_VERSION} mcp${input.dataDirGiven ? ` --data-dir ${input.dataDir}` : ""}`);

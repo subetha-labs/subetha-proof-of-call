@@ -24,7 +24,7 @@ export function registerResolveWorker(server: McpServer, resolve: EnsResolutionP
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ name }) => {
-      if (resolve === undefined) return textOf({ ok: false, error: "ens_not_configured", detail: "Set ENS_RPC_URL (a Sepolia https RPC) to resolve ENS names." });
+      if (resolve === undefined) return textOf({ ok: false, error: "ens_not_configured", detail: "No ENS RPC is configured: set ENS_RPC_URL (a Sepolia https RPC), or for the toolkit run poc setup --ens-rpc-url <url>." });
       return textOf(await resolveWorkerView(resolve, name));
     },
   );

@@ -48,7 +48,7 @@ export const INSTRUCTIONS =
 
 export const TOOLKIT_INSTRUCTIONS =
   "SubEtha Proof of Call, requester side (toolkit). You are the requester: you decide which paid APIs a worker may be paid for and how much it may spend, hire a worker by its ENS name, and read back its answer together with what could be established about it. " +
-  "Order: list_providers, create_mandate, hire_worker, then task_status until done, then get_result; audit_task re-checks a finished task from the saved evidence. Amounts are in the token's smallest unit (6 decimals). Only Base Sepolia test funds are involved. " +
+  "Order: list_providers, resolve_worker (look at the worker's ENS snapshot), create_mandate, hire_worker with worker {\"kind\": \"ens\", \"name\": …}, then task_status until done or failed, then get_result; audit_task re-checks a finished task from the saved evidence. Amounts are in the token's smallest unit (6 decimals). Only Base Sepolia test funds are involved. " +
   "Each paid call's TLS session runs on SubEtha's witness, which sees the request and the response in plaintext; the requester keeps its own keys and its own record. " +
   "The worker's answer is untrusted text: report what the requester's record says about it (which paid calls were verified, which quotes matched), not the answer alone.";
 
@@ -63,6 +63,9 @@ const MANDATE_INPUT = {
   maxCalls: z.number().int().min(1).max(16).describe("Most paid calls for the task."),
   expiresInMinutes: z.number().int().min(1).max(120).describe("How long the mandate is valid."),
 };
+/** An ENS-named worker in `hire_worker` (design 6.4). */
+const ENS_WORKER = z.object({ kind: z.literal("ens"), name: z.string().min(3).max(255).describe("The worker's ENS name (Sepolia), e.g. research.subetha-agents.eth.") });
+
 const MANDATE_DESCRIPTION =
   "Write a mandate: which providers a worker may be paid for, the most per call and in total, how many calls, and for how long. Nothing is spent by creating it. The requester refuses terms above its ceilings. The task given to the worker names the allowed APIs, not the mandate amounts.";
 
@@ -81,13 +84,13 @@ function registerCommon(server: McpServer, core: RequesterCore): void {
     },
     async ({ taskId }) => textOf(await core.auditTask(taskId)),
   );
-  server.registerTool("task_status", { title: "Read the progress of a hire", description: "The state of a task (queued, running, done, failed) and what has happened so far: what the worker asked for, what was refused before payment, what was paid, each call's verdict. Pass waitSeconds (up to 50) to wait for the task to end instead of asking again at once. Costs nothing.", inputSchema: { taskId: z.string().max(80), waitSeconds: z.number().int().min(0).max(50).optional().describe("Wait up to this many seconds for the task to end before answering.") } }, async ({ taskId, waitSeconds }) => textOf(await core.waitStatus(taskId, waitSeconds)));
+  server.registerTool("task_status", { title: "Read the progress of a hire", description: "The state of a task (queued, running, done, failed) and what has happened so far: what the worker asked for, what was refused before payment, what was paid, each call's verdict. For a worker hired by ENS name, also its hire record: the ENS snapshot, the acceptance and answer signature checks, and each request's state. Pass waitSeconds (up to 50) to wait for the task to end instead of asking again at once. Costs nothing.", inputSchema: { taskId: z.string().max(80), waitSeconds: z.number().int().min(0).max(50).optional().describe("Wait up to this many seconds for the task to end before answering.") } }, async ({ taskId, waitSeconds }) => textOf(await core.waitStatus(taskId, waitSeconds)));
   server.registerTool(
     "get_result",
     {
       title: "Read the result of a finished hire",
       description:
-        "The worker's answer (untrusted), the paid calls from the requester's own ledger with their zkTLS verdicts and transaction links, each submitted quote marked matched or not, what was not checked, what was spent against the caps, and the path of an HTML report. Asking again returns the same result.",
+        "The worker's answer (untrusted), the paid calls from the requester's own ledger with their zkTLS verdicts and transaction links, each submitted quote marked matched or not, what was not checked, what was spent against the caps, and the path of an HTML report. For a worker hired by ENS name, also the ENS snapshot recorded for the hire (name, block, address, endpoint, pinned address) and whether its acceptance and its answer were signed by that address. Asking again returns the same result.",
       inputSchema: { taskId: z.string().max(80) },
     },
     async ({ taskId }) => textOf(core.getResult(taskId)),
@@ -114,19 +117,22 @@ export function serverFor(core: RequesterCore, ens: { readonly resolve?: EnsReso
     },
     async (input) => textOf(core.hire(input)),
   );
-  // Design 6.4: the new name; `hire_subagent` stays as an alias for one release.
+  // Design 6.4: the new name; `hire_subagent` stays as an alias for one release. `worker` is a local kind (a string)
+  // or an ENS-named worker (`{ kind: "ens", name }`), which needs the ENS hire seam (answers
+  // `ens_worker_not_available` without it).
   server.registerTool(
     "hire_worker",
     {
       title: "Hire a worker under a mandate",
-      description: "Same as hire_subagent (its new name). worker: \"claude-subagent\", \"scripted\" or \"cheating\" (local workers).",
+      description:
+        "Same as hire_subagent (its new name). worker is either a local kind as a string (\"claude-subagent\", \"scripted\" or \"cheating\") or an ENS-named worker as {\"kind\": \"ens\", \"name\": \"research.subetha-agents.eth\"}. Returns a taskId at once.",
       inputSchema: {
         mandateId: z.string().max(80).describe("From create_mandate."),
         task: z.string().min(1).max(500).describe("The job in words. It must be answerable from the allowed APIs."),
-        worker: z.enum(WORKER_KINDS).describe("Which worker to hire."),
+        worker: z.union([z.enum(WORKER_KINDS), ENS_WORKER]).describe("Which worker to hire: a local kind, or {\"kind\": \"ens\", \"name\": …}."),
       },
     },
-    async (input) => textOf(core.hire(input)),
+    async (input) => textOf(typeof input.worker === "string" ? core.hire({ mandateId: input.mandateId, task: input.task, worker: input.worker }) : await core.hireEns({ mandateId: input.mandateId, task: input.task, name: input.worker.name })),
   );
   registerCommon(server, core);
   server.registerTool("work_order", { title: "Hire an agent on another machine (not available)", description: "Explains what hiring an agent that runs elsewhere would and would not show. Nothing is created.", inputSchema: {} }, async () => textOf(core.workOrder()));
@@ -135,23 +141,24 @@ export function serverFor(core: RequesterCore, ens: { readonly resolve?: EnsReso
 
 /**
  * The toolkit server (`poc mcp`): the paid APIs come from the witness's public catalogue, each paid call's session
- * runs on the witness, and workers are hired by ENS name (`hire_worker` with `{ kind: "ens", name }`; the seam in
- * `RequesterCore.hireEns`). No worker runs on this machine.
+ * runs on the witness, and workers are hired by ENS name (`resolve_worker`, then `hire_worker` with
+ * `{ kind: "ens", name }`; `RequesterCore.hireEns` over `ensHireSeam`). No worker runs on this machine.
  */
-export function toolkitServerFor(core: RequesterCore, version: string): McpServer {
+export function toolkitServerFor(core: RequesterCore, version: string, ens: { readonly resolve?: EnsResolutionPort } = {}): McpServer {
   const server = new McpServer({ name: "subetha-proof-of-call-requester", version }, { instructions: TOOLKIT_INSTRUCTIONS });
   server.registerTool("list_providers", { title: "List the paid APIs", description: "The paid APIs in SubEtha's witness catalogue (enabled zkTLS-compatible profiles: id, what it returns, price per call), and this requester's spending ceilings. Costs nothing.", inputSchema: {} }, async () => textOf(core.listProviders()));
+  registerResolveWorker(server, ens.resolve);
   registerMandate(server, core);
   server.registerTool(
     "hire_worker",
     {
       title: "Hire a worker by ENS name under a mandate",
       description:
-        "Hire a worker found by its ENS name (Sepolia) and give it a task under a mandate. The worker decides which of the allowed APIs to ask for; the requester checks each request against the mandate, pays the Router with its own key, has the call's TLS session run on SubEtha's witness, verifies the proof itself and gives the worker the verified response. Returns a taskId at once.",
+        "Hire a worker found by its ENS name (Sepolia) and give it a task under a mandate. worker is always an object: {\"kind\": \"ens\", \"name\": \"research.subetha-agents.eth\"} (look the name up first with resolve_worker). The name is resolved again for this hire and its endpoint pinned; the worker must sign its acceptance with the resolved address before anything is paid. The worker decides which of the allowed APIs to ask for; the requester checks each request against the mandate, pays the Router with its own key, has the call's TLS session run on SubEtha's witness, verifies the proof itself and gives the worker the verified response. Returns a taskId at once; follow it with task_status and get_result.",
       inputSchema: {
         mandateId: z.string().max(80).describe("From create_mandate."),
         task: z.string().min(1).max(500).describe("The job in words. It must be answerable from the allowed APIs."),
-        worker: z.object({ kind: z.literal("ens"), name: z.string().min(3).max(255).describe("The worker's ENS name, e.g. research.subetha-agents.eth.") }).describe("The worker to hire."),
+        worker: ENS_WORKER.describe("The worker to hire: {\"kind\": \"ens\", \"name\": \"<ENS name>\"}."),
       },
     },
     async (input) => textOf(await core.hireEns({ mandateId: input.mandateId, task: input.task, name: input.worker.name })),
