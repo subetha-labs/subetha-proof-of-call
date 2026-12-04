@@ -1,10 +1,20 @@
 # SubEtha Proof of Call
 
+*Receipts for paid API calls.*
+
+## Your agent says it checked. Did it?
+
 **Hand a task to another agent together with the paid API it must use and a budget — and check afterwards, without taking its word, that the specified API was called in a session the Router witnessed.**
 
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work).
 
-**Try it now — live demo: <https://demo.subethalabs.com>.** Run the real flow yourself on Base Sepolia with the team's test funds: no wallet, no key, no software. Pick what the worker does (call the API it was hired to call, skip it, or ask to be paid for a different API) and get the verdict, each check and the transaction links. A verified run takes a little over a minute on the demo host. An AI assistant can operate it with plain `curl`; the instructions are at <https://demo.subethalabs.com/llms.txt>. What is live there is this run, just made; everything under `evidence/` is a record of earlier runs.
+Live demo: <https://demo.subethalabs.com>. Base Sepolia testnet, the team's test funds: no wallet, no key, no software. Three ways in:
+
+1. **See the recorded pair — same answer, different evidence** (the front page, `/`). Two workers handed in the same answer; the requester's record shows *call verified* for one and *call not verified* (no proof bundle) for the other, with the payment recorded for both. Then select a quoted value in an answer and see which API response it came from. These are pinned records of testnet runs ([`showcase/`](showcase/)); nothing needs to run to read them.
+2. **Run a fresh API call** (`/run`). One paid call, started now: the worker calls the API it was hired to call, skips it, or asks to be paid for a different one. You get the verdict, each check and the transaction links. An AI assistant can do the same with plain `curl`: <https://demo.subethalabs.com/llms.txt>.
+3. **Connect your own agent** (`/mcp`). Your model plays the worker over MCP; the service plays the requester and pays from the test budget. One line for Claude Code: `claude mcp add --transport http proof-of-call https://demo.subethalabs.com/mcp`. The tested prompt is on the front page and in `/llms.txt`.
+
+Call verification trusts the Router as witness. Whether an answer is right is not checked: a sentence can quote a real, matched value and still be false, and the demo shows one on purpose. What runs at `/run` and `/mcp` is live; the front page and everything under `showcase/` and `evidence/` are records of earlier runs.
 
 **See a recorded run:** [evidence/report-testnet-full-20261204.html](evidence/report-testnet-full-20261204.html) is the requester's report of one testnet run — a call refused before payment, a verified call, and a worker that reported without calling the API. Download it and open it in a browser (one static file), or render it yourself: `npm run requester -- report --evidence evidence/testnet-full-20261204T040842Z.json --out report.html`.
 
