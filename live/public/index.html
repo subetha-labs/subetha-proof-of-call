@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SubEtha Proof of Call: live demo</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">SubEtha Proof of Call · live demo · Base Sepolia testnet</p>
+    <h1>Did the agent you hired really call the API you paid for?</h1>
+    <p class="lede">A requester agent hires a worker agent, names the one paid API it must use and sets a spending cap. The payment goes through the SubEtha Router, and the Router's zkTLS Verifier witnesses the call. Run it yourself below: it uses the team's test funds, so you need no wallet, no key and no software.</p>
+    <p id="status" class="status" role="status">Checking the service…</p>
+  </header>
+
+  <section id="run-form" aria-labelledby="run-heading">
+    <h2 id="run-heading">Run it now</h2>
+    <form id="form">
+      <fieldset>
+        <legend>1. What should the worker do?</legend>
+        <label class="choice"><input type="radio" name="scenario" value="verified" checked>
+          <span><strong>Call the API it was hired to call</strong><small>Expected: verified, with two transactions you can open on the block explorer.</small></span></label>
+        <label class="choice"><input type="radio" name="scenario" value="skipped-api">
+          <span><strong>Return a report without calling the API</strong><small>Expected: not verified. The requester paid the Router, the API was never paid.</small></span></label>
+        <label class="choice"><input type="radio" name="scenario" value="refused">
+          <span><strong>Ask to be paid for a different API</strong><small>Expected: refused before any payment. Costs nothing, no transaction.</small></span></label>
+      </fieldset>
+      <fieldset>
+        <legend>2. Which API does the mandate name?</legend>
+        <div id="apis"></div>
+      </fieldset>
+      <fieldset id="ask" hidden>
+        <legend>3. Which API does the worker ask for instead? <span class="optional">(optional: type any other API)</span></legend>
+        <div class="row">
+          <label>Host <input type="text" id="ask-host" placeholder="not-allowed.example.com" maxlength="253" autocomplete="off" spellcheck="false"></label>
+          <label>Path <input type="text" id="ask-path" placeholder="/v1/anything" maxlength="200" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <p class="hint">Nothing is fetched from or paid to the address you type: the requester compares it with the mandate and refuses.</p>
+      </fieldset>
+      <button type="submit" id="go">Run</button>
+      <p id="form-error" class="error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <section id="run" aria-labelledby="run-title" hidden>
+    <p class="live-tag" id="live-tag">LIVE RUN</p>
+    <h2 id="run-title">Run</h2>
+    <p id="run-meta" class="meta"></p>
+    <p id="run-wait" class="wait" hidden></p>
+    <ol id="steps" class="steps"></ol>
+    <div id="result" hidden></div>
+    <p id="run-links" class="meta"></p>
+  </section>
+
+  <section aria-labelledby="means-heading">
+    <h2 id="means-heading">What “verified” means, and who is trusted</h2>
+    <div class="box">
+      <p id="means"></p>
+      <p id="trusted"></p>
+      <p>zkTLS mode used here: <strong>proxy</strong>. The Router's Verifier connects to the API and relays the encrypted traffic without being able to read it; the worker then proves that what was recorded matches its session.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="recent-heading">
+    <h2 id="recent-heading">Recent live runs</h2>
+    <ul id="recent" class="recent"><li>None yet.</li></ul>
+  </section>
+
+  <section aria-labelledby="labels-heading">
+    <h2 id="labels-heading">What is live and what is a record</h2>
+    <div class="box">
+      <p><strong>Live:</strong> every run on this page is executed when you press Run, on this server, by the same command-line tools that are in the repository. Its transactions are new and are linked from the result.</p>
+      <p><strong>Records:</strong> the files under <a href="https://github.com/subetha-labs/subetha-proof-of-call/tree/main/evidence" rel="noopener">evidence/</a> in the repository are saved results of earlier runs by the team.</p>
+      <p>Using an AI assistant or curl? Read <a href="/llms.txt">/llms.txt</a> (plain text) or <a href="/api">/api</a> (JSON).</p>
+    </div>
+  </section>
+
+  <footer>
+    <p>Source: <a href="https://github.com/subetha-labs/subetha-proof-of-call" rel="noopener">github.com/subetha-labs/subetha-proof-of-call</a>. Test network only; no real funds.</p>
+  </footer>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

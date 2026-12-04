@@ -1,0 +1,72 @@
+/** The public record of one live run: everything in it may be shown to anyone. */
+
+export type Scenario = "refused" | "verified" | "skipped-api";
+export const SCENARIOS: readonly Scenario[] = ["refused", "verified", "skipped-api"];
+
+export type StepState = "pending" | "running" | "done" | "failed" | "skipped";
+
+export interface PublicStep {
+  readonly key: string;
+  /** Who acts and what happens, in plain words. */
+  readonly title: string;
+  state: StepState;
+  startedAt?: string;
+  endedAt?: string;
+  /** One fixed sentence or a reason code; never raw tool output. */
+  note?: string;
+}
+
+export interface PublicCheck {
+  readonly name: string;
+  readonly pass: boolean;
+}
+
+export type Outcome = "refused_before_payment" | "verified" | "not_verified" | "failed";
+
+export interface PublicResult {
+  readonly outcome: Outcome;
+  readonly headline: string;
+  /** A reason code of the tools (`api_not_allowed`, `no_bundle`, …) or of the service. */
+  readonly reason?: string;
+  /** Whether the requester signed a payment in this run. */
+  readonly paid: boolean;
+  readonly paymentId?: string;
+  readonly amounts?: { readonly total: string; readonly upstream: string; readonly routerFee: string; readonly asset: string; readonly network: string };
+  readonly inboundTx?: string;
+  readonly outboundTx?: string;
+  readonly inboundTxUrl?: string;
+  readonly outboundTxUrl?: string;
+  readonly tlsMode?: string;
+  readonly routerStatus?: string;
+  readonly routerChecks?: readonly PublicCheck[];
+  readonly requesterChecks?: readonly PublicCheck[];
+  /** The worker's one-line report (untrusted text; shown escaped). */
+  readonly workerReport?: string;
+  readonly responseSha256?: string;
+  readonly responseBytes?: number;
+  readonly budget?: { readonly consumed: string; readonly totalMax: string; readonly paidCalls: number; readonly verifiedCalls: number };
+  /** Path of this run's HTML report on this service. */
+  readonly reportPath?: string;
+}
+
+export interface RunRecord {
+  readonly id: string;
+  readonly scenario: Scenario;
+  readonly api: { readonly key: string; readonly method: "GET"; readonly host: string; readonly path: string };
+  /** Scenario `refused` only: the API the worker asks for, which the mandate does not name. */
+  readonly askedApi?: { readonly method: "GET"; readonly host: string; readonly path: string };
+  readonly createdAt: string;
+  state: "queued" | "waiting" | "running" | "done";
+  /** While `waiting`: why, and until about when (the Router's own limits). */
+  wait?: { reason: string; untilAt: string };
+  startedAt?: string;
+  finishedAt?: string;
+  steps: PublicStep[];
+  result?: PublicResult;
+}
+
+/** What every status answer adds about the queue. */
+export interface QueueView {
+  readonly position: number;
+  readonly etaSeconds: number;
+}

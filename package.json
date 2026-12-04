@@ -12,7 +12,8 @@
     "test": "vitest run",
     "types": "tsc --noEmit",
     "requester": "tsx agents/requester/src/cli.ts",
-    "worker": "tsx agents/worker/src/cli.ts"
+    "worker": "tsx agents/worker/src/cli.ts",
+    "live": "tsx live/src/main.ts"
   },
   "devDependencies": {
     "@types/node": "22.19.0",

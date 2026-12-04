@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["packages", "agents", "tests", "demo"]
+  "include": ["packages", "agents", "tests", "demo", "live/src"]
 }

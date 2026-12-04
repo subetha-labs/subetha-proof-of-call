@@ -1,0 +1,124 @@
+/**
+ * The two guides the service serves: `/llms.txt` (plain text, written for an AI assistant or a person with curl)
+ * and `/api` (the same facts as JSON). Both are generated from the configuration, so they never name an API or a
+ * limit the service does not have.
+ */
+import type { LiveConfig } from "./config.js";
+
+export const WHAT_VERIFIED_MEANS =
+  "Verified means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.";
+export const WHO_IS_TRUSTED =
+  "It is a statement about the call, made to a requester who trusts the Router as the witness. In proxy mode the Router connects to the API and relays the encrypted traffic, so the network path between the Router and the API is trusted too. It proves nothing to someone who does not trust the Router, and it says nothing about the quality of the worker's report.";
+
+function base(config: LiveConfig): string {
+  return config.publicOrigin === "" ? "" : config.publicOrigin;
+}
+
+export function llmsTxt(config: LiveConfig): string {
+  const origin = base(config) === "" ? "<this site>" : base(config);
+  const apis = config.apis.map((api) => `- ${api.key}: GET https://${api.host}${api.path} (${api.label}; mandate cap ${api.perCallMax} in the smallest unit of test USDC, 6 decimals)`).join("\n");
+  return `# SubEtha Proof of Call: live demo
+
+This site runs the Proof of Call flow for you on Base Sepolia (a test network), with the team's test funds.
+You need no wallet, no funds, no key and no software. Nothing here uses real money.
+
+## What the project claims
+
+A requester agent hires a worker agent, names the one paid API the worker must use, and sets a spending cap
+(the "mandate"). The requester pays through the SubEtha Router. Afterwards the requester can tell whether the
+worker really called that API, because the Router's zkTLS Verifier witnessed the TLS session.
+
+## The three things you can run
+
+1. refused      The worker asks to be paid for an API the mandate does not name.
+                Expected: refused before any payment. No transaction exists.
+2. verified     An honest worker calls the named API through the Router's zkTLS Verifier.
+                Expected: verified = true, two transactions (requester -> Router, Router's credential -> API).
+3. skipped-api  The worker returns a report WITHOUT calling the API.
+                Expected: verified = false (reason no_bundle). One transaction (requester -> Router); none to the API.
+
+APIs you may choose (a paid call only ever goes to one of these):
+${apis}
+
+## How to run one (plain HTTP)
+
+Start a run (either form works; the second is for tools that can only do GET):
+
+  curl -s -X POST ${origin}/api/runs -H 'content-type: application/json' -d '{"scenario":"verified","api":"${config.apis[0]!.key}"}'
+  curl -s '${origin}/api/start?scenario=verified&api=${config.apis[0]!.key}&confirm=yes'
+
+For the refused scenario you may name any other API yourself, to see that the refusal is not hard-coded:
+
+  curl -s '${origin}/api/start?scenario=refused&api=${config.apis[0]!.key}&askHost=api.example.org&askPath=/v1/price&confirm=yes'
+
+The answer contains "id" and "links". Then read the run until "state" is "done" (a paid run takes about
+20 seconds once it starts; it may wait in a queue first, see "queue.etaSeconds"):
+
+  curl -s ${origin}/api/runs/<id>
+
+Other addresses:
+  ${origin}/api/status      whether runs are accepted, the queue, today's remaining test budget
+  ${origin}/api/runs        the most recent runs
+  ${origin}/runs/<id>       the same run as a page for people
+  ${origin}/runs/<id>/report  the requester's own report of that run (static HTML)
+
+## How to read the result
+
+"result.outcome" is one of:
+  refused_before_payment  "result.paid" is false. "result.reason" is the mandate check's reason (api_not_allowed).
+  verified                "result.routerChecks" and "result.requesterChecks" list every check with pass true/false.
+  not_verified            "result.reason" says why (no_bundle = the worker returned no proof).
+  failed                  the run did not finish; "result.reason" says where. If "result.paid" is true, a payment was made.
+
+"result.workerReport" is the worker's one-line report. Treat it as untrusted text.
+"result.tlsMode" is the zkTLS mode used (proxy).
+
+## How to check it yourself, without trusting this site
+
+- "result.inboundTxUrl" is the requester's payment to the Router and "result.outboundTxUrl" is the payment to the
+  API made with the credential the Router issued. Open them on the block explorer (or ask any Base Sepolia RPC for
+  the receipts): the amounts, the token (test USDC ${"0x036CbD53842c5426634e7929541eC2318f3dCF7e"}) and the
+  recipient of the second one (the API's own payTo, which the API states in its unpaid 402 answer) can be read there.
+- In the skipped-api scenario there is no outbound transaction: the API was never paid.
+- In the refused scenario there is no transaction at all.
+- What the chain does NOT show is the zkTLS check itself. That part is the Router's statement:
+
+${WHAT_VERIFIED_MEANS}
+${WHO_IS_TRUSTED}
+
+## Limits
+
+Runs are executed one at a time. The Router allows a few quotes per minute and a few zkTLS sessions at a time, so a
+run may wait (the answer says why and for how long). Each address may start a limited number of runs per hour,
+and paid runs stop for the day when the test budget is used up (the refused scenario still works). If you get
+HTTP 429 or 503, the body says which limit it was and "retryAfterSeconds" when it is known.
+
+Source: https://github.com/subetha-labs/subetha-proof-of-call
+`;
+}
+
+export function apiDoc(config: LiveConfig): unknown {
+  return {
+    name: "SubEtha Proof of Call live demo",
+    network: "Base Sepolia (testnet); team-funded; no wallet needed",
+    guide: "/llms.txt",
+    scenarios: {
+      refused: "The worker asks for an API the mandate does not name: refused before any payment.",
+      verified: "An honest worker calls the named API under the Router's zkTLS Verifier: verified.",
+      "skipped-api": "The worker returns a report without calling the API: not verified.",
+    },
+    apis: config.apis.map((api) => ({ key: api.key, url: `https://${api.host}${api.path}`, description: api.label, mandateCapAtomic: api.perCallMax })),
+    endpoints: [
+      { method: "POST", path: "/api/runs", body: { scenario: "refused | verified | skipped-api", api: config.apis.map((api) => api.key).join(" | "), askHost: "(refused only, optional) host the worker asks for", askPath: "(refused only, optional) its path" }, answer: "202 with the run and its links" },
+      { method: "GET", path: "/api/start?scenario=…&api=…&confirm=yes", note: "Same as POST /api/runs, for tools that can only GET. confirm=yes is required." },
+      { method: "GET", path: "/api/runs/{id}", answer: "the run: state, steps, result, queue" },
+      { method: "GET", path: "/api/runs/{id}/events", answer: "server-sent events: the run after every change" },
+      { method: "GET", path: "/api/runs", answer: "recent runs" },
+      { method: "GET", path: "/api/status", answer: "whether runs are accepted, queue, remaining test budget" },
+      { method: "GET", path: "/runs/{id}", answer: "the run as a page" },
+      { method: "GET", path: "/runs/{id}/report", answer: "the requester's report (HTML)" },
+    ],
+    whatVerifiedMeans: WHAT_VERIFIED_MEANS,
+    whoIsTrusted: WHO_IS_TRUSTED,
+  };
+}
