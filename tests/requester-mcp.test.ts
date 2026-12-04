@@ -223,7 +223,7 @@ describe("the terms of a hire", () => {
     expect(started).toEqual([]);
     for (const taskId of [first, second]) {
       expect(value(core.taskStatus(taskId))).toMatchObject({ state: "failed", failure: "mandate_expired_before_start" });
-      expect(value(core.getResult(taskId))["spent"]).toMatchObject({ consumedAtomic: "0", paidCalls: 0 });
+      expect(value(core.getResult(taskId))["spent"]).toMatchObject({ consumedAtomic: "0", reservedCalls: 0 });
     }
     expect(world.router.counts).toMatchObject({ quote: 0, sign: 0, purchase: 0 });
   });
@@ -400,13 +400,13 @@ describe("hiring a worker", () => {
     expect((status["events"] as { type: string }[]).map((event) => event.type)).toEqual(["worker_asked", "paid_and_handed_to_worker", "call_verdict", "worker_asked", "paid_and_handed_to_worker", "call_verdict", "worker_answered", "ended"]);
 
     const result = value(core.getResult(taskId));
-    expect((result["paidCalls"] as Record<string, unknown>[]).map((call) => [call["callNumber"], call["api"], call["zkTlsVerdict"], call["totalAtomic"]])).toEqual([
+    expect((result["reservedCalls"] as Record<string, unknown>[]).map((call) => [call["callNumber"], call["api"], call["zkTlsVerdict"], call["totalAtomic"]])).toEqual([
       [1, "GET https://api.example.com/v1/eth/snapshot", "verified", "11000"],
       [2, "GET https://api.example.com/v1/sol/snapshot", "verified", "11000"],
     ]);
     expect((result["quotes"] as Record<string, unknown>[]).every((quote) => quote["status"] === "backed")).toBe(true);
     expect(result["summary"]).toMatchObject({ paidCalls: 2, verifiedCalls: 2, quotes: "all_matched", consumed: "22000", totalMax: "30000" });
-    expect(result["spent"]).toMatchObject({ consumedAtomic: "22000", totalMaxAtomic: "30000", perCallMaxAtomic: "12000", paidCalls: 2, maxCalls: 3 });
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "22000", totalMaxAtomic: "30000", perCallMaxAtomic: "12000", reservedCalls: 2, maxCalls: 3 });
     expect((result["notChecked"] as string[]).length).toBeGreaterThan(0);
     expect((result["nonClaims"] as string[]).length).toBeGreaterThan(0);
     expect((result["answerFromWorker"] as Record<string, unknown>)["untrusted"]).toBe(true);
@@ -435,11 +435,11 @@ describe("hiring a worker", () => {
     await core.idle();
     const result = value(core.getResult(taskId));
     expect(String((result["answerFromWorker"] as Record<string, unknown>)["text"])).toContain("I checked the APIs");
-    expect(result["paidCalls"]).toEqual([]);
+    expect(result["reservedCalls"]).toEqual([]);
     expect((result["quotes"] as Record<string, unknown>[]).length).toBe(4);
     expect((result["quotes"] as Record<string, unknown>[]).some((quote) => quote["status"] === "backed")).toBe(false);
     expect(result["summary"]).toMatchObject({ paidCalls: 0, verifiedCalls: 0, backedClaims: 0, quotes: "none_matched", consumed: "0" });
-    expect(result["spent"]).toMatchObject({ consumedAtomic: "0", paidCalls: 0 });
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "0", reservedCalls: 0 });
     expect(world.router.counts).toMatchObject({ quote: 0, sign: 0, purchase: 0 });
   });
 
@@ -465,7 +465,7 @@ describe("hiring a worker", () => {
     await core.idle();
     const result = value(core.getResult(taskId));
     expect(result["refusedBeforePayment"]).toEqual([{ api: "https://hello.example.org/hello", reason: "api_not_allowed" }]);
-    expect((result["paidCalls"] as unknown[]).length).toBe(1);
+    expect((result["reservedCalls"] as unknown[]).length).toBe(1);
     expect(world.router.counts).toMatchObject({ quote: 1, sign: 1, purchase: 1 });
   });
 
@@ -479,8 +479,8 @@ describe("hiring a worker", () => {
     await core.idle();
     const result = value(core.getResult(taskId));
     expect(result["state"]).toBe("done");
-    expect(result["paidCalls"]).toEqual([]);
-    expect(result["spent"]).toMatchObject({ consumedAtomic: "0", paidCalls: 0 });
+    expect(result["reservedCalls"]).toEqual([]);
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "0", reservedCalls: 0 });
     expect(world.router.counts).toMatchObject({ sign: 0, purchase: 0 });
     expect((value(core.taskStatus(taskId))["events"] as { type: string }[]).some((event) => event.type === "paid_and_handed_to_worker")).toBe(false);
   });
@@ -491,9 +491,9 @@ describe("hiring a worker", () => {
     const taskId = hireOf(core, mandateOf(core, { ...TERMS, allowedApis: ["eth-snapshot"] }), "scripted");
     await core.idle();
     const result = value(core.getResult(taskId));
-    const calls = result["paidCalls"] as Record<string, unknown>[];
+    const calls = result["reservedCalls"] as Record<string, unknown>[];
     expect(calls.map((call) => [call["callNumber"], call["zkTlsVerdict"]])).toEqual([[1, "not_verified"]]);
-    expect(result["spent"]).toMatchObject({ consumedAtomic: "11000", paidCalls: 1 });
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "11000", reservedCalls: 1 });
     expect(result["summary"]).toMatchObject({ paidCalls: 1, verifiedCalls: 0 });
   });
 });
@@ -515,7 +515,7 @@ describe("a worker that ends without an answer", () => {
     expect(value(core.taskStatus(taskId))).toMatchObject({ state: "failed", failure: "worker_exited_without_answer:3" });
     const result = value(core.getResult(taskId));
     expect(result).toMatchObject({ endedBecause: "worker_gone", failure: "worker_exited_without_answer:3" });
-    expect(result["spent"]).toMatchObject({ consumedAtomic: "0", paidCalls: 0 });
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "0", reservedCalls: 0 });
     expect((result["answerFromWorker"] as Record<string, unknown>)["present"]).toBe(false);
   });
 
@@ -544,8 +544,8 @@ describe("a worker that ends without an answer", () => {
     await core.idle();
     const result = value(core.getResult(taskId));
     expect(String(result["failure"])).toMatch(/^worker_exited_without_answer/);
-    expect((result["paidCalls"] as Record<string, unknown>[]).map((call) => call["zkTlsVerdict"])).toEqual(["verified"]);
-    expect(result["spent"]).toMatchObject({ consumedAtomic: "11000", paidCalls: 1 });
+    expect((result["reservedCalls"] as Record<string, unknown>[]).map((call) => call["zkTlsVerdict"])).toEqual(["verified"]);
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "11000", reservedCalls: 1 });
   });
 
   it("when a worker's processes cannot be confirmed gone, nothing more is hired", async () => {
@@ -651,7 +651,7 @@ describe("what never leaves the requester", () => {
     expect(quotes.some((quote) => quote["quote"] === "ETH")).toBe(true);
     expect(Number(result["withheldTexts"])).toBeGreaterThan(0);
     // The call itself is reported as always.
-    expect((result["paidCalls"] as Record<string, unknown>[]).map((call) => call["zkTlsVerdict"])).toEqual(["verified"]);
+    expect((result["reservedCalls"] as Record<string, unknown>[]).map((call) => call["zkTlsVerdict"])).toEqual(["verified"]);
     // The report, if there is one, does not carry it either; nor does the status.
     if (result["reportFileAbsolute"] !== undefined) expect(readFileSync(String(result["reportFileAbsolute"]), "utf8")).not.toContain(CANARY.bearer);
     expect(JSON.stringify(core.taskStatus(taskId))).not.toContain(CANARY.bearer);
@@ -736,12 +736,12 @@ describe("what never leaves the requester", () => {
     expect(result["withheldTexts"]).toBe(4);
     expect(JSON.stringify(result["uncheckedSentences"]).toLowerCase()).not.toContain("abab");
     // The books and the public facts of the call are exactly as without the echo.
-    const calls = result["paidCalls"] as Record<string, unknown>[];
+    const calls = result["reservedCalls"] as Record<string, unknown>[];
     expect(calls.length).toBe(1);
     expect(calls[0]).toMatchObject({ callNumber: 1, api: "GET https://api.example.com/v1/eth/snapshot", zkTlsVerdict: "verified", totalAtomic: "11000" });
     expect(String(calls[0]!["paymentId"]).length).toBeGreaterThan(0);
     for (const field of ["requesterToRouterTx", "routerToApiTx"]) if (calls[0]![field] !== undefined) expect(String(calls[0]![field])).toMatch(/^https:\/\/sepolia\.basescan\.org\/tx\/0x[0-9a-fA-F]{64}$/);
-    expect(result["spent"]).toMatchObject({ consumedAtomic: "11000", totalMaxAtomic: "30000", perCallMaxAtomic: "12000", paidCalls: 1 });
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "11000", totalMaxAtomic: "30000", perCallMaxAtomic: "12000", reservedCalls: 1 });
     expect(result["summary"]).toMatchObject({ paidCalls: 1, verifiedCalls: 1, consumed: "11000" });
     if (result["reportFileAbsolute"] !== undefined) {
       const page = readFileSync(String(result["reportFileAbsolute"]), "utf8").toLowerCase();

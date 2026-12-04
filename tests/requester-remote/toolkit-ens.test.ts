@@ -245,9 +245,9 @@ describe("toolkit MCP server: hiring by ENS name", () => {
       worker: { kind: "ens", name: NAME },
       hire: { ensSnapshot: { ensName: NAME, blockNumber: "7000000", blockHash: `0x${"ab".repeat(32)}`, address: worker.signer.address, endpoint: worker.endpoint, pinnedAddress: "127.0.0.1" }, signatureChecks: { acceptance: "valid", answer: "valid" } },
       answerFromWorker: { untrusted: true, present: true },
-      paidCalls: [{ callNumber: 1, api: `GET https://${TARGET.host}${TARGET.path}`, zkTlsVerdict: "verified" }],
+      reservedCalls: [{ callNumber: 1, api: `GET https://${TARGET.host}${TARGET.path}`, zkTlsVerdict: "verified" }],
       summary: { paidCalls: 1, verifiedCalls: 1, quotes: "all_matched" },
-      spent: { paidCalls: 1, totalMaxAtomic: "30000" },
+      spent: { reservedCalls: 1, totalMaxAtomic: "30000" },
     });
     const quotes = result["quotes"] as { status: string; callNumber: number }[];
     expect(quotes.length).toBeGreaterThan(0);
@@ -389,7 +389,7 @@ describe("toolkit MCP server: hiring by ENS name", () => {
     const taskId = String(hired["taskId"]);
     expect(await t.call("task_status", { taskId })).toMatchObject({ state: "failed", failure: "worker_not_authenticated", hire: { signatureChecks: { acceptance: "invalid", answer: "pending" }, requests: [] } });
     const result = await t.call("get_result", { taskId });
-    expect(result).toMatchObject({ state: "failed", endedBecause: "worker_not_authenticated", hire: { signatureChecks: { acceptance: "invalid", reason: "worker_not_authenticated" } }, paidCalls: [], spent: { paidCalls: 0, consumedAtomic: "0" } });
+    expect(result).toMatchObject({ state: "failed", endedBecause: "worker_not_authenticated", hire: { signatureChecks: { acceptance: "invalid", reason: "worker_not_authenticated" } }, reservedCalls: [], spent: { reservedCalls: 0, consumedAtomic: "0" } });
     expect({ quote: world.router.counts.quote, sign: world.router.counts.sign, purchase: world.router.counts.purchase }).toEqual({ quote: 0, sign: 0, purchase: 0 });
     await t.close();
   });

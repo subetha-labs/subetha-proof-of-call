@@ -790,7 +790,7 @@ export class RequesterCore {
     } catch {
       return fail("books_unreadable", "The requester's ledger of this task could not be read.");
     }
-    const spent = { consumedAtomic: consumed, consumed: `${units6(consumed)} test USDC`, totalMaxAtomic: task.mandate.totalMax, perCallMaxAtomic: task.mandate.perCallMaxTotal, paidCalls: calls, maxCalls: task.mandate.maxCalls };
+    const spent = { consumedAtomic: consumed, consumed: `${units6(consumed)} test USDC`, totalMaxAtomic: task.mandate.totalMax, perCallMaxAtomic: task.mandate.perCallMaxTotal, reservedCalls: calls, maxCalls: task.mandate.maxCalls };
     const hire = task.ens === undefined ? {} : { hire: this.#hireView(task) };
     if (task.verdict === undefined) return this.#guard({ ok: true, value: { taskId: task.id, state: task.state, worker: this.#workerShown(task), failure: task.failure ?? "no_verdict", ...hire, spent, note: "No verdict could be decided for this task. Amounts come from the requester's ledger." } });
     const { verdict, withheld } = this.#shown(task.verdict, [...this.#deps.secrets, ...this.#secretsOf(task)]);
@@ -806,7 +806,7 @@ export class RequesterCore {
         ...(task.failure === undefined ? {} : { failure: task.failure }),
         ...hire,
         answerFromWorker: { untrusted: true, present: verdict.answer.present, text: verdict.answer.text },
-        paidCalls: verdict.calls.map((call) => ({
+        reservedCalls: verdict.calls.map((call) => ({
           callNumber: call.callNumber,
           api: `${call.api.method} https://${call.api.host}${call.api.path}`,
           zkTlsVerdict: call.verified ? "verified" : "not_verified",
@@ -826,7 +826,7 @@ export class RequesterCore {
         spent,
         ...(withheld === 0 ? {} : { withheldTexts: withheld, withheldNote: "Text handed in by the worker contained a payment credential of this task and was replaced. The verdict was decided on the original text." }),
         ...report,
-        note: "paidCalls comes from the requester's own ledger, not from the worker. A verified call means the named API was called in a session the Router's Verifier witnessed. A matched quote means the quoted value is a whole value of the response the requester decrypted itself; it does not mean the worker's sentence is true. reportFile is relative to the requester's data directory.",
+        note: "reservedCalls lists every call the requester reserved budget for, from its own ledger, not from the worker; a reserved call may not have been signed or paid (the Router's payment state is not shown here), and summary.paidCalls counts the same reservations. consumed is conservative: it is the sum of the reserved totals, and a reservation is never returned. A verified call means the named API was called in a session the Router's Verifier witnessed. A matched quote means the quoted value is a whole value of the response the requester decrypted itself; it does not mean the worker's sentence is true. reportFile is relative to the requester's data directory.",
       },
     });
   }

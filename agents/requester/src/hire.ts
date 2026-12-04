@@ -286,7 +286,12 @@ export class Hire {
       this.#record = { version: HIRE_RECORD_VERSION, taskId: mandate.taskId, worker: this.#options.worker, seqs: [], supplied: [] };
       this.#save();
     }
-    if (this.#input.ended !== undefined && this.#record.result !== undefined) return this.#finish(this.#input.ended);
+    // An ended hire is final, with or without a worker result (e.g. `idle_timeout`, `mandate_expired`): a later run
+    // only re-decides its verdict from the records and never re-enters the request loop (no new call is planned).
+    // The one exception is `worker_gone` without a result: W may only have been unreachable, so a later run resumes
+    // the seq state machine (a persisted supply is re-sent byte for byte; design 6.2 resume table), still under the
+    // mandate's caps and expiry.
+    if (this.#input.ended !== undefined && (this.#record.result !== undefined || this.#input.ended !== "worker_gone")) return this.#finish(this.#input.ended);
     const worker = this.#record.worker;
     if (worker.kind !== "ens") return { ok: false, reason: "not_an_ens_worker" };
 
@@ -627,7 +632,11 @@ export async function mcpWorkerClient(endpoint: string, pin: PinnedHost, fetchOp
   };
 }
 
-/** Whether a home holds a hire that has not ended (the requester MCP server resumes it at start). */
+/**
+ * Whether a home holds a hire that has not ended. Nothing calls this yet: the requester MCP server does NOT resume
+ * hires at start (its task list is in memory; after a restart `task_status`/`get_result` answer `unknown_task`, while
+ * the hire's files stay in its data directory). Resuming from this check is left for after the hackathon freeze.
+ */
 export function unfinishedHire(home: string): boolean {
   if (!existsSync(hireFile(home))) return false;
   const input = readHireInput(home);

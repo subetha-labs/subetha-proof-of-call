@@ -23,6 +23,8 @@ export const MAX_AGENT_CONTEXT_CHARS = 4000;
 
 /** Reads at a given block number. Implementations must not follow offchain lookups. */
 export interface EnsReader {
+  /** The chain id the RPC itself reports (`eth_chainId`), never the client's configured chain. */
+  chainId(): Promise<number>;
   latestBlock(): Promise<{ readonly number: bigint; readonly hash: string }>;
   blockHash(number: bigint): Promise<string>;
   /** `null` when the name has no resolver or no address (viem's null mapping). */
@@ -95,6 +97,14 @@ type Attempt = { readonly kind: "done"; readonly outcome: ResolveOutcome } | { r
 
 async function attempt(reader: EnsReader, ensName: string): Promise<Attempt> {
   const refuse = (reason: EnsError): Attempt => ({ kind: "done", outcome: { ok: false, reason, ensName } });
+  // The snapshot is recorded (and signed into the hire binding) as Sepolia: the RPC must be Sepolia's.
+  let chainId: number;
+  try {
+    chainId = await reader.chainId();
+  } catch {
+    return refuse("ens_unreachable");
+  }
+  if (chainId !== ENS_CHAIN_ID) return refuse("ens_wrong_chain");
   let block: { number: bigint; hash: string };
   try {
     block = await reader.latestBlock();
@@ -149,7 +159,7 @@ async function attempt(reader: EnsReader, ensName: string): Promise<Attempt> {
 }
 
 /**
- * Resolves a worker: the latest block's number and hash, then the address and the three text records at that block
+ * Resolves a worker: the RPC's chain id (anything but Sepolia is `ens_wrong_chain`), the latest block's number and hash, then the address and the three text records at that block
  * number, then the hash of that block number again. A changed hash restarts the whole resolution once; a second
  * change is `ens_unstable`. Never falls back to a configured endpoint or key (N-3).
  */
@@ -194,6 +204,8 @@ export function ensPublicClient(config: EnsConfig): PublicClient {
 export function viemEnsReader(config: EnsConfig, client: PublicClient = ensPublicClient(config)): EnsReader {
   const resolver = config.universalResolverAddress === undefined ? {} : { universalResolverAddress: config.universalResolverAddress as Hex };
   return {
+    // A JSON-RPC `eth_chainId` request every time (viem's action does not answer from the configured chain).
+    chainId: () => client.getChainId(),
     async latestBlock() {
       const block = await client.getBlock({ blockTag: "latest" });
       if (block.number === null || block.hash === null) throw new Error("ens_block_pending");

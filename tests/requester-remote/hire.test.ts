@@ -234,7 +234,44 @@ describe("audit (6.5): read-only re-check of the evidence", () => {
     if (!audited.ok) throw new Error(audited.reason);
     expect(audited.report.calls[0]!.disagreements).toEqual(expect.arrayContaining(["failed:bundleMatchesGateway", "failed:bundleBoundToRouterAttest"]));
     expect(audited.report.hire?.disagreements).toContain("supplied_digest_mismatch");
-    expect(audited.report.task?.disagreements).toEqual(["quotes_differ"]);
+    // The bundle change makes the call unverified, so the recomputed claims and summary differ from the saved ones too.
+    expect(audited.report.task?.disagreements).toEqual(expect.arrayContaining(["quotes_differ", "claims_differ", "summary_differs"]));
+  });
+
+  it("compares the saved task verdict's claims and summary in full, and reports a missing one", async () => {
+    worker.script = [{ seq: 1, apiId: "eth-price" }, "done"];
+    await hire();
+    const { writeFileSync, rmSync } = await import("node:fs");
+    const { auditTask } = await import("../../agents/requester/src/audit.js");
+    const file = path.join(world.home, "task-verdict.json");
+    const original = readFileSync(file, "utf8");
+    // A claim's status and call number changed, the summary string left intact.
+    const verdict = JSON.parse(original) as { claims: { status: string; callNumber: number }[]; summary: Record<string, unknown> };
+    expect(verdict.claims.length).toBeGreaterThan(0);
+    verdict.claims[0]!.status = "not_found";
+    verdict.claims[0]!.callNumber = 2;
+    writeFileSync(file, JSON.stringify(verdict));
+    let audited = await auditTask({ lab: world.lab }, { home: world.home });
+    if (!audited.ok) throw new Error(audited.reason);
+    expect(audited.report.task?.disagreements).toEqual(["claims_differ"]);
+    expect(audited.report.disagreements).toBe(1);
+    // A summary count changed (quotes intact).
+    const counts = JSON.parse(original) as { summary: Record<string, unknown> };
+    counts.summary["verifiedCalls"] = 7;
+    writeFileSync(file, JSON.stringify(counts));
+    audited = await auditTask({ lab: world.lab }, { home: world.home });
+    if (!audited.ok) throw new Error(audited.reason);
+    expect(audited.report.task?.disagreements).toEqual(["summary_differs"]);
+    // No saved verdict at all.
+    rmSync(file);
+    audited = await auditTask({ lab: world.lab }, { home: world.home });
+    if (!audited.ok) throw new Error(audited.reason);
+    expect(audited.report.task?.disagreements).toEqual(["task_verdict_missing"]);
+    // Restored: no disagreement.
+    writeFileSync(file, original);
+    audited = await auditTask({ lab: world.lab }, { home: world.home });
+    if (!audited.ok) throw new Error(audited.reason);
+    expect(audited.report.disagreements).toBe(0);
   });
 });
 
@@ -447,6 +484,24 @@ describe("hire: resume", () => {
     expect(planned).toMatchObject({ ok: false, stage: "internal", reason: "call_number_mismatch", signed: false });
     expect({ quote: world.router.counts.quote, sign: world.router.counts.sign, purchase: world.router.counts.purchase }).toEqual({ quote: 0, sign: 0, purchase: 0 });
     expect(readLedger(path.join(world.home, "ledger.jsonl"))).toEqual([]);
+  });
+
+  it("an ended hire without a worker result (not worker_gone) is final: no worker call, no new purchase on a later run", async () => {
+    worker.script = [{ seq: 1, apiId: "eth-price" }, "done"];
+    worker.goneAt = "supply_result";
+    const first = await hire();
+    expect(first.ok && first.ended).toBe("worker_gone");
+    // Marked as an idle timeout instead (an end that is not resumable), with no worker result recorded.
+    const { writeFileSync } = await import("node:fs");
+    const inputFile = path.join(world.home, "hire-input.json");
+    const input = JSON.parse(readFileSync(inputFile, "utf8")) as Record<string, unknown>;
+    writeFileSync(inputFile, JSON.stringify({ ...input, ended: "idle_timeout" }));
+    expect(readHire(world.home)!.result).toBeUndefined();
+    const before = { calls: worker.calls.length, purchase: world.router.counts.purchase, quote: world.router.counts.quote };
+    const again = await hire();
+    expect(again.ok && again.ended).toBe("idle_timeout");
+    expect(again.ok && again.verdict?.summary).toMatchObject({ paidCalls: 1, verifiedCalls: 1 });
+    expect({ calls: worker.calls.length, purchase: world.router.counts.purchase, quote: world.router.counts.quote }).toEqual(before);
   });
 
   it("an ended hire is not run again; its verdict is rebuilt from the records", async () => {

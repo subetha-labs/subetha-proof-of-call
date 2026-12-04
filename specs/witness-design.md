@@ -699,8 +699,9 @@ used-signature set). `final order sha256` is over the canonical bytes of 4.4.
   (the design's fallback), with the same refusals.
 - Refusals (fixed codes, nothing written to the mandate): `ens_name_invalid` (ENSIP-15 normalization fails),
   `ens_unreachable`, `ens_unstable`, `ens_name_not_found` (no or zero address), `ens_no_agent_context`,
-  `ens_no_mcp_endpoint`, `ens_endpoint_not_https`, `ens_offchain_unsupported`. `agent-endpoint[web]` is optional (the
-  prototype required it).
+  `ens_no_mcp_endpoint`, `ens_endpoint_not_https`, `ens_offchain_unsupported`, `ens_wrong_chain` (the RPC's
+  `eth_chainId` is not Sepolia 11155111: a mis-set `ENS_RPC_URL` never yields a snapshot recorded as Sepolia; added
+  after the PR #7 final review). `agent-endpoint[web]` is optional (the prototype required it).
 - URL rule [N-4]: `https:`, port empty or 443, no userinfo, ≤ 300 chars.
 - **Server-side fetch guard** (`packages/identity/src/safe-fetch.ts`; mandatory for the sponsored R on S, default on
   for a user's R):

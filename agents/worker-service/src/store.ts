@@ -6,10 +6,11 @@
  * Stored per task: the accept input WITHOUT the task secret (only its sha256), the signed acceptance, each published
  * request `{seq, apiId}`, each supplied result (without the secret), and the signed final result.
  */
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { fsHooks, writeAll } from "../../../packages/runtime/src/fsutil.js";
 import { sha256Hex, type HireBinding, type SupplyResultInput, type TaskBody, type WorkerResult } from "../../../packages/protocol/src/witness.js";
 
 export const WORKER_TASK_VERSION = "subetha-worker-task-v1";
@@ -38,29 +39,27 @@ export interface StoredTask {
   readonly result?: WorkerResult;
 }
 
-function fsyncDir(dir: string): void {
-  let fd: number | undefined;
-  try {
-    fd = openSync(dir, "r");
-    fsyncSync(fd);
-  } catch {
-    // Some platforms cannot fsync a directory; the rename is still atomic.
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
+/**
+ * Publishes `text` durably with the shared writer (`packages/runtime/src/fsutil.ts`): `<file>.tmp` created exclusively
+ * (a leftover of a crashed write is removed first; this process is the store's single owner), every byte written
+ * (`writeAll` continues after short writes), fsync, rename, fsync of the directory. Any failure throws, so the caller
+ * never answers as if a write that may not survive had been published.
+ */
 function writeAtomic(file: string, text: string): void {
   const tmp = `${file}.tmp`;
-  const fd = openSync(tmp, "w", 0o600);
+  rmSync(tmp, { force: true });
+  const fd = openSync(tmp, "wx", 0o600);
   try {
-    writeSync(fd, text);
+    writeAll(fd, Buffer.from(text, "utf8"));
     fsyncSync(fd);
-  } finally {
+  } catch (error) {
     closeSync(fd);
+    rmSync(tmp, { force: true });
+    throw error;
   }
+  closeSync(fd);
   renameSync(tmp, file);
-  fsyncDir(path.dirname(file));
+  fsHooks.fsyncDir(path.dirname(file));
 }
 
 function pidAlive(pid: number): boolean {

@@ -221,6 +221,46 @@ describe("worker service: one hire end to end (K-1..K-6)", () => {
     expect((await accept(service, taskOf("o3"))).output).toEqual({ accepted: false, reason: "too_many_tasks" });
   });
 
+  it("global accept caps per hour and per day, counted from the store (a restart does not reset them)", async () => {
+    let clock = Date.now();
+    const fast = (task: TaskBody) => scriptedBrain([], () => ({ answer: `done ${task.taskId}`, claims: [] }));
+    const store = new TaskStore(dir);
+    store.open();
+    stores.push(store);
+    const make = (limits: Partial<WorkerLimits>, on: TaskStore) => {
+      const service = new WorkerService({ store: on, signer, own, brainFor: fast, brainName: "test", limits: { ...DEFAULT_LIMITS, ...limits }, now: () => clock });
+      services.push(service);
+      return service;
+    };
+    const acceptAt = (service: WorkerService, id: string) => service.acceptTask({ hire: hireOf(taskOf(id), clock), task: taskOf(id), taskSecret: secretOf(id) });
+    const service = make({ maxAcceptsPerHour: 2, maxAcceptsPerDay: 3 }, store);
+    expect((await acceptAt(service, "c1")).accepted).toBe(true);
+    await service.settled("c1");
+    expect((await acceptAt(service, "c2")).accepted).toBe(true);
+    await service.settled("c2");
+    expect(await acceptAt(service, "c3")).toEqual({ accepted: false, reason: "accept_rate_limited" });
+    // A repeated identical accept is answered from the store and is not a new acceptance.
+    expect((await acceptAt(service, "c1")).accepted).toBe(true);
+    // An hour later: the hourly window has room, the daily one allows one more.
+    clock += 60 * 60_000 + 1;
+    expect((await acceptAt(service, "c4")).accepted).toBe(true);
+    await service.settled("c4");
+    clock += 60 * 60_000 + 1;
+    expect(await acceptAt(service, "c5")).toEqual({ accepted: false, reason: "accept_rate_limited" });
+    // A restarted process reads the same acceptances.
+    service.stop();
+    store.close();
+    const reopened = new TaskStore(dir);
+    reopened.open();
+    stores.push(reopened);
+    const restarted = make({ maxAcceptsPerHour: 2, maxAcceptsPerDay: 3 }, reopened);
+    await restarted.start();
+    expect(await acceptAt(restarted, "c6")).toEqual({ accepted: false, reason: "accept_rate_limited" });
+    // A day after the first ones, accepts resume.
+    clock += 24 * 60 * 60_000;
+    expect((await acceptAt(restarted, "c7")).accepted).toBe(true);
+  });
+
   it("the store keeps only sha256(taskSecret), never the secret", async () => {
     const { service } = makeService(quotingBrain);
     await accept(service, taskOf("t9"));
@@ -289,6 +329,145 @@ describe("restart rule (design 9)", () => {
     expect(result.answer).toBe(RESTART_ANSWER);
     expect(second.store.get("r3")?.closing).toBe("supply_timeout");
     expect(await second.service.supplyResult(verified("r3", 1, 1, "{}"))).toEqual({ ok: false, error: "task_closed" });
+  });
+
+  it("the store publishes with the shared writer: short writes completed, a failed write or directory sync is an error", async () => {
+    const { fsHooks } = await import("../../packages/runtime/src/fsutil.js");
+    const { service, store } = makeService(() => ({ name: "slow", run: () => new Promise(() => undefined) }));
+    await accept(service, taskOf("d1"));
+    const before = readFileSync(path.join(dir, "tasks", `${sha256Hex("d1")}.json`), "utf8");
+    const original = { write: fsHooks.write, fsyncDir: fsHooks.fsyncDir };
+    try {
+      // One byte per write: the whole record still lands.
+      fsHooks.write = (fd, bytes, offset, _length) => original.write(fd, bytes, offset, 1);
+      store.put({ ...store.get("d1")!, closing: "short-writes" });
+      expect(store.get("d1")?.closing).toBe("short-writes");
+      // No progress: refused, the published record is unchanged and no temp file is left.
+      fsHooks.write = () => 0;
+      const published = readFileSync(path.join(dir, "tasks", `${sha256Hex("d1")}.json`), "utf8");
+      expect(() => store.put({ ...store.get("d1")!, closing: "lost" })).toThrow("write made no progress");
+      expect(readFileSync(path.join(dir, "tasks", `${sha256Hex("d1")}.json`), "utf8")).toBe(published);
+      expect(readdirSync(path.join(dir, "tasks")).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+      // A directory sync that fails is not swallowed.
+      fsHooks.write = original.write;
+      fsHooks.fsyncDir = () => {
+        throw new Error("EIO");
+      };
+      expect(() => store.put({ ...store.get("d1")!, closing: "uncertain" })).toThrow("EIO");
+    } finally {
+      fsHooks.write = original.write;
+      fsHooks.fsyncDir = original.fsyncDir;
+    }
+    expect(before).toContain('"taskId":"d1"');
+  });
+
+  describe("a failed store write is fail-stop; a restart recovers", () => {
+    const failDirSync = async <T>(run: () => Promise<T>): Promise<T> => {
+      const { fsHooks } = await import("../../packages/runtime/src/fsutil.js");
+      const original = fsHooks.fsyncDir;
+      fsHooks.fsyncDir = () => {
+        throw new Error("EIO");
+      };
+      try {
+        return await run();
+      } finally {
+        fsHooks.fsyncDir = original;
+      }
+    };
+    const restart = (brain: (task: TaskBody) => Brain) => {
+      const reopened = new TaskStore(dir);
+      reopened.open();
+      stores.push(reopened);
+      const service = new WorkerService({ store: reopened, signer, own, brainFor: brain, brainName: "test", limits: DEFAULT_LIMITS });
+      services.push(service);
+      return { service, store: reopened };
+    };
+
+    it("acceptance: the request fails, every later call is worker_unavailable, the restart answer is signed after a restart", async () => {
+      const store = new TaskStore(dir);
+      store.open();
+      stores.push(store);
+      let fatal = 0;
+      const service = new WorkerService({ store, signer, own, brainFor: quotingBrain, brainName: "test", limits: DEFAULT_LIMITS, onFatal: () => (fatal += 1) });
+      services.push(service);
+      const task = taskOf("f1");
+      const hire = hireOf(task, Date.now());
+      await expect(failDirSync(() => service.acceptTask({ hire, task, taskSecret: secretOf("f1") }))).rejects.toThrow("EIO");
+      expect(fatal).toBe(1);
+      expect(service.unavailable).toBe(true);
+      // The record is visible, but a retry is never answered from it (no brain was launched for it).
+      expect(store.get("f1")).toBeDefined();
+      expect(await service.acceptTask({ hire, task, taskSecret: secretOf("f1") })).toEqual({ accepted: false, reason: "worker_unavailable" });
+      expect(service.nextAction("f1", secretOf("f1"))).toEqual({ ok: false, error: "worker_unavailable" });
+      expect(service.getResult("f1", secretOf("f1"))).toEqual({ ok: false, error: "worker_unavailable" });
+      expect(await service.acceptTask({ hire: hireOf(taskOf("f2"), Date.now()), task: taskOf("f2"), taskSecret: secretOf("f2") })).toEqual({ accepted: false, reason: "worker_unavailable" });
+      store.close();
+      const next = restart(quotingBrain);
+      await next.service.start();
+      expect(next.service.nextAction("f1", secretOf("f1"))).toEqual({ ok: true, value: { kind: "done" } });
+      const got = next.service.getResult("f1", secretOf("f1"));
+      expect(got.ok && "answer" in got.value && got.value.answer).toBe(RESTART_ANSWER);
+      expect(fatal).toBe(1);
+    });
+
+    it("supply: the request fails and is not acknowledged on retry; after a restart the result covers the supplied transcript", async () => {
+      const store = new TaskStore(dir);
+      store.open();
+      stores.push(store);
+      let fatal = 0;
+      const service = new WorkerService({ store, signer, own, brainFor: quotingBrain, brainName: "test", limits: DEFAULT_LIMITS, onFatal: () => (fatal += 1) });
+      services.push(service);
+      const task = taskOf("f3");
+      const { hire, output } = await accept(service, task);
+      await until(() => (store.get("f3")?.requests.length === 1 ? true : undefined));
+      const supply = verified("f3", 1, 1, '{"price":"3120.55"}');
+      await expect(failDirSync(() => service.supplyResult(supply))).rejects.toThrow("EIO");
+      expect(fatal).toBe(1);
+      expect(await service.supplyResult(supply)).toEqual({ ok: false, error: "worker_unavailable" });
+      store.close();
+      const next = restart(quotingBrain);
+      await next.service.start();
+      const got = next.service.getResult("f3", secretOf("f3"));
+      if (!got.ok || !("signature" in got.value) || !output.accepted) throw new Error("no result");
+      expect(got.value.answer).toBe(RESTART_ANSWER);
+      const acceptance = await verifyAcceptance(hire, task, output.signature, signer.address, Date.now());
+      if (!acceptance.valid) throw new Error("acceptance");
+      // The supply that was published (visible) is part of the signed transcript; R's resend is acknowledged as identical.
+      expect((await verifyAnswer(acceptance.text, got.value as WorkerResult, [suppliedEntryOf(supply)], signer.address)).valid).toBe(true);
+      expect(await next.service.supplyResult(supply)).toEqual({ ok: true, value: { ok: true, seq: 1 } });
+    });
+  });
+
+  it("a failed store read inside a timer (wall time) is fail-stop, not an uncaught exception; a restart recovers", async () => {
+    const store = new TaskStore(dir);
+    store.open();
+    stores.push(store);
+    let fatal = 0;
+    const blocked = (): Brain => ({ name: "slow", run: () => new Promise(() => undefined) });
+    const service = new WorkerService({ store, signer, own, brainFor: blocked, brainName: "test", limits: { ...DEFAULT_LIMITS, taskWallMs: 0 }, onFatal: () => (fatal += 1) });
+    services.push(service);
+    const task = taskOf("f4");
+    const hire = { ...hireOf(task, Date.now()), expiresAtMs: Date.now() + 80 };
+    expect((await service.acceptTask({ hire, task, taskSecret: secretOf("f4") })).accepted).toBe(true);
+    const read = store.get.bind(store);
+    store.get = () => {
+      throw new Error("EIO");
+    };
+    await until(() => (fatal > 0 ? true : undefined));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    store.get = read;
+    expect(fatal).toBe(1);
+    expect(service.nextAction("f4", secretOf("f4"))).toEqual({ ok: false, error: "worker_unavailable" });
+    expect(store.get("f4")?.result).toBeUndefined();
+    store.close();
+    const reopened = new TaskStore(dir);
+    reopened.open();
+    stores.push(reopened);
+    const next = new WorkerService({ store: reopened, signer, own, brainFor: blocked, brainName: "test", limits: DEFAULT_LIMITS });
+    services.push(next);
+    await next.start();
+    const got = next.getResult("f4", secretOf("f4"));
+    expect(got.ok && "answer" in got.value && got.value.answer).toBe(RESTART_ANSWER);
   });
 
   it("the data directory has a single owner", () => {
@@ -436,5 +615,13 @@ describe("configuration (K-7: the worker cannot spend)", () => {
     expect(workerConfigFromEnv({ ...base, WORKER_BRAIN: "claude-cli" }).ok).toBe(false);
     expect(workerConfigFromEnv({ ...base, WORKER_MAX_OPEN_TASKS: "5" }).ok).toBe(false);
     expect(workerConfigFromEnv({ ...base, WORKER_SIGNER_KEY_FILE: "" }).ok).toBe(false);
+  });
+
+  it("reads the accept caps and the shorter deployed timeouts", () => {
+    const loaded = workerConfigFromEnv({ ...base, WORKER_MAX_ACCEPTS_PER_HOUR: "6", WORKER_MAX_ACCEPTS_PER_DAY: "24", WORKER_SUPPLY_TIMEOUT_MS: "300000", WORKER_TASK_WALL_MS: "900000" });
+    expect(loaded.ok && loaded.config.limits).toEqual({ maxOpenTasks: 4, supplyTimeoutMs: 300_000, taskWallMs: 900_000, maxAcceptsPerHour: 6, maxAcceptsPerDay: 24 });
+    expect(workerConfigFromEnv({ ...base, WORKER_MAX_ACCEPTS_PER_HOUR: "0" }).ok).toBe(false);
+    expect(workerConfigFromEnv({ ...base, WORKER_MAX_ACCEPTS_PER_HOUR: "x" }).ok).toBe(false);
+    expect(workerConfigFromEnv({ ...base, WORKER_MAX_ACCEPTS_PER_HOUR: "20", WORKER_MAX_ACCEPTS_PER_DAY: "10" }).ok).toBe(false);
   });
 });
