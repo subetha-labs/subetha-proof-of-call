@@ -78,7 +78,20 @@ Times from the reliability runs of the same day ([../RELIABILITY.md](../RELIABIL
 
 The demo Router was restarted to settle inbound payments through the own EVM facilitator, with a higher lifetime limit (see [../RELIABILITY.md](../RELIABILITY.md)). With the facilitator URL loaded from a private file, the live preflight for the own provider printed `GO` on all seven checks, `preflight: GO` and `"ok":true`, and exited 0. No paid take was run with these video commands after the change; the launcher runs after the change are recorded in `evidence/README.md`.
 
+## Scene H1 — scope note (written before the purchase)
+
+Asked for by the owner on 2026-12-04. One purchase through the public testnet Router's handover entry (`https://router.subethalabs.com/x402/v1/handover`), exactly as `examples/handover-client/README.md` describes: `node buy.mjs buy` once, with the default upstream API and the script's own cap (at most 13,000 atomic zUSDC per payment). Expected cost: 4,000 atomic zUSDC (0.004: API price 0.001 + the Router's flat fee 0.003) on Base Sepolia, paid by the test buyer account. Nothing else is sent to the public Router except the read of the entry's description.
+
+## Scene H1 — 2026-12-04 06:33 UTC, the public Router
+
+The two commands of scene H1, in `examples/handover-client`:
+
+- `curl -s https://router.subethalabs.com/x402/v1/handover | jq '.profiles[0] | {profileId, pay, resourceUrl, fee}'` printed `ho-zusdc`, `zusdc`, the resource URL and the flat fee 3000.
+- `node buy.mjs buy` (the key read from a file given off screen) printed `router: 200 credential_issued` (paymentId `b4fabaf6-1f59-4423-9305-fa79d9abe29c`), then `upstream: 200` with a receipt whose payer is `0x5d78CBD6fFA81a5dBe435ccfC79271a0F6a42274` (the Router's sending address) and transaction [`0x06ab97a6…b56c`](https://sepolia.basescan.org/tx/0x06ab97a65b30bbe9de7df583ba5dfdefcd3e903cbebc4870bfaf30661515b56c), then the API's body. 6.3 s from start to end. Finality not checked.
+
+The three output lines are long: the receipt line and the body line wrap in a terminal narrower than about 200 columns. Use the full screen width for this scene.
+
 ## Not rehearsed yet
 
-- The live `node buy.mjs buy` of scene H1 (a purchase on the public Router). Its record is the example-client run in `evidence/README.md` (router 200 in about 4.5 s).
+- A paid take with the video commands after the demo Router changed its facilitator (see above).
 - The assembly script (`build.py`) was run end to end with placeholder inputs only (a tone and a test pattern): it produced a 1920×1080, 30 fps video of 3:35 with burned-in subtitles. It has not been run with real recordings.
