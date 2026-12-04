@@ -26,13 +26,24 @@ async function main(): Promise<void> {
   const store = new TaskStore(config.dataDir);
   store.open();
   const log = (line: string): void => void process.stdout.write(`${line}\n`);
-  const service = new WorkerService({ store, signer, own: { endpoint: config.endpoint, ensNames: config.ensNames }, brainFor: brainFactory(config), brainName: config.brain, limits: config.limits, log });
+  let server: ReturnType<typeof createWorkerHttpServer> | undefined;
+  // Fail-stop on a failed store write: exit non-zero so systemd (Restart=on-failure) restarts the process, whose
+  // restart rule then recovers every task from the store. The owner lock names this dead pid and is taken over.
+  const onFatal = (): void => {
+    process.stderr.write("worker service stopped: task_store_write_failed\n");
+    process.exitCode = 1;
+    setTimeout(() => process.exit(1), 2000);
+    if (server === undefined) process.exit(1);
+    else server.close(() => process.exit(1));
+  };
+  const service = new WorkerService({ store, signer, own: { endpoint: config.endpoint, ensNames: config.ensNames }, brainFor: brainFactory(config), brainName: config.brain, limits: config.limits, log, onFatal });
   await service.start();
-  const server = createWorkerHttpServer({ service, access: workerAccessOf(config.endpoint, config.port) });
-  server.listen(config.port, config.host, () => log(`worker service: signer ${signer.address}, endpoint ${config.endpoint}, brain ${config.brain}, listening on ${config.host}:${config.port}`));
+  const http = createWorkerHttpServer({ service, access: workerAccessOf(config.endpoint, config.port) });
+  server = http;
+  http.listen(config.port, config.host, () => log(`worker service: signer ${signer.address}, endpoint ${config.endpoint}, brain ${config.brain}, listening on ${config.host}:${config.port}`));
   const shutdown = (): void => {
     service.stop();
-    server.close(() => {
+    http.close(() => {
       store.close();
       process.exit(0);
     });

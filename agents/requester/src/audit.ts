@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { recoverMessageAddress } from "viem";
 
-import { acceptanceText, answerSha256, answerTextFor, claimsSha256, MAX_BUNDLE_BYTES, parseAgentAnswer, parseProofCheck, routerBundleBound, sha256Hex, type AgentAnswer, type HireRecord, type SuppliedEntry, type SupplyOutcome } from "../../../packages/protocol/src/index.js";
+import { acceptanceText, answerSha256, answerTextFor, canonicalJson, claimsSha256, MAX_BUNDLE_BYTES, parseAgentAnswer, parseProofCheck, routerBundleBound, sha256Hex, type AgentAnswer, type HireRecord, type SuppliedEntry, type SupplyOutcome } from "../../../packages/protocol/src/index.js";
 import { privateDir, readBounded, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { hireFile, readHire } from "./hire.js";
@@ -39,6 +39,10 @@ export interface AuditReport {
   readonly taskId: string;
   readonly calls: readonly CallAudit[];
   readonly hire?: { readonly acceptanceValid: boolean; readonly answerSignatureValid: boolean; readonly suppliedDigestsMatch: boolean; readonly disagreements: readonly string[] };
+  /**
+   * The task verdict recomputed from the evidence, compared with the saved `task-verdict.json`: its `claims` (each
+   * claim's status, call number and where) and its whole `summary`. A missing saved verdict is `task_verdict_missing`.
+   */
   readonly task?: { readonly quotesSaved?: string; readonly quotesRecomputed: string; readonly disagreements: readonly string[] };
   readonly disagreements: number;
 }
@@ -256,7 +260,23 @@ export async function auditTask(deps: { readonly lab: Lab }, options: { readonly
   const saved = readJson(path.join(home, "task-verdict.json"), 1024 * 1024);
   const savedQuotes = isRecord(saved) && isRecord(saved["summary"]) && typeof saved["summary"]["quotes"] === "string" ? saved["summary"]["quotes"] : undefined;
   const taskOut: string[] = [];
-  if (savedQuotes !== undefined && savedQuotes !== recomputed.summary.quotes) taskOut.push("quotes_differ");
+  if (!isRecord(saved)) taskOut.push("task_verdict_missing");
+  else {
+    if (savedQuotes !== recomputed.summary.quotes) taskOut.push("quotes_differ");
+    // Everything else the saved verdict states about the claims and the totals, compared in full: canonical JSON of
+    // both as they would be saved (a JSON round trip drops undefined fields, as writing the file does).
+    const asSaved = (value: unknown): unknown => (value === undefined ? null : JSON.parse(JSON.stringify(value)));
+    const same = (value: unknown, expected: unknown): boolean => {
+      try {
+        return canonicalJson(asSaved(value)) === canonicalJson(asSaved(expected));
+      } catch {
+        return false;
+      }
+    };
+    if (!same(saved["claims"], recomputed.claims)) taskOut.push("claims_differ");
+    if (!same(saved["summary"], recomputed.summary)) taskOut.push("summary_differs");
+    if (!same(saved["taskId"], recomputed.taskId)) taskOut.push("task_id_differs");
+  }
   if (answerRaw !== undefined && answer === undefined) taskOut.push("answer_malformed");
   const task = { ...(savedQuotes === undefined ? {} : { quotesSaved: savedQuotes }), quotesRecomputed: recomputed.summary.quotes, disagreements: taskOut };
 

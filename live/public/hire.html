@@ -42,6 +42,13 @@
       <p id="resolve-error" class="error" role="alert" hidden></p>
     </form>
 
+    <details id="directory-box" class="panel directory" hidden>
+      <summary>Agents found on chain under <code id="directory-parent"></code></summary>
+      <p id="directory-how" class="meta"></p>
+      <ul id="directory" class="directory-list"></ul>
+      <p id="directory-meta" class="meta"></p>
+    </details>
+
     <div id="resolution" class="panel resolution" hidden aria-live="polite">
       <p class="live-tag">ENS RECORDS · READ ON CHAIN</p>
       <dl id="records" class="facts"></dl>
@@ -59,7 +66,9 @@
       <p class="hint">The task is fixed: <span id="instruction"></span></p>
       <button type="submit" id="hire">Hire</button>
       <p id="hire-error" class="error" role="alert" hidden></p>
+      <p id="hire-watch" class="status" hidden></p>
     </form>
+
   </section>
 
   <section id="hire-run" aria-labelledby="run-title" hidden>
@@ -72,6 +81,11 @@
     </details>
     <ol id="timeline" class="timeline"></ol>
     <div id="outcome" hidden></div>
+    <details id="check-box" class="panel check" hidden>
+      <summary>Check the signatures yourself</summary>
+      <p id="check-what" class="meta"></p>
+      <div id="check"></div>
+    </details>
     <p id="run-links" class="meta"></p>
   </section>
 
@@ -81,6 +95,12 @@
       <article class="panel" id="compare-hired"></article>
       <article class="panel" id="compare-nocall"></article>
     </div>
+  </section>
+
+  <section id="recent-box" aria-labelledby="recent-heading" hidden>
+    <h2 id="recent-heading">Recent live hires</h2>
+    <p class="hint">Hires started on this page, newest first. Open one to see its record; it is the same view a new hire gives.</p>
+    <ul id="recent" class="recent-list"></ul>
   </section>
 
   <section id="disclosures" aria-labelledby="disclosures-heading">

@@ -40,9 +40,16 @@ export interface WorkerLimits {
   readonly supplyTimeoutMs: number;
   /** A task's wall time ends at the acceptance expiry plus this. */
   readonly taskWallMs: number;
+  /**
+   * Global accept caps: new tasks accepted in any rolling hour / day, across all requesters. `accept_task` needs no
+   * credential, and each accepted task can start a model brain, so these bound what anyone can spend on the model key
+   * or how long they can keep every open-task slot busy. Counted from the persisted store, so a restart does not reset them.
+   */
+  readonly maxAcceptsPerHour: number;
+  readonly maxAcceptsPerDay: number;
 }
 
-export const DEFAULT_LIMITS: WorkerLimits = Object.freeze({ maxOpenTasks: 4, supplyTimeoutMs: 15 * 60_000, taskWallMs: 45 * 60_000 });
+export const DEFAULT_LIMITS: WorkerLimits = Object.freeze({ maxOpenTasks: 4, supplyTimeoutMs: 15 * 60_000, taskWallMs: 45 * 60_000, maxAcceptsPerHour: 10, maxAcceptsPerDay: 40 });
 
 /** Names (case-insensitive) that suggest a Router, payment or funding credential. */
 const FORBIDDEN_ENV = [/ROUTER/i, /PAYER/i, /FUNDING/i, /REQUESTER/i, /PRINCIPAL/i, /OWNER_KEY/i, /X402/i, /WALLET/i, /MNEMONIC/i, /PRIVATE_KEY/i, /SEED_PHRASE/i];
@@ -64,7 +71,8 @@ function int(value: string | undefined, fallback: number, min: number, max: numb
  * Reads `WORKER_DATA_DIR`, `WORKER_SIGNER_KEY_FILE`, `WORKER_EXPECTED_ADDRESS` (optional), `WORKER_ENDPOINT`,
  * `WORKER_ENS_NAMES` (comma-separated), `WORKER_BRAIN`, `WORKER_MODEL` (optional), `WORKER_MAX_TOKENS`, `WORKER_HOST`
  * (default 127.0.0.1), `WORKER_PORT` (default 8790), `WORKER_MAX_OPEN_TASKS`, `WORKER_SUPPLY_TIMEOUT_MS`,
- * `WORKER_TASK_WALL_MS`. Error messages name the variable, never its value.
+ * `WORKER_TASK_WALL_MS`, `WORKER_MAX_ACCEPTS_PER_HOUR` (default 10), `WORKER_MAX_ACCEPTS_PER_DAY` (default 40). Error
+ * messages name the variable, never its value.
  */
 export function workerConfigFromEnv(env: Readonly<Record<string, string | undefined>>): { readonly ok: true; readonly config: WorkerServiceConfig } | { readonly ok: false; readonly reason: string } {
   const forbidden = forbiddenEnvNames(env);
@@ -96,6 +104,11 @@ export function workerConfigFromEnv(env: Readonly<Record<string, string | undefi
   if (supplyTimeoutMs === undefined) return { ok: false, reason: "WORKER_SUPPLY_TIMEOUT_MS must be 1000..3600000" };
   const taskWallMs = int(env["WORKER_TASK_WALL_MS"], DEFAULT_LIMITS.taskWallMs, 1000, 4 * 60 * 60_000);
   if (taskWallMs === undefined) return { ok: false, reason: "WORKER_TASK_WALL_MS must be 1000..14400000" };
+  const maxAcceptsPerHour = int(env["WORKER_MAX_ACCEPTS_PER_HOUR"], DEFAULT_LIMITS.maxAcceptsPerHour, 1, 1000);
+  if (maxAcceptsPerHour === undefined) return { ok: false, reason: "WORKER_MAX_ACCEPTS_PER_HOUR must be 1..1000" };
+  const maxAcceptsPerDay = int(env["WORKER_MAX_ACCEPTS_PER_DAY"], DEFAULT_LIMITS.maxAcceptsPerDay, 1, 10_000);
+  if (maxAcceptsPerDay === undefined) return { ok: false, reason: "WORKER_MAX_ACCEPTS_PER_DAY must be 1..10000" };
+  if (maxAcceptsPerDay < maxAcceptsPerHour) return { ok: false, reason: "WORKER_MAX_ACCEPTS_PER_DAY must be at least WORKER_MAX_ACCEPTS_PER_HOUR" };
   return {
     ok: true,
     config: {
@@ -109,7 +122,7 @@ export function workerConfigFromEnv(env: Readonly<Record<string, string | undefi
       maxTokens,
       host: get("WORKER_HOST") || "127.0.0.1",
       port,
-      limits: { maxOpenTasks, supplyTimeoutMs, taskWallMs },
+      limits: { maxOpenTasks, supplyTimeoutMs, taskWallMs, maxAcceptsPerHour, maxAcceptsPerDay },
     },
   };
 }

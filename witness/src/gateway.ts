@@ -6,7 +6,7 @@
  * answer and no lab output is ever echoed or logged. The final order and the payment header inside it are held only
  * in memory for the comparisons and in the per-execution directory while the session needs them.
  */
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { readdirSync, mkdirSync, chmodSync } from "node:fs";
 import path from "node:path";
 
@@ -129,6 +129,16 @@ export const DISCLOSURES = Object.freeze({
   commonOperator: "The witness gateway and the witness Router are run by the same operator (SubEtha).",
 });
 
+
+/**
+ * Whether a slot caller's token hashes to the configured sha256 (hex). The two 32-byte digests are compared in
+ * constant time; a configured value that is not 64 hex characters never matches.
+ */
+export function slotTokenMatches(token: string, expectedSha256Hex: string): boolean {
+  if (typeof expectedSha256Hex !== "string" || !/^[0-9a-fA-F]{64}$/.test(expectedSha256Hex)) return false;
+  const actual = createHash("sha256").update(token).digest();
+  return timingSafeEqual(actual, Buffer.from(expectedSha256Hex, "hex"));
+}
 export class WitnessGateway {
   readonly #deps: GatewayDeps;
   readonly #config: GatewayConfig;
@@ -513,7 +523,7 @@ export class WitnessGateway {
     const principals = this.#config.slotPrincipals ?? {};
     const expected = caller === undefined ? undefined : principals[caller.principalId];
     if (caller === undefined || expected === undefined || Object.hasOwn(principals, caller.principalId) === false) return errorAnswer("unauthorized");
-    if (createHash("sha256").update(caller.token).digest("hex") !== expected) return errorAnswer("unauthorized");
+    if (!slotTokenMatches(caller.token, expected)) return errorAnswer("unauthorized");
     const now = this.#now();
     const limited = this.#postLimiter.take([`p:${caller.principalId}`, `ip:${ip}`], now);
     if (!limited.ok) return errorAnswer("rate_limited", { retryAfterMs: limited.retryAfterMs });

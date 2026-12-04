@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { parseExecutionView } from "../../packages/protocol/src/witness.js";
 import { cgroupContainment } from "../../witness/src/containment.js";
+import { slotTokenMatches } from "../../witness/src/gateway.js";
 import { startWitnessServer } from "../../witness/src/http.js";
 import { witnessFromEnv } from "../../witness/src/main.js";
 import { FifoScheduler } from "../../witness/src/scheduler.js";
@@ -90,6 +91,20 @@ describe("slots (4.5)", () => {
   }
   const slotBody = (profileId: string, requestId: string) => Buffer.from(JSON.stringify({ version: "subetha-exec-slot-v1", profileId, requestId }));
   const auth = { principal: PRINCIPAL.principalId, authorization: `Bearer ${PRINCIPAL.token}` };
+
+  it("the slot token is checked against its configured sha256 in constant time; a wrong token is unauthorized", async () => {
+    const digest = createHash("sha256").update("token-a").digest("hex");
+    expect(slotTokenMatches("token-a", digest)).toBe(true);
+    expect(slotTokenMatches("token-a", digest.toUpperCase())).toBe(true);
+    expect(slotTokenMatches("token-b", digest)).toBe(false);
+    for (const bad of ["", "zz", digest.slice(2), `${digest}00`]) expect(slotTokenMatches("token-a", bad)).toBe(false);
+    const h = await slotGateway();
+    const p = h.purchase();
+    const facts = h.facts.purchases.get(p.paymentId)!.facts;
+    const wrong = h.gateway.postSlot(slotBody(facts.profileId, facts.requestId), { ...auth, authorization: `Bearer ${PRINCIPAL.token}x` }, "1.1.1.1");
+    expect([wrong.status, (wrong.body as { error: string }).error]).toEqual([401, "unauthorized"]);
+    expect(h.gateway.postSlot(slotBody(facts.profileId, facts.requestId), auth, "1.1.1.1").status).toBe(201);
+  });
 
   it("a bound slot carries its ticket into the admitted record; a mismatched binding is refused", async () => {
     const h = await slotGateway();

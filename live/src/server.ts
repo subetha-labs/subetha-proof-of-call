@@ -13,7 +13,8 @@ import { isTaskId, type AgentTasks } from "./agent-tasks.js";
 import { rateLimitsOf, type LiveConfig } from "./config.js";
 import { apiDoc, llmsTxt, WHAT_VERIFIED_MEANS, WHO_IS_TRUSTED, type HireGuide } from "./guide.js";
 import type { OutputGuard } from "./guard.js";
-import { hireNoscript, isHireId, type HireDesk } from "./hire.js";
+import { independentEnsCommands } from "./hire-directory.js";
+import { hireNoscript, isHireId, recentNoscript, type HireDesk } from "./hire.js";
 import { handleMcp, mcpAccessOf, mcpRefusal } from "./mcp.js";
 import type { QueueView, RunRecord } from "./model.js";
 import { isRunId, type CreateInput, type LiveService } from "./service.js";
@@ -252,7 +253,16 @@ export function createLiveServer(deps: ServerDeps): Server {
   const hireGuide: HireGuide | undefined =
     hire === undefined
       ? undefined
-      : { defaultName: hire.config.defaultName, maxApis: hire.config.maxApis, maxCalls: hire.config.maxCalls, totalMaxAtomic: hire.config.totalMaxAtomic.toString(), ...(hire.config.noCallName === undefined ? {} : { noCallName: hire.config.noCallName }) };
+      : {
+          defaultName: hire.config.defaultName,
+          maxApis: hire.config.maxApis,
+          maxCalls: hire.config.maxCalls,
+          totalMaxAtomic: hire.config.totalMaxAtomic.toString(),
+          ...(hire.config.noCallName === undefined ? {} : { noCallName: hire.config.noCallName }),
+          ...(hire.directoryParent === undefined ? {} : { directoryParent: hire.directoryParent }),
+          ensAddressCommand: independentEnsCommands(hire.config.defaultName)?.cast.address ?? "",
+          ensViemCommand: independentEnsCommands(hire.config.defaultName)?.viem ?? "",
+        };
   const hirePages =
     hire === undefined
       ? undefined
@@ -443,7 +453,7 @@ export function createLiveServer(deps: ServerDeps): Server {
         const answer = route === "/api/hire" ? await hire.start(input, addressOf(request)) : await hire.resolve(input, addressOf(request));
         if (answer.ok) return json(response, answer.status, answer.body);
         const retry = answer.retryAfterSeconds;
-        return json(response, answer.status, { error: answer.error, detail: answer.detail, ...(retry === undefined ? {} : { retryAfterSeconds: retry }) }, retry === undefined ? {} : { "retry-after": String(retry) });
+        return json(response, answer.status, { error: answer.error, detail: answer.detail, ...(retry === undefined ? {} : { retryAfterSeconds: retry }), ...(answer.watch === undefined ? {} : { watch: answer.watch }) }, retry === undefined ? {} : { "retry-after": String(retry) });
       }
 
       if (route === "/mcp") {
@@ -492,11 +502,13 @@ export function createLiveServer(deps: ServerDeps): Server {
       if (route === "/api/status") return json(response, 200, { ...service.status(), rateLimits: rateLimitsOf(config), parties: { ...(config.parties ?? {}), howToReadTheInboundTransaction: RELAYER_NOTE }, routerFee: FEE_NOTE });
       if (route === "/api/runs") return json(response, 200, { runs: service.list(30).map(summaryOf) });
 
-      if (route === "/hire" || route === "/hire.js" || route === "/api/hire" || route.startsWith("/hire/") || route.startsWith("/api/hire/")) {
+      if (route === "/hire" || route === "/hire.js" || route === "/api/hire" || route === "/api/hires" || route.startsWith("/hire/") || route.startsWith("/api/hire/")) {
         if (hire === undefined || hirePages === undefined) return fail(response, 404, "not_found", "/hire is not enabled on this service.");
-        if (route === "/hire") return send(response, 200, hirePages.page.type, hirePages.page.body);
+        if (route === "/hire") return send(response, 200, hirePages.page.type, hirePages.page.body.replace(HIRE_NOSCRIPT_MARK, () => recentNoscript(hire.recent(10))));
         if (route === "/hire.js") return send(response, 200, hirePages.script.type, hirePages.script.body);
         if (route === "/api/hire") return json(response, 200, await hire.info());
+        if (route === "/api/hires") return json(response, 200, { hires: hire.recent(10), note: "The latest hires of this page, newest first (at most 10): public fields only. Open links.page to watch one." });
+        if (route === "/api/hire/directory") return json(response, 200, await hire.directoryView());
         if (route === "/api/hire/resolve") return fail(response, 405, "post_only", "Resolve with POST /api/hire/resolve and a JSON body {\"name\": ...}.", { allow: "POST" });
         const apiHire = /^\/api\/hire\/([0-9a-f]{24})$/.exec(route);
         if (apiHire !== null && isHireId(apiHire[1]!)) {
@@ -507,7 +519,7 @@ export function createLiveServer(deps: ServerDeps): Server {
         if (pageHire !== null && isHireId(pageHire[1]!)) {
           const view = hire.view(pageHire[1]!);
           if (view === undefined) return fail(response, 404, "not_found", "No such hire.");
-          return send(response, 200, hirePages.page.type, hirePages.page.body.replace(HIRE_NOSCRIPT_MARK, hireNoscript(view)));
+          return send(response, 200, hirePages.page.type, hirePages.page.body.replace(HIRE_NOSCRIPT_MARK, () => hireNoscript(view)));
         }
         return fail(response, 404, "not_found", "Nothing here. See /llms.txt.");
       }
@@ -528,7 +540,7 @@ export function createLiveServer(deps: ServerDeps): Server {
         const found = service.get(id);
         if (found === undefined) return fail(response, 404, "not_found", "No such run.");
         // The page's script draws the run; a reader without JavaScript gets the essential result in the page itself.
-        if (pageRun[2] === undefined) return send(response, 200, "text/html; charset=utf-8", statics.get("/run")!.body.replace(NOSCRIPT_MARK, runNoscript(found.record)));
+        if (pageRun[2] === undefined) return send(response, 200, "text/html; charset=utf-8", statics.get("/run")!.body.replace(NOSCRIPT_MARK, () => runNoscript(found.record)));
         if (pageRun[2] === "/response") {
           // The exact bytes the requester decrypted, so that anyone can recompute the hash. Served as plain text
           // that no browser may interpret (nosniff, no script, no framing), whatever the API sent.

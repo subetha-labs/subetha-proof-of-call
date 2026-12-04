@@ -56,7 +56,15 @@ export interface WorkerServiceDeps {
   readonly limits: WorkerLimits;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
+  /**
+   * Called once when a store write fails (fail-stop). The process should exit non-zero so its supervisor restarts it:
+   * a failed publication may or may not be durable and may already be visible, so the service stops answering and
+   * the restart rule (`start`) recovers every task from what the store holds.
+   */
+  readonly onFatal?: () => void;
 }
+
+export const WORKER_UNAVAILABLE = "worker_unavailable";
 
 function pendingRequest(task: StoredTask): StoredTask["requests"][number] | undefined {
   const supplied = new Set(task.supplied.map((entry) => entry.seq));
@@ -107,6 +115,8 @@ export class WorkerService {
   private readonly finishing = new Map<string, Promise<void>>();
   private acceptChain: Promise<unknown> = Promise.resolve();
   private stopped = false;
+  /** Set by the first failed store write: every later tool call is refused until a restart recovers the store. */
+  private failed = false;
 
   constructor(deps: WorkerServiceDeps) {
     this.deps = deps;
@@ -124,15 +134,17 @@ export class WorkerService {
       if (task.result !== undefined) continue;
       const pending = pendingRequest(task);
       if (task.closing === undefined && pending !== undefined) {
-        if (task.restarted !== true) this.deps.store.put({ ...task, restarted: true });
+        if (task.restarted !== true) this.put({ ...task, restarted: true });
         // The same bound as a live request: the supply wait from its publication, and the task's wall time.
         const at = Math.min(pending.atMs + this.deps.limits.supplyTimeoutMs, task.deadlineAtMs);
         const timer = setTimeout(() => {
           this.recoveryTimers.delete(task.taskId);
-          const current = this.deps.store.get(task.taskId);
-          if (current === undefined || current.result !== undefined || current.closing !== undefined) return;
-          this.deps.store.put({ ...current, closing: "supply_timeout" });
-          this.finish(task.taskId, { answer: this.fixed(RESTART_ANSWER), claims: [] }).catch(() => this.log("worker: a result could not be signed"));
+          this.guarded(() => {
+            const current = this.deps.store.get(task.taskId);
+            if (current === undefined || current.result !== undefined || current.closing !== undefined) return;
+            this.put({ ...current, closing: "supply_timeout" });
+            this.finish(task.taskId, { answer: this.fixed(RESTART_ANSWER), claims: [] }).catch(() => this.log("worker: a result could not be signed"));
+          });
         }, Math.max(0, at - this.now()));
         timer.unref?.();
         this.recoveryTimers.set(task.taskId, timer);
@@ -140,6 +152,46 @@ export class WorkerService {
         await this.finish(task.taskId, { answer: this.fixed(RESTART_ANSWER), claims: [] });
       }
     }
+  }
+
+  /**
+   * Every store write goes through here. A failed write (short write, fsync, rename or directory sync) is fail-stop:
+   * the service stops at once and refuses every later call, so an answer is never given (or repeated from the store)
+   * for a transition that may not be durable or whose follow-up (launching the brain, waking a waiter) never ran.
+   */
+  private put(task: StoredTask): void {
+    if (this.failed) throw new Error("worker_store_failed");
+    try {
+      this.deps.store.put(task);
+    } catch (error) {
+      this.failStop();
+      throw error;
+    }
+  }
+
+  private failStop(): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.log("worker: a task store write failed; the service stops (a restart recovers every task under the restart rule)");
+    this.stop();
+    this.deps.onFatal?.();
+  }
+
+  /**
+   * Runs a timer callback's store work: any exception there (a failed read or write) is fail-stop instead of an
+   * uncaught exception that would end the process without the service's own shutdown.
+   */
+  private guarded(work: () => void): void {
+    try {
+      work();
+    } catch {
+      this.failStop();
+    }
+  }
+
+  /** True once a store write failed (tests, the HTTP layer). */
+  get unavailable(): boolean {
+    return this.failed;
   }
 
   /** A fixed answer of the service; the no-call worker's answers keep their label on every path (K-8). */
@@ -164,6 +216,7 @@ export class WorkerService {
   }
 
   private authorized(taskId: unknown, secret: unknown): StoredTask | undefined {
+    if (this.failed) return undefined;
     if (typeof taskId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(taskId)) return undefined;
     const task = this.deps.store.get(taskId);
     if (task === undefined || !secretMatches(secret, task.secretSha256)) return undefined;
@@ -178,6 +231,7 @@ export class WorkerService {
   }
 
   private async acceptOne(raw: unknown): Promise<AcceptTaskOutput> {
+    if (this.failed) return { accepted: false, reason: WORKER_UNAVAILABLE };
     const parsed = parseAcceptTaskInput(raw);
     if (!parsed.ok) return { accepted: false, reason: parsed.reason };
     const { hire, task, taskSecret } = parsed.value;
@@ -187,9 +241,17 @@ export class WorkerService {
       return same ? { accepted: true, signer: existing.acceptance.signer, signature: existing.acceptance.signature } : { accepted: false, reason: "task_conflict" };
     }
     if (this.stopped) return { accepted: false, reason: "worker_stopping" };
-    const open = this.deps.store.all().filter((entry) => entry.result === undefined || this.running.has(entry.taskId)).length;
+    const all = this.deps.store.all();
+    const open = all.filter((entry) => entry.result === undefined || this.running.has(entry.taskId)).length;
     if (open >= this.deps.limits.maxOpenTasks) return { accepted: false, reason: "too_many_tasks" };
     const nowMs = this.now();
+    // Global caps over every requester (accept_task is unauthenticated): counted from the persisted acceptances, so a
+    // restart does not reset them. A repeated identical accept (above) never counts twice.
+    const acceptedWithin = (windowMs: number): number => all.filter((entry) => typeof entry.acceptedAtMs === "number" && entry.acceptedAtMs > nowMs - windowMs).length;
+    if (acceptedWithin(60 * 60_000) >= this.deps.limits.maxAcceptsPerHour || acceptedWithin(24 * 60 * 60_000) >= this.deps.limits.maxAcceptsPerDay) {
+      this.log("worker: accept refused by the global accept cap");
+      return { accepted: false, reason: "accept_rate_limited" };
+    }
     const signed = await signAcceptance(this.deps.signer, raw, this.deps.own, nowMs);
     if (!signed.ok) return { accepted: false, reason: signed.reason };
     const stored: StoredTask = {
@@ -205,12 +267,13 @@ export class WorkerService {
       requests: [],
       supplied: [],
     };
-    this.deps.store.put(stored);
+    this.put(stored);
     this.launch(task.taskId);
     return { accepted: true, signer: signed.signer, signature: signed.signature };
   }
 
   nextAction(taskId: unknown, secret: unknown): ToolAnswer<NextAction> {
+    if (this.failed) return { ok: false, error: WORKER_UNAVAILABLE };
     const task = this.authorized(taskId, secret);
     if (task === undefined) return { ok: false, error: "unauthorized" };
     if (task.result !== undefined) return { ok: true, value: { kind: "done" } };
@@ -220,6 +283,7 @@ export class WorkerService {
   }
 
   async supplyResult(raw: unknown): Promise<ToolAnswer<{ readonly ok: true; readonly seq: number }>> {
+    if (this.failed) return { ok: false, error: WORKER_UNAVAILABLE };
     const parsed = parseSupplyResultInput(raw);
     if (!parsed.ok) return { ok: false, error: parsed.reason };
     const input = parsed.value;
@@ -231,7 +295,7 @@ export class WorkerService {
     const pending = pendingRequest(task);
     if (pending === undefined || pending.seq !== input.seq) return { ok: false, error: "seq_unknown" };
     if (task.result !== undefined || task.closing !== undefined) return { ok: false, error: "task_closed" };
-    this.deps.store.put({ ...task, supplied: [...task.supplied, supply] });
+    this.put({ ...task, supplied: [...task.supplied, supply] });
     if (task.restarted === true) {
       const timer = this.recoveryTimers.get(task.taskId);
       if (timer !== undefined) clearTimeout(timer);
@@ -249,6 +313,7 @@ export class WorkerService {
   }
 
   getResult(taskId: unknown, secret: unknown): ToolAnswer<WorkerResult | { readonly kind: "waiting"; readonly retryAfterMs: number }> {
+    if (this.failed) return { ok: false, error: WORKER_UNAVAILABLE };
     const task = this.authorized(taskId, secret);
     if (task === undefined) return { ok: false, error: "unauthorized" };
     if (task.result !== undefined) return { ok: true, value: task.result };
@@ -271,14 +336,16 @@ export class WorkerService {
     if (pendingRequest(task) !== undefined || this.waiters.has(taskId)) return Promise.resolve({ ok: false, reason: "call_in_progress" });
     const seq = task.requests.length + 1;
     // Published (fsync) before next_action can return it.
-    this.deps.store.put({ ...task, requests: [...task.requests, { seq, apiId, atMs: this.now() }] });
+    this.put({ ...task, requests: [...task.requests, { seq, apiId, atMs: this.now() }] });
     const waitMs = Math.max(0, Math.min(this.deps.limits.supplyTimeoutMs, task.deadlineAtMs - this.now()));
     return new Promise<CallOutcome>((resolve) => {
       const timer = setTimeout(() => {
         this.waiters.delete(taskId);
-        const current = this.deps.store.get(taskId);
         // No later supply can enter the transcript: the task closes and its result is signed without this seq.
-        if (current !== undefined && current.closing === undefined && current.result === undefined) this.deps.store.put({ ...current, closing: "supply_timeout" });
+        this.guarded(() => {
+          const current = this.deps.store.get(taskId);
+          if (current !== undefined && current.closing === undefined && current.result === undefined) this.put({ ...current, closing: "supply_timeout" });
+        });
         resolve({ ok: false, reason: "supply_timeout" });
       }, waitMs);
       timer.unref?.();
@@ -316,8 +383,10 @@ export class WorkerService {
     const wall = new Promise<{ answer: string; claims: AnswerClaim[] }>((resolve) => {
       wallTimer = setTimeout(() => {
         // Wall time: no further request is published, the outstanding one is released, the brain starts no new turn.
-        const current = this.deps.store.get(taskId);
-        if (current !== undefined && current.closing === undefined && current.result === undefined) this.deps.store.put({ ...current, closing: "wall_time" });
+        this.guarded(() => {
+          const current = this.deps.store.get(taskId);
+          if (current !== undefined && current.closing === undefined && current.result === undefined) this.put({ ...current, closing: "wall_time" });
+        });
         controller.abort();
         const waiter = this.waiters.get(taskId);
         if (waiter !== undefined) {
@@ -346,10 +415,18 @@ export class WorkerService {
   private finish(taskId: string, produced: { readonly answer: unknown; readonly claims: readonly unknown[] }): Promise<void> {
     const inFlight = this.finishing.get(taskId);
     if (inFlight !== undefined) return inFlight;
-    const task = this.deps.store.get(taskId);
-    if (task === undefined || task.result !== undefined) return Promise.resolve();
-    const closed: StoredTask = task.closing === undefined ? { ...task, closing: "finished" } : task;
-    if (closed !== task) this.deps.store.put(closed);
+    // Always a promise, never a synchronous throw (callers in timers only attach .catch); a failed store read or
+    // write here is fail-stop.
+    let closed: StoredTask;
+    try {
+      const task = this.deps.store.get(taskId);
+      if (task === undefined || task.result !== undefined) return Promise.resolve();
+      closed = task.closing === undefined ? { ...task, closing: "finished" } : task;
+      if (closed !== task) this.put(closed);
+    } catch (error) {
+      this.failStop();
+      return Promise.reject(error);
+    }
     const pending = pendingRequest(closed);
     const entries: SuppliedEntry[] = closed.supplied.map((entry) => suppliedEntryOf({ ...entry, taskSecret: "" }));
     const run = (async () => {
@@ -363,8 +440,14 @@ export class WorkerService {
         signed = await signAnswer(this.deps.signer, closed.acceptance.text, body, entries);
       }
       const result: WorkerResult = { taskId, answer: body.answer, claims: body.claims, signer: this.deps.signer.address, signature: signed.signature };
-      const latest = this.deps.store.get(taskId) ?? closed;
-      this.deps.store.put({ ...latest, result });
+      let latest: StoredTask;
+      try {
+        latest = this.deps.store.get(taskId) ?? closed;
+      } catch (error) {
+        this.failStop();
+        throw error;
+      }
+      this.put({ ...latest, result });
       if (pending !== undefined) this.log(`worker task ${sha256Hex(taskId).slice(0, 12)}: closed with seq ${pending.seq} unsupplied`);
     })().finally(() => this.finishing.delete(taskId));
     this.finishing.set(taskId, run);

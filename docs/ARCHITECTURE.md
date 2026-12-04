@@ -56,8 +56,8 @@ proxy mode, its provider-facing network path), not a portable or trustless proof
 request and response in plaintext; the ENS signature says only that the key the name resolved to when hired accepted
 the task and signed the answer, not who runs the agent or that the answer is correct; one session per purchase and
 plaintext removal are operational promises, not cryptographic guarantees; a paid call can end without a proof and is
-not refunded. The full claims and non-claims are in the README section "What the requester's record establishes, and
-what it does not".
+not refunded. The full claims and non-claims are in the README section "What this does and
+does not prove".
 
 ## Roles
 
@@ -138,8 +138,8 @@ off-host is not planned for this submission.
 
 ## Limits
 
-The claims and their limits are stated once, in the README section "What the requester's record establishes, and
-what it does not". Verdicts carry the local flow's `nonClaims` list, and verdicts of calls made through the witness
+The claims and their limits are stated once, in the README section "What this does and
+does not prove". Verdicts carry the local flow's `nonClaims` list, and verdicts of calls made through the witness
 append the witness-specific non-claims (executor plaintext, the Verifier's view, trust in SubEtha's witness, no
 independence of the worker from it; for a hire, the ENS signature's scope; on `/hire`, the common operator). The
 witness disclosures are printed in full on `/hire` and in the README; the toolkit's README carries a shorter, partial trust statement. Everything runs on testnets.

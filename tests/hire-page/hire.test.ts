@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { recoverMessageAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -28,7 +29,7 @@ import { WorkerService } from "../../agents/worker-service/src/service.js";
 import { TaskStore } from "../../agents/worker-service/src/store.js";
 import { llmsTxt } from "../../live/src/guide.js";
 import { outputGuard } from "../../live/src/guard.js";
-import { DEFAULT_INSTRUCTION, HireDesk, hireConfigOf, hireNoscript, signedPaymentOf, untrustedText, type HireConfig, type HireDeskDeps, type HireGate, type HireProvider } from "../../live/src/hire.js";
+import { DEFAULT_INSTRUCTION, HireDesk, hireConfigOf, hireNoscript, signedPaymentOf, signedTextsOf, untrustedText, type HireConfig, type HireDeskDeps, type HireGate, type HireProvider } from "../../live/src/hire.js";
 import { initializeBudget } from "../../live/src/limits.js";
 import { createLiveServer } from "../../live/src/server.js";
 import { LiveService } from "../../live/src/service.js";
@@ -622,5 +623,163 @@ describe("/hire configuration, guides and rendering", () => {
     expect(html).not.toMatch(/<(script|b|i|a |x|y)[ >]/);
     expect(html).not.toContain("javascript:");
     expect(html).not.toContain("evil.example");
+  });
+});
+
+describe("/hire after the blind judge test: recent hires, watch links, signed texts, independent checks", () => {
+  it("GET /api/hires lists hires newest first with public fields only; a refused start (busy, rate limited) points to a live hire to watch, in JSON and on the page", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    desk = newDesk({ hires: { perIpPerHour: 2, perIpPerDay: 2, globalPerHour: 10 } });
+    await boot(desk);
+    expect(await (await get("/api/hires")).json()).toMatchObject({ hires: [] });
+    const first = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    // While it runs: listed as running, and a second start is told to watch it.
+    const busy = await post("/api/hire", { name: NAME, apis: ["eth-price"] });
+    expect(busy.status).toBe(503);
+    const busyBody = (await busy.json()) as any;
+    expect(busyBody).toMatchObject({ error: "hire_busy", watch: { id: first.id, state: "running", links: { page: `/hire/${first.id}` } } });
+    expect(busyBody.detail).toContain(`/hire/${first.id}`);
+    await desk.idle();
+    clock.ms += 1_000;
+    const second = (await (await post("/api/hire", { name: NAME, apis: ["eth-other"] })).json()) as { id: string };
+    await desk.idle();
+
+    const listed = (await (await get("/api/hires")).json()) as any;
+    expect(listed.hires.map((entry: { id: string }) => entry.id)).toEqual([second.id, first.id]);
+    for (const entry of listed.hires) expect(Object.keys(entry).sort()).toEqual(["apis", "createdAt", "id", "links", "name", "result", "state"]);
+    expect(listed.hires[0]).toMatchObject({ name: NAME, apis: ["eth-other"], state: "done", result: { verifiedCalls: 1, paidCalls: 1, answerSigned: true, interrupted: false }, links: { page: `/hire/${second.id}`, api: `/api/hire/${second.id}` } });
+    // Nothing of the files: no data directory, no requester home, no ledger text.
+    const raw = JSON.stringify(listed);
+    expect(raw).not.toContain(root);
+    expect(raw).not.toContain("requester-home");
+
+    // The third start from the same address is rate limited and pointed at the latest hire.
+    clock.ms += 1_000;
+    const limited = await post("/api/hire", { name: NAME, apis: ["eth-price"] });
+    expect(limited.status).toBe(429);
+    const limitedBody = (await limited.json()) as any;
+    expect(limitedBody).toMatchObject({ error: "rate_limited_address", watch: { id: second.id, state: "done", links: { page: `/hire/${second.id}` } } });
+    expect(limitedBody.detail).toContain("watch the last live hire");
+    expect(limitedBody.detail).toContain("shared network");
+
+    // /hire without JavaScript lists them too, as links to this site's own pages only.
+    const html = await (await get("/hire")).text();
+    expect(html).toContain(`<a href="/hire/${second.id}">${NAME}</a>`);
+    expect(html).toContain("Recent live hires");
+    // The page script links only to this site's hire pages and writes no HTML.
+    const script = readFileSync(path.join(publicDir, "hire.js"), "utf8");
+    expect(script).toContain("var HIRE_PAGE = /^\\/hire\\/[0-9a-f]{24}$/;");
+    expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+  });
+
+  it("each hire carries the exact texts the worker signed, the raw signatures and the expected signer; anyone recovers the signer from them", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    desk = newDesk();
+    await boot(desk);
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    await desk.idle();
+    const done = (await (await get(`/api/hire/${id}`)).json()) as any;
+    const signed = done.hire.signedTexts;
+    expect(signed).toMatchObject({ signer: worker.signer.address, ensName: NAME, ensBlock: "7000000", acceptance: { validByRequester: true }, answer: { validByRequester: true } });
+    expect(signed.acceptance.text.startsWith("SubEtha Proof of Call - task acceptance v1\n")).toBe(true);
+    expect(signed.acceptance.text).toContain(`ens name: ${NAME}`);
+    expect(signed.answer.text.startsWith("SubEtha Proof of Call - task answer v1\n")).toBe(true);
+    expect(signed.answer.text).toContain(`answer sha256: ${signed.answer.answerSha256}`);
+    // Independent recovery with nothing but the published values.
+    expect(await recoverMessageAddress({ message: signed.acceptance.text, signature: signed.acceptance.signature })).toBe(worker.signer.address);
+    expect(await recoverMessageAddress({ message: signed.answer.text, signature: signed.answer.signature })).toBe(worker.signer.address);
+    // The answer digest is of the worker's exact answer.
+    const exact = readJson(path.join(root, "hire", id, "main", `task-${id}`, "requester-home", "worker-answer.json"), 64 * 1024) as { answer: string };
+    expect(signed.answer.answerSha256).toBe(createHash("sha256").update(exact.answer, "utf8").digest("hex"));
+    // Copyable commands, filled in with this hire's address and the name.
+    expect(done.independentCheck.cast[0]).toBe(`curl -s https://demo.example.org/api/hire/${id} > hire.json`);
+    expect(done.independentCheck.cast[1]).toContain("cast wallet verify --address");
+    expect(done.independentCheck.viem).toContain("recoverMessageAddress");
+    expect(done.independentCheck.ens.cast.address).toContain('"resolve(bytes,bytes)(bytes,address)" 0x0872657365617263680e737562657468612d6167656e74730365746800');
+    expect(done.independentCheck.ens.note).toContain("PermissionedResolver");
+    // No RPC URL is ever printed (the one this service uses is a secret-guarded value): the reader brings their own.
+    expect(JSON.stringify(done.independentCheck)).toContain("$SEPOLIA_RPC");
+    // Without JavaScript: the texts, escaped, in <pre>.
+    const html = await (await get(`/hire/${id}`)).text();
+    expect(html).toContain("<pre>SubEtha Proof of Call - task acceptance v1\n");
+    expect(html).toContain(`expected signer <code>${worker.signer.address}</code>`);
+  });
+
+  it("the guides carry /api/hires and the independent-check one-liners (signatures with cast, the address record through the Universal Resolver)", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    desk = newDesk();
+    await boot(desk);
+    const text = await (await get("/llms.txt")).text();
+    expect(text).toContain("/api/hires");
+    expect(text).toContain(`cast wallet verify --address "$(jq -r '.hire.signedTexts.signer' hire.json)"`);
+    expect(text).toContain("0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe");
+    expect(text).toContain("reverts");
+    // No directory configured: not mentioned.
+    expect(text).not.toContain("/api/hire/directory");
+    expect(await (await get("/api/hire/directory")).json()).toMatchObject({ enabled: false });
+    const doc = (await (await get("/api")).json()) as any;
+    expect(doc.hireByEnsName.endpoints.map((entry: { path: string }) => entry.path)).toContain("/api/hires");
+    expect(doc.hireByEnsName.readEnsYourself.cast).toContain("cast namehash research.subetha-agents.eth");
+  });
+
+  it("a little room per address by default (3 an hour, 6 a day); the global hourly limit is unchanged", () => {
+    const config = hireConfigOf({ HIRE_ENABLED: "1", HIRE_DEFAULT_NAME: NAME, WITNESS_ORIGIN: "https://witness.example.org" }, { publicOrigin: "https://demo.example.org", trust: "mozilla" })!;
+    expect(config.hires).toEqual({ perIpPerHour: 3, perIpPerDay: 6, globalPerHour: 10 });
+  });
+
+  it("a refusal by the service's shared limits (admission gate) points to a live hire too", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    let refuse = false;
+    const gate: HireGate = { admitTask: (address, id, cap) => (refuse ? { ok: false, status: 429, error: "rate_limited_address", detail: "Too many runs from this address." } : live.admitTask(address, id, cap)), settleTask: (id, spent, payment) => live.settleTask(id, spent, payment), unresolvedTasks: () => live.unresolvedTasks(), paidGate: () => live.paidGate() };
+    desk = newDesk({}, gate);
+    await boot(desk);
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    await desk.idle();
+    refuse = true;
+    const refused = await post("/api/hire", { name: NAME, apis: ["eth-price"] });
+    expect(refused.status).toBe(429);
+    const body = (await refused.json()) as any;
+    expect(body).toMatchObject({ error: "rate_limited_address", watch: { id, links: { page: `/hire/${id}` } } });
+    expect(body.detail).toContain(`watch the last live hire: /hire/${id}`);
+  });
+
+  it("dollar sequences in records and signed texts reach the no-JavaScript page unchanged (no replacement patterns)", async () => {
+    const worker = hostWorker("d$$x", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker, { agentContext: "ctx $& $` $' $$ end" }));
+    desk = newDesk();
+    await boot(desk);
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    await desk.idle();
+    const done = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(done.hire.signedTexts.acceptance.text).toContain("/d$$x/mcp");
+    const html = await (await get(`/hire/${id}`)).text();
+    expect(html).toContain("ctx $&amp; $` $&#39; $$ end");
+    expect(html).toContain("/d$$x/mcp");
+    expect(html).toContain(done.hire.signedTexts.acceptance.text.split("\n").find((line: string) => line.startsWith("endpoint: ")));
+    expect(html.match(/<!doctype html>/gi)).toHaveLength(1);
+  });
+
+  it("the answer text is offered only when it can be rebuilt from the stored transcript texts, as the requester did", () => {
+    const record = (supplied: unknown[]) => ({ version: HIRE_RECORD_VERSION, taskId: "task-x", worker: { kind: "ens", ensName: NAME, chainId: 11155111, address: "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3", blockNumber: "1", blockHash: `0x${"ab".repeat(32)}`, agentContext: "c", endpoints: { mcp: "https://w.example/mcp" }, pinnedAddress: "1.2.3.4" }, acceptance: { text: "SubEtha Proof of Call - task acceptance v1\ntask: task-x", signature: `0x${"1".repeat(130)}`, valid: true }, seqs: [], supplied, result: { answerSha256: "a".repeat(64), claimsSha256: "b".repeat(64), signature: `0x${"2".repeat(130)}`, valid: true } }) as never;
+    const answer = { taskId: "task-x", answer: "an answer", claims: [] };
+    const ok = signedTextsOf(record([{ seq: 1, outcome: "verified", callNumber: 1, text: "body", textSha256: createHash("sha256").update("body").digest("hex") }]), answer).signedTexts as any;
+    expect(ok.answer.text.startsWith("SubEtha Proof of Call - task answer v1\n")).toBe(true);
+    for (const supplied of [[{ seq: 1, outcome: "verified", callNumber: 1, textSha256: "c".repeat(64) }], [{ seq: 1, outcome: "verified", callNumber: 1, text: "body", textSha256: "d".repeat(64) }]]) {
+      const missing = signedTextsOf(record(supplied), answer).signedTexts as any;
+      expect(missing.answer.text).toBeNull();
+      expect(missing.answer.detail).toContain("could not be rebuilt");
+      expect(missing.acceptance.text).toContain("task: task-x");
+    }
+  });
+
+  it("the signed-text rows of the no-JavaScript view escape everything", () => {
+    const html = hireNoscript({ id: "0123456789abcdef01234567", state: "done", hire: { signedTexts: { signer: "<s>", acceptance: { text: "</pre><script>alert(1)</script>", signature: "<sig>" } } } });
+    expect(html).toContain("&lt;/pre&gt;&lt;script&gt;");
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<s>");
   });
 });

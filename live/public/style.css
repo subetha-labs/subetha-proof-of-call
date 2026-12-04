@@ -114,6 +114,13 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.88rem; }
 .name-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
 .name-row input[type="text"] { font-size: 1.05rem; padding: 11px 12px; }
 .resolution { margin-top: 16px; }
+.directory, .check { margin-top: 16px; }
+.directory summary, .check summary { cursor: pointer; font-weight: 650; }
+.directory-list, .recent-list { list-style: none; padding: 0; margin: 10px 0 0; }
+.directory-list > li, .recent-list > li { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+.directory-list .badge, .recent-list .badge { margin-right: 8px; }
+pre.cmd { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 0.78rem; background: rgba(127, 127, 127, 0.08); border: 1px solid var(--line); padding: 8px; margin: 6px 0; }
+button.linklike { font: inherit; font-size: 0.85rem; padding: 2px 8px; }
 .untrusted { display: inline-flex; flex-direction: column; gap: 2px; max-width: 100%; }
 .untrusted-tag { font-family: var(--mono); font-size: 0.66rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--warn); }
 .untrusted-body { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 0.86rem; }

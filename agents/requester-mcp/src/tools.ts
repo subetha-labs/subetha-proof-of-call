@@ -90,7 +90,7 @@ function registerCommon(server: McpServer, core: RequesterCore): void {
     {
       title: "Read the result of a finished hire",
       description:
-        "The worker's answer (untrusted), the paid calls from the requester's own ledger with their zkTLS verdicts and transaction links, each submitted quote marked matched or not, what was not checked, what was spent against the caps, and the path of an HTML report. For a worker hired by ENS name, also the ENS snapshot recorded for the hire (name, block, address, endpoint, pinned address) and whether its acceptance and its answer were signed by that address. Asking again returns the same result.",
+        "The worker's answer (untrusted), the calls the requester reserved budget for (reservedCalls, from its own ledger) with their zkTLS verdicts and transaction links, each submitted quote marked matched or not, what was not checked, what was spent against the caps, and the path of an HTML report. For a worker hired by ENS name, also the ENS snapshot recorded for the hire (name, block, address, endpoint, pinned address) and whether its acceptance and its answer were signed by that address. Asking again returns the same result.",
       inputSchema: { taskId: z.string().max(80) },
     },
     async ({ taskId }) => textOf(core.getResult(taskId)),

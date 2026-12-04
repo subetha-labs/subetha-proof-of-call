@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { AGENT_CONTEXT_KEY, AGENT_ENDPOINT_MCP_KEY, AGENT_ENDPOINT_WEB_KEY, classifyEnsError, ensConfigFromEnv, ensPublicClient, normalizeEnsName, resolveWorker, type EnsReader } from "../../packages/identity/src/ens.js";
+import { createPublicClient, custom, type PublicClient } from "viem";
+import { sepolia } from "viem/chains";
+
+import { AGENT_CONTEXT_KEY, AGENT_ENDPOINT_MCP_KEY, AGENT_ENDPOINT_WEB_KEY, classifyEnsError, ensConfigFromEnv, ensPublicClient, normalizeEnsName, resolveWorker, viemEnsReader, type EnsReader } from "../../packages/identity/src/ens.js";
 
 const ADDRESS = "0x52908400098527886e0f7030069857d2e4169ee7"; // EIP-55 known-answer vector, lowercase here
 const ADDRESS_EIP55 = "0x52908400098527886E0F7030069857D2E4169EE7";
@@ -12,7 +15,9 @@ interface FakeOptions {
   readonly texts?: Record<string, string | null>;
   /** Hashes returned by successive blockHash re-reads (the latest block's hash is always HASH_A then the given). */
   readonly rehashes?: string[];
-  readonly throwOn?: "latest" | "address" | "text" | "rehash";
+  readonly throwOn?: "chain" | "latest" | "address" | "text" | "rehash";
+  /** What the RPC reports as its chain id (Sepolia by default). */
+  readonly chainId?: number;
   readonly error?: unknown;
 }
 
@@ -22,6 +27,10 @@ function fakeReader(options: FakeOptions = {}): EnsReader & { readonly reads: { 
   const state = {
     reads: [] as { kind: string; block: bigint }[],
     latestCalls: 0,
+    async chainId() {
+      if (options.throwOn === "chain") throw options.error ?? new Error("down");
+      return options.chainId ?? 11155111;
+    },
     async latestBlock() {
       if (options.throwOn === "latest") throw options.error ?? new Error("down");
       state.latestCalls += 1;
@@ -97,11 +106,38 @@ describe("ENS resolution (N-1..N-3, AT-11)", () => {
     ["port 8443", { texts: { [AGENT_ENDPOINT_MCP_KEY]: "https://worker.example.org:8443/mcp" } }, "ens_endpoint_not_https"],
     ["userinfo", { texts: { [AGENT_ENDPOINT_MCP_KEY]: "https://user:pw@worker.example.org/mcp" } }, "ens_endpoint_not_https"],
     ["over 300 characters", { texts: { [AGENT_ENDPOINT_MCP_KEY]: `https://worker.example.org/${"a".repeat(300)}` } }, "ens_endpoint_not_https"],
+    ["RPC down at the chain id read", { throwOn: "chain" }, "ens_unreachable"],
     ["RPC down at the first read", { throwOn: "latest" }, "ens_unreachable"],
     ["RPC down at an address read", { throwOn: "address" }, "ens_unreachable"],
     ["RPC down at the re-read", { throwOn: "rehash" }, "ens_unreachable"],
   ])("refuses: %s", async (_label, options, reason) => {
     expect(await resolveWorker(fakeReader(options), "worker.example.eth")).toMatchObject({ ok: false, reason });
+  });
+
+  it("an RPC of another chain is ens_wrong_chain before any name read (the snapshot is recorded as Sepolia)", async () => {
+    for (const chainId of [1, 84532, 17000]) {
+      const reader = fakeReader({ chainId });
+      expect(await resolveWorker(reader, "worker.example.eth")).toEqual({ ok: false, reason: "ens_wrong_chain", ensName: "worker.example.eth" });
+      expect(reader.latestCalls).toBe(0);
+      expect(reader.reads).toEqual([]);
+    }
+  });
+
+  it("the real reader asks the RPC for eth_chainId (not the client's configured chain)", async () => {
+    const asked: string[] = [];
+    const client = createPublicClient({
+      chain: sepolia,
+      transport: custom({
+        async request({ method }: { method: string }) {
+          asked.push(method);
+          if (method === "eth_chainId") return "0x1";
+          throw new Error(`unexpected ${method}`);
+        },
+      }),
+    }) as PublicClient;
+    const outcome = await resolveWorker(viemEnsReader({ rpcUrl: "https://rpc.example.org" }, client), "worker.example.eth");
+    expect(outcome).toEqual({ ok: false, reason: "ens_wrong_chain", ensName: "worker.example.eth" });
+    expect(asked).toEqual(["eth_chainId"]);
   });
 
   it("leaves out an unusable web endpoint (optional) and keeps the mcp one", async () => {

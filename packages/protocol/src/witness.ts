@@ -134,6 +134,7 @@ export const ENS_ERRORS = [
   "ens_no_mcp_endpoint",
   "ens_endpoint_not_https",
   "ens_offchain_unsupported",
+  "ens_wrong_chain",
 ] as const;
 export type EnsError = (typeof ENS_ERRORS)[number];
 

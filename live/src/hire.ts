@@ -29,11 +29,12 @@ import type { RouterPort } from "../../agents/requester/src/router.js";
 import { decideTaskVerdict } from "../../agents/requester/src/task-verdict.js";
 import { callDirFor, readExecution, type RequesterTransport } from "../../agents/requester/src/transport-local.js";
 import { normalizeEnsName } from "../../packages/identity/src/ens.js";
-import { AGENT_ANSWER_VERSION, MANDATE_VERSION, parseMandate, taskNonClaims, type AllowedApi, type Mandate } from "../../packages/protocol/src/index.js";
+import { AGENT_ANSWER_VERSION, answerTextFor, MANDATE_VERSION, parseMandate, sha256Hex, taskNonClaims, type AllowedApi, type HireRecord, type Mandate } from "../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../packages/runtime/src/lab.js";
 import { ConfigError, EXPLORER_TX, NETWORK, USDC } from "./config.js";
 import type { OutputGuard } from "./guard.js";
+import { directoryChainFromEnv, directoryConfigOf, HireDirectory, independentEnsCommands } from "./hire-directory.js";
 import { RateLimiter } from "./limits.js";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -113,7 +114,7 @@ function namesOf(env: Env, name: string): string[] | undefined {
  *   HIRE_PER_CALL_MAX_ATOMIC          per-call cap incl. the Router fee (default 20000 = 0.02 test USDC)
  *   HIRE_TOTAL_MAX_ATOMIC             cap per hire (default 40000)
  *   HIRE_MANDATE_MINUTES              mandate lifetime (default 20)
- *   HIRE_PER_IP_PER_HOUR / _PER_DAY   hires one address may start (default 2 / 4)
+ *   HIRE_PER_IP_PER_HOUR / _PER_DAY   hires one address may start (default 3 / 6; never more than HIRE_PER_HOUR allows)
  *   HIRE_PER_HOUR                     hires everyone together may start an hour (default 10)
  *   HIRE_RESOLVES_PER_IP_PER_HOUR     ENS look-ups one address may make an hour (default 30; a day: 10x)
  *   HIRE_RESOLVES_PER_HOUR            ENS look-ups everyone together may make an hour (default 600)
@@ -140,7 +141,9 @@ export function hireConfigOf(env: Env, live: { readonly publicOrigin: string; re
   const totalMaxAtomic = atomicOf(env, "HIRE_TOTAL_MAX_ATOMIC", "40000");
   if (perCallMaxAtomic > totalMaxAtomic) throw new ConfigError("HIRE_PER_CALL_MAX_ATOMIC must not exceed HIRE_TOTAL_MAX_ATOMIC");
   if (totalMaxAtomic > 1_000_000n) throw new ConfigError("HIRE_TOTAL_MAX_ATOMIC must be at most 1000000 (1 test USDC)");
-  const perIpPerHour = intOf(env, "HIRE_PER_IP_PER_HOUR", 2, 1, 1000);
+  // Several visitors can share one address (an office, a conference network): a little room per address, while the
+  // global hourly limit, the one-hire-at-a-time rule and the daily budget still bound what the page can spend.
+  const perIpPerHour = intOf(env, "HIRE_PER_IP_PER_HOUR", 3, 1, 1000);
   const resolvesPerIpPerHour = intOf(env, "HIRE_RESOLVES_PER_IP_PER_HOUR", 30, 1, 100_000);
   return {
     defaultName: normalized,
@@ -155,7 +158,7 @@ export function hireConfigOf(env: Env, live: { readonly publicOrigin: string; re
     totalMaxAtomic,
     mandateMinutes: intOf(env, "HIRE_MANDATE_MINUTES", 20, 5, 60),
     instruction: DEFAULT_INSTRUCTION,
-    hires: { perIpPerHour, perIpPerDay: intOf(env, "HIRE_PER_IP_PER_DAY", 4, 1, 10_000), globalPerHour: intOf(env, "HIRE_PER_HOUR", 10, 1, 10_000) },
+    hires: { perIpPerHour, perIpPerDay: intOf(env, "HIRE_PER_IP_PER_DAY", 6, 1, 10_000), globalPerHour: intOf(env, "HIRE_PER_HOUR", 10, 1, 10_000) },
     resolves: { perIpPerHour: resolvesPerIpPerHour, perIpPerDay: resolvesPerIpPerHour * 10, globalPerHour: intOf(env, "HIRE_RESOLVES_PER_HOUR", 600, 1, 1_000_000) },
     quotesPerMinute: intOf(env, "HIRE_QUOTES_PER_MINUTE", 4, 1, 60),
     retain: intOf(env, "HIRE_RETAIN", 50, 1, 10_000),
@@ -305,9 +308,25 @@ export interface HireDeskDeps {
   readonly log?: (line: string) => void;
   /** Tests: the requester's idle timeout toward the worker. */
   readonly idleTimeoutMs?: number;
+  /** The agent directory (`HIRE_DIRECTORY_PARENT`); absent: `/api/hire/directory` says it is off. */
+  readonly directory?: HireDirectory;
 }
 
-export type DeskAnswer = { readonly ok: true; readonly status: number; readonly body: unknown } | { readonly ok: false; readonly status: number; readonly error: string; readonly detail: string; readonly retryAfterSeconds?: number };
+export type DeskAnswer =
+  | { readonly ok: true; readonly status: number; readonly body: unknown }
+  | { readonly ok: false; readonly status: number; readonly error: string; readonly detail: string; readonly retryAfterSeconds?: number; readonly watch?: RecentHire };
+
+/** One entry of `GET /api/hires`: public fields of a hire only (no record text, no file names). */
+export interface RecentHire {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly name: string;
+  readonly apis: readonly string[];
+  readonly state: "running" | "done";
+  readonly phase?: string;
+  readonly result?: { readonly verifiedCalls: number; readonly paidCalls: number; readonly matchedQuotes: number; readonly claims: number; readonly answerSigned: boolean; readonly interrupted: boolean };
+  readonly links: { readonly page: string; readonly api: string };
+}
 
 const HIRE_ID = /^[0-9a-f]{24}$/;
 export const isHireId = (id: string): boolean => HIRE_ID.test(id);
@@ -351,6 +370,8 @@ export class HireDesk {
   #running: Promise<void> | undefined;
   #resolving = 0;
   #viewCache: { readonly id: string; readonly at: number; readonly view: unknown } | undefined;
+  /** Dropped whenever a hire starts or ends; otherwise rebuilt at most every 2 seconds. */
+  #recentCache: { readonly at: number; readonly list: RecentHire[] } | undefined;
   #quotes: number[] = [];
   #stopping = false;
 
@@ -367,6 +388,11 @@ export class HireDesk {
 
   get config(): HireConfig {
     return this.#config;
+  }
+
+  /** The parent name of the on-chain agent directory, when one is configured. */
+  get directoryParent(): string | undefined {
+    return this.#deps.directory?.parent;
   }
 
   #dir(id: string): string {
@@ -396,6 +422,8 @@ export class HireDesk {
       apis: catalogue.ok ? catalogue.providers.map((provider) => apiView(provider)) : [],
       ...(catalogue.ok ? { catalogueVersion: untrustedText(catalogue.version, 100) } : { catalogueUnavailable: catalogue.reason }),
       rateLimits: { hires: this.#config.hires, resolves: this.#config.resolves },
+      recentHires: "/api/hires",
+      directory: this.#deps.directory === undefined ? { enabled: false } : { enabled: true, parent: this.#deps.directory.parent, api: "/api/hire/directory" },
       disclosures: HIRE_DISCLOSURES,
     };
   }
@@ -490,23 +518,95 @@ export class HireDesk {
     const admitted = this.#deps.gate.admitTask(address, id, reserved);
     if (!admitted.ok) {
       rmSync(this.#dir(id), { recursive: true, force: true });
-      return { ok: false, status: admitted.status, error: admitted.error, detail: admitted.detail };
+      // The service's own limits (shared with the demo runs) and pauses: point to a live hire to watch, too.
+      const watch = this.recent(1)[0];
+      return { ok: false, status: admitted.status, error: admitted.error, detail: watch === undefined ? admitted.detail : `${admitted.detail} Meanwhile, watch the last live hire: ${watch.links.page}`, ...(watch === undefined ? {} : { watch }) };
     }
     this.#hireRate.record(address, now);
     const job: Job = { meta, apis: apis as HireProvider[], phase: "main" };
     this.#jobs.set(id, job);
+    this.#recentCache = undefined;
     this.#running = this.#run(job).finally(() => {
       this.#running = undefined;
+      this.#recentCache = undefined;
     });
     return { ok: true, status: 202, body: { id, state: "running", links: { self: `/api/hire/${id}`, page: `/hire/${id}` }, next: `Read /api/hire/${id} until state is "done".` } };
   }
 
   #busyOrLimited(address: string): DeskAnswer | undefined {
     if (this.#stopping) return { ok: false, status: 503, error: "demo_stopping", detail: "The service is stopping and starts no new hire.", retryAfterSeconds: 120 };
-    if (this.#running !== undefined) return { ok: false, status: 503, error: "hire_busy", detail: "One hire runs at a time. Watch it, or try again in a few minutes.", retryAfterSeconds: 60 };
+    // A refused visitor is pointed at a live hire to watch instead: the running one, or else the latest one.
+    const watch = this.recent(1)[0];
+    const watchText = watch === undefined ? "" : ` Meanwhile, watch the ${watch.state === "running" ? "hire running now" : "last live hire"}: ${watch.links.page}`;
+    if (this.#running !== undefined) return { ok: false, status: 503, error: "hire_busy", detail: `One hire runs at a time. Watch it, or try again in a few minutes.${watchText}`, retryAfterSeconds: 60, ...(watch === undefined ? {} : { watch }) };
     const rate = this.#hireRate.check(address, this.#now());
     if (rate.ok) return undefined;
-    return { ok: false, status: 429, error: rate.reason, detail: rate.reason === "rate_limited_address" ? `This address has started the allowed number of hires for now (${this.#config.hires.perIpPerHour} an hour, ${this.#config.hires.perIpPerDay} a day).` : `The page has reached its hourly number of hires (${this.#config.hires.globalPerHour}).`, retryAfterSeconds: rate.retryAfterSeconds };
+    const detail =
+      rate.reason === "rate_limited_address"
+        ? `This address has started the allowed number of hires for now (${this.#config.hires.perIpPerHour} an hour, ${this.#config.hires.perIpPerDay} a day; visitors on a shared network share this count).`
+        : `The page has reached its hourly number of hires (${this.#config.hires.globalPerHour}).`;
+    return { ok: false, status: 429, error: rate.reason, detail: `${detail}${watchText}`, retryAfterSeconds: rate.retryAfterSeconds, ...(watch === undefined ? {} : { watch }) };
+  }
+
+  /**
+   * `GET /api/hires`: the latest hires, newest first, at most `limit` (at most 20): public fields only, from the job
+   * notes and the published views. Hires that were never admitted are not listed. Rebuilt at most every 2 seconds.
+   */
+  recent(limit = 10): RecentHire[] {
+    const max = Math.max(1, Math.min(20, Math.floor(limit)));
+    const now = this.#now();
+    const cached = this.#recentCache;
+    if (cached === undefined || now < cached.at || now - cached.at >= 2_000) {
+      this.#recentCache = { at: now, list: this.#recentList() };
+    }
+    return this.#recentCache!.list.slice(0, max);
+  }
+
+  #recentList(): RecentHire[] {
+    let ids: string[];
+    try {
+      ids = readdirSync(this.#root).filter((entry) => HIRE_ID.test(entry));
+    } catch {
+      return [];
+    }
+    const metas: JobMeta[] = [];
+    for (const id of ids) {
+      const job = this.#jobs.get(id);
+      const meta = job?.meta ?? readMeta(path.join(this.#dir(id), "job.json"));
+      if (meta === undefined || meta.id !== id) continue;
+      // Listed: a hire running in this process, or one whose view is published (admitted and closed).
+      if (job === undefined && !existsSync(path.join(this.#dir(id), "view.json"))) continue;
+      metas.push(meta);
+    }
+    metas.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+    return metas.slice(0, 20).map((meta) => {
+      const job = this.#jobs.get(meta.id);
+      const base = {
+        id: meta.id,
+        createdAt: untrustedText(meta.createdAt, 30),
+        name: ENS_NAME.test(meta.name) ? meta.name : untrustedText(meta.name, 255),
+        apis: meta.apiIds.filter((api) => typeof api === "string" && API_ID.test(api)).slice(0, 4),
+        links: { page: `/hire/${meta.id}`, api: `/api/hire/${meta.id}` },
+      };
+      if (job !== undefined && job.phase !== "done") return { ...base, state: "running" as const, phase: job.phase };
+      const view = readJson(path.join(this.#dir(meta.id), "view.json"), 2 * 1024 * 1024);
+      const part = isRecord(view) && isRecord(view["hire"]) ? view["hire"] : {};
+      const summary = isRecord(part["summary"]) ? part["summary"] : {};
+      const answer = isRecord(part["answer"]) ? part["answer"] : {};
+      const signature = isRecord(answer["signature"]) ? answer["signature"] : {};
+      const count = (item: unknown): number => (typeof item === "number" && Number.isInteger(item) && item >= 0 && item < 1000 ? item : 0);
+      return {
+        ...base,
+        state: "done" as const,
+        result: { verifiedCalls: count(summary["verifiedCalls"]), paidCalls: count(summary["paidCalls"]), matchedQuotes: count(summary["matchedQuotes"]), claims: count(summary["claims"]), answerSigned: answer["present"] === true && signature["valid"] === true, interrupted: isRecord(view) && typeof view["interrupted"] === "string" },
+      };
+    });
+  }
+
+  /** `GET /api/hire/directory`: the agents found on chain under the configured parent name. */
+  async directoryView(): Promise<unknown> {
+    if (this.#deps.directory === undefined) return { enabled: false, detail: "No directory parent is configured on this service (HIRE_DIRECTORY_PARENT)." };
+    return { enabled: true, ...(await this.#deps.directory.view()) };
   }
 
   /** The Router port the sponsored requester uses: the paid gate and the quote pacing before every quote and signature. */
@@ -774,10 +874,32 @@ export class HireDesk {
       disclosures: HIRE_DISCLOSURES,
       // Every /hire call runs through the witness, the worker is found by ENS, and SubEtha runs the requester too.
       nonClaims: HIRE_NON_CLAIMS,
+      independentCheck: independentCheckOf(this.#config.requesterId, meta.id, ENS_NAME.test(meta.name) ? meta.name : undefined),
       links: { self: `/api/hire/${meta.id}`, page: `/hire/${meta.id}` },
       ...(state === "running" ? { next: `Read /api/hire/${meta.id} again until state is "done".` } : {}),
     };
   }
+}
+
+/**
+ * Copyable commands that check a hire's signatures without this service's word: recover the signer of each signed
+ * text from `hire.signedTexts` (cast or viem), then read the name's address record yourself (the ENS one-liners).
+ */
+export function independentCheckOf(requesterId: string, id: string, ensName: string | undefined): Record<string, unknown> {
+  const origin = /^sponsored:(https:\/\/[A-Za-z0-9.-]{1,253})$/.exec(requesterId)?.[1] ?? "<this site>";
+  const url = `${origin}/api/hire/${isHireId(id) ? id : "<id>"}`;
+  const field = (key: string): string => `"$(jq -r '.hire.signedTexts.${key}' hire.json)"`;
+  return {
+    what: "hire.signedTexts has the exact EIP-191 (personal_sign) texts the worker signed, the raw signatures and the address the requester checked them against (the ENS address record it resolved at hire.signedTexts.ensBlock). Recover the signer yourself, then read the address record yourself.",
+    cast: [
+      `curl -s ${url} > hire.json`,
+      `cast wallet verify --address ${field("signer")} ${field("acceptance.text")} ${field("acceptance.signature")}`,
+      `cast wallet verify --address ${field("signer")} ${field("answer.text")} ${field("answer.signature")}`,
+    ],
+    viem: `curl -s ${url} | node --input-type=module -e "import {recoverMessageAddress as r} from 'viem'; import {readFileSync} from 'node:fs'; const s=JSON.parse(readFileSync(0,'utf8')).hire.signedTexts; for (const k of ['acceptance','answer']) if (s[k]?.text) console.log(k, await r({message:s[k].text, signature:s[k].signature}), 'expected', s.signer)"`,
+    answerText: "The answer text binds sha256 digests: of the acceptance text, of the worker's exact answer (hire.signedTexts.answer.answerSha256), of its claims (canonical JSON) and of the requester's supplied-results transcript. hire.answer.text is cleaned for display and may differ from the exact answer when it held control characters or was cut.",
+    ...(ensName === undefined ? {} : { ens: independentEnsCommands(ensName) }),
+  };
 }
 
 function readMeta(file: string): JobMeta | undefined {
@@ -917,7 +1039,45 @@ function partView(home: string, apis: ReadonlyMap<string, HireProvider>, operate
         }),
     ...(verdictWorker === undefined ? {} : { workerChecks: { acceptanceValid: verdictWorker["acceptanceValid"] === true, answerSignatureValid: verdictWorker["answerSignatureValid"] === true, ...(typeof verdictWorker["reason"] === "string" ? { reason: untrustedText(verdictWorker["reason"], 60) } : {}) } }),
     spending: ledgerSummary === undefined ? { readable: false } : { fromRequesterLedger: true, committedAtomic: ledgerSummary.consumed.toString(), reservedCalls: ledgerSummary.calls, routerConfirmedPaidCalls: confirmedPaid, note: SPENDING_NOTE },
+    ...signedTextsOf(record, answer),
   };
+}
+
+const SIGNATURE = /^0x[0-9a-fA-F]{130}$/;
+/** A signing text is printable ASCII lines (the protocol builders refuse anything else); shown exactly, or not at all. */
+const signedText = (text: unknown): string | null => (typeof text === "string" && /^[\x20-\x7e]+(\n[\x20-\x7e]+)*$/.test(text) && text.length <= 8000 ? text : null);
+
+/**
+ * The exact texts the worker signed (7.1 acceptance, 7.2 answer), the raw signatures and the address they were
+ * checked against, so that anyone can recover the signer independently. The acceptance text is the one the requester
+ * rebuilt from its own values; the answer text is rebuilt here, as the requester did, from the acceptance text, the
+ * worker's exact answer and claims, and the requester's own supplied-results transcript.
+ */
+export function signedTextsOf(record: HireRecord | undefined, answer: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (record === undefined || record.worker.kind !== "ens" || record.acceptance === undefined) return {};
+  const acceptance = record.acceptance;
+  const out: Record<string, unknown> = {
+    signer: str(record.worker.address, ADDRESS),
+    ensName: str(record.worker.ensName, ENS_NAME),
+    ensBlock: str(record.worker.blockNumber, BLOCK),
+    acceptance: { text: signedText(acceptance.text), signature: str(acceptance.signature, SIGNATURE) ?? "", validByRequester: acceptance.valid },
+  };
+  const result = record.result;
+  if (result !== undefined && answer !== undefined && typeof answer["taskId"] === "string" && typeof answer["answer"] === "string" && Array.isArray(answer["claims"])) {
+    try {
+      // As the requester rebuilt it: from the stored TEXTS only. A missing text or a digest that differs from its text
+      // made the requester's check fail; no text is offered as "what was signed" then.
+      const supplied = record.supplied.map((item) => {
+        if (item.text === undefined || item.textSha256 !== sha256Hex(item.text)) throw new Error("supplied_text");
+        return { seq: item.seq, outcome: item.outcome, ...(item.callNumber === undefined ? {} : { callNumber: item.callNumber }), textSha256: sha256Hex(item.text) };
+      }) as never;
+      const text = answerTextFor(acceptance.text, { taskId: answer["taskId"], answer: answer["answer"], claims: answer["claims"] as never }, supplied);
+      out["answer"] = { text: signedText(text), signature: str(result.signature, SIGNATURE) ?? "", validByRequester: result.valid, answerSha256: str(result.answerSha256, /^[0-9a-f]{64}$/), claimsSha256: str(result.claimsSha256, /^[0-9a-f]{64}$/) };
+    } catch {
+      out["answer"] = { text: null, signature: str(result.signature, SIGNATURE) ?? "", validByRequester: result.valid, detail: "The signed answer text could not be rebuilt from the records." };
+    }
+  }
+  return { signedTexts: out };
 }
 
 /** What the ledger figure is, and is not (requirements section 5). */
@@ -1020,6 +1180,14 @@ export function hireNoscript(view: unknown): string {
     row("Worker's answer (untrusted text)", escapeHtml(answer["text"]));
     row("Answer signature by the address record", signature["valid"] === true ? "valid" : `not valid${signature["reason"] === undefined ? "" : ` (${escapeHtml(signature["reason"])})`}`);
   }
+  const signed = isRecord(part["signedTexts"]) ? part["signedTexts"] : undefined;
+  if (signed !== undefined) {
+    for (const key of ["acceptance", "answer"] as const) {
+      const entry = isRecord(signed[key]) ? signed[key] : undefined;
+      if (entry === undefined || typeof entry["text"] !== "string") continue;
+      row(`Exact ${key} text the worker signed (EIP-191)`, `<pre>${escapeHtml(entry["text"])}</pre> signature <code>${escapeHtml(entry["signature"])}</code>, expected signer <code>${escapeHtml(signed["signer"])}</code>`);
+    }
+  }
   const summary = isRecord(part["summary"]) ? part["summary"] : undefined;
   if (summary !== undefined) row("Quotes and calls", `${escapeHtml(summary["matchedQuotes"])} of ${escapeHtml(summary["claims"])} quotes matched (${escapeHtml(summary["quotes"])}); calls: ${escapeHtml(summary["reservedCalls"])} reserved, ${escapeHtml(summary["paidCalls"])} paid as the Router confirmed, ${escapeHtml(summary["verifiedCalls"])} verified`);
   const spending = isRecord(part["spending"]) ? part["spending"] : undefined;
@@ -1030,6 +1198,17 @@ export function hireNoscript(view: unknown): string {
   row("No-call contrast", `${escapeHtml(contrast["label"])}${contrastAnswer?.["present"] === true ? ` Its answer (untrusted text): ${escapeHtml(contrastAnswer["text"])}` : ""}${contrastSummary === undefined ? "" : ` Quotes matched: ${escapeHtml(contrastSummary["matchedQuotes"])} of ${escapeHtml(contrastSummary["claims"])}; calls reserved: ${escapeHtml(contrastSummary["reservedCalls"])}.`}`);
   row("As JSON", `<a href="/api/hire/${escapeHtml(isHireId(String(v["id"])) ? v["id"] : "")}">/api/hire/${escapeHtml(isHireId(String(v["id"])) ? v["id"] : "")}</a>`);
   return `<noscript><section class="panel"><h2>Hire ${escapeHtml(v["id"])}</h2><p>This page updates itself with JavaScript. Without it, this is the hire as the service has it right now (reload to see it change):</p><ul>${rows.join("")}</ul></section></noscript>`;
+}
+
+/** The recent hires as plain HTML for `/hire` without JavaScript: only this service's own paths are links. */
+export function recentNoscript(list: readonly RecentHire[]): string {
+  const rows = list
+    .filter((entry) => isHireId(entry.id))
+    .map((entry) => {
+      const result = entry.result === undefined ? escapeHtml(entry.state) : `${escapeHtml(entry.result.verifiedCalls)} verified call(s), ${escapeHtml(entry.result.matchedQuotes)} of ${escapeHtml(entry.result.claims)} quotes matched${entry.result.answerSigned ? ", answer signed by the name's key" : ""}`;
+      return `<li><a href="/hire/${entry.id}">${escapeHtml(entry.name)}</a> · ${escapeHtml(entry.createdAt)} · ${result}</li>`;
+    });
+  return `<noscript><section class="panel"><h2>Recent live hires</h2>${rows.length === 0 ? "<p>No hire yet.</p>" : `<ul>${rows.join("")}</ul>`}</section></noscript>`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1092,11 +1271,18 @@ export async function hireDeskFromEnv(env: Env, config: HireConfig, live: { read
     });
     return refreshing;
   };
+  // The agent directory (optional): HIRE_DIRECTORY_PARENT, HIRE_DIRECTORY_FROM_BLOCK, ENS_ROOT_REGISTRY.
+  const directoryConfig = directoryConfigOf(env);
+  const directory =
+    directoryConfig === undefined
+      ? undefined
+      : new HireDirectory({ config: directoryConfig, chain: directoryChainFromEnv(env), resolve: ens.resolve, sponsoredNames: config.sponsoredNames, operatedNames: config.operatedNames, text: { untrustedText, ensLinks } });
   return new HireDesk({
     config,
     dataDir: live.dataDir,
     gate: live.gate,
     resolve: ens.resolve,
+    ...(directory === undefined ? {} : { directory }),
     catalogue,
     requester: { router, lab: lab.lab, transportFor: (home) => new WitnessTransport({ home, witnessOrigin: config.witnessOrigin, access: { principalId, token }, signText }) },
     guard: live.guard,

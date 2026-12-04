@@ -98,7 +98,7 @@ Data directory: `--data-dir`, else `POC_DATA_DIR`, else `~/.subetha-proof-of-cal
 | `create_mandate` | Writes the terms of a hire: allowed APIs, most per call and in total, how many calls, how long. Refused above your ceilings. Spends nothing |
 | `hire_worker` | Hires a worker by its ENS name under a mandate. `worker` is always the object `{ "kind": "ens", "name": "<ENS name>" }`. The name is resolved again for this hire and its endpoint pinned (a name that does not resolve commits nothing); then the total cap is committed and the task id returned at once while the hire runs in the background. The worker must sign its acceptance with the resolved address before anything is paid; each call it asks for is checked against the mandate, paid with your key, run on the witness and verified by you |
 | `task_status` | Progress of a hire: the ENS snapshot, the acceptance and answer signature checks (`pending`, `valid`, `invalid`), each request's state, refusals before payment, each call's verdict. `waitSeconds` (up to 50) waits for the end |
-| `get_result` | The worker's answer (untrusted), the ENS snapshot recorded for the hire (name, block, address, endpoint, pinned address) with both signature checks, the paid calls from your own ledger with their zkTLS verdicts, quote matching, what was not checked, what was spent |
+| `get_result` | The worker's answer (untrusted), the ENS snapshot recorded for the hire (name, block, address, endpoint, pinned address) with both signature checks, `reservedCalls`: every call your own ledger reserved budget for, with its zkTLS verdict (a reserved call is not necessarily signed or paid; `consumed` counts every reservation), quote matching, what was not checked, what was spent |
 | `audit_task` | The read-only audit of `poc audit`, from the agent |
 
 ### Example flow
@@ -113,8 +113,17 @@ What an agent does with these tools (amounts in the token's smallest unit, 6 dec
 4. `hire_worker { "mandateId": "mandate-…", "task": "Report the ETH reference price.", "worker": { "kind": "ens", "name": "research.subetha-agents.eth" } }`
    → `{ "taskId": "task-…", "state": "queued", "worker": { "kind": "ens", "name": "…" }, "ensSnapshot": { "blockNumber": "…", "address": "0x…", "endpoint": "https://…/mcp", "pinnedAddress": "…" } }`.
 5. `task_status { "taskId": "task-…", "waitSeconds": 50 }` until `state` is `done` or `failed`. While it runs, `hire.signatureChecks.acceptance` turns `valid` (or `invalid`: the task then fails `worker_not_authenticated` and nothing is paid) and `hire.requests` lists each request with its state.
-6. `get_result { "taskId": "task-…" }` → `hire.ensSnapshot`, `hire.signatureChecks` (`acceptance`, `answer`), `paidCalls` (each with `zkTlsVerdict`), `quotes` (each with `status`, `backed` when the quoted value is a whole value of the verified response), `answerFromWorker` (untrusted), `spent`.
+6. `get_result { "taskId": "task-…" }` → `hire.ensSnapshot`, `hire.signatureChecks` (`acceptance`, `answer`), `reservedCalls` (each with `zkTlsVerdict`), `quotes` (each with `status`, `backed` when the quoted value is a whole value of the verified response), `answerFromWorker` (untrusted), `spent`.
 7. `audit_task { "taskId": "task-…" }` re-derives every check from the saved evidence and reports the number of `disagreements` (0 when everything agrees).
+
+### Restarting `poc mcp`
+
+The MCP server keeps its list of hires in memory and does not resume them when it starts again. After a restart
+(or a crash) `task_status`, `get_result` and `audit_task` answer `unknown_task` for hires started before it, and a hire
+that was still running is not continued: a paid call whose result was not yet collected is not verified by the
+toolkit, and its committed budget stays committed (nothing is paid twice). The hire's files stay in the data
+directory (`tasks/<taskId>/`): `poc audit <taskId>` still re-checks a finished one from them. Let a hire reach `done`
+or `failed` before stopping the server.
 
 ## Licences
 
