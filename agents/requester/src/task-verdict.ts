@@ -221,6 +221,17 @@ export function quotedAt(response: string, quote: string): string[] {
   return read.leaves.filter((leaf) => leaf.text === quote).map((leaf) => (leaf.path === "" ? "(value)" : leaf.path)).slice(0, 4);
 }
 
+/**
+ * A claim of a delegated answer (specs/delegated-d.md DH-9): with `childTaskId` it cites call `callNumber` of that
+ * child, otherwise the worker's own call. Without `childTaskId` it is an `AnswerClaim` exactly.
+ */
+export type DelegatedAnswerClaim = AnswerClaim & { readonly childTaskId?: string };
+
+/** The status of one claim against the requester's own records of the calls it may cite (the rule of the task verdict). */
+export function claimStatusOf(claim: AnswerClaim, calls: ReadonlyMap<number, RecordedCall>): { status: ClaimStatus; where: string[] } {
+  return statusOf(claim, calls);
+}
+
 function statusOf(claim: AnswerClaim, calls: ReadonlyMap<number, RecordedCall>): { status: ClaimStatus; where: string[] } {
   const call = calls.get(claim.callNumber);
   if (call === undefined) return { status: "call_unknown", where: [] };
@@ -261,15 +272,42 @@ export interface TaskVerdictInput {
    * local flow's list, unchanged.
    */
   readonly witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean };
+  /**
+   * Delegated mode only (specs/delegated-d.md DH-11): the requester's own records of each child's calls, by child task
+   * id. A claim with `childTaskId` is checked against that child's call exactly like an own call; without this map
+   * such a claim cites no call the requester knows (`call_unknown`). Absent: the verdict is unchanged.
+   */
+  readonly childCalls?: ReadonlyMap<string, readonly RecordedCall[]>;
+}
+
+/** The verdict row of one recorded call (no response bytes, only their count). */
+export function verdictCallOf(call: RecordedCall): TaskVerdictCall {
+  return {
+    callNumber: call.callNumber,
+    api: call.api,
+    paymentId: call.paymentId,
+    total: call.total,
+    verified: call.verified,
+    unverifiedReason: call.unverifiedReason,
+    ...(call.inboundTxRef === undefined ? {} : { inboundTxRef: call.inboundTxRef }),
+    ...(call.outboundTxRef === undefined ? {} : { outboundTxRef: call.outboundTxRef }),
+    ...(call.responseSha256 === undefined ? {} : { responseSha256: call.responseSha256 }),
+    ...(call.response === undefined ? {} : { responseBytes: call.response.length }),
+  };
 }
 
 /** Pure. */
 export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
   const byNumber = new Map(input.calls.map((call) => [call.callNumber, call]));
+  const childMaps = new Map([...(input.childCalls ?? new Map<string, readonly RecordedCall[]>()).entries()].map(([id, calls]) => [id, new Map(calls.map((call) => [call.callNumber, call]))]));
   const answer = input.answer !== undefined && input.answer.taskId === input.mandate.taskId ? input.answer : undefined;
-  const claims = (answer?.claims ?? []).map((claim) => ({ ...claim, ...statusOf(claim, byNumber) }));
+  const claims = (answer?.claims ?? []).map((claim) => {
+    const childTaskId = (claim as DelegatedAnswerClaim).childTaskId;
+    return { ...claim, ...statusOf(claim, childTaskId === undefined ? byNumber : (childMaps.get(childTaskId) ?? new Map<number, RecordedCall>())) };
+  });
+  const childVerified = [...(input.childCalls?.values() ?? [])].flat();
   // Only responses that read as JSON count as text a number can be found in (the same rule as for quotes).
-  const verifiedText = input.calls
+  const verifiedText = [...input.calls, ...childVerified]
     .filter((call) => call.verified && call.response !== undefined)
     .map((call) => call.response!.toString("utf8"))
     .filter((text) => readJsonValues(text).kind === "json");

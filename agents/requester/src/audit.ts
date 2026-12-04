@@ -51,7 +51,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function signedBy(text: string, signature: string, address: string): Promise<boolean> {
+export async function signedBy(text: string, signature: string, address: string): Promise<boolean> {
   try {
     return (await recoverMessageAddress({ message: text, signature: signature as `0x${string}` })) === address;
   } catch {
@@ -59,7 +59,7 @@ async function signedBy(text: string, signature: string, address: string): Promi
   }
 }
 
-interface Derived {
+export interface Derived {
   readonly audit: CallAudit;
   readonly plaintext?: Buffer;
 }
@@ -82,7 +82,7 @@ async function freshDecrypt(lab: Lab, home: string, dir: string, call: CallRecor
   }
 }
 
-async function auditCall(lab: Lab, home: string, reservation: Extract<LedgerLine, { type: "call_reserved" }>, ledger: readonly LedgerLine[]): Promise<Derived> {
+export async function auditCall(lab: Lab, home: string, reservation: Extract<LedgerLine, { type: "call_reserved" }>, ledger: readonly LedgerLine[]): Promise<Derived> {
   const callNumber = reservation.callNumber;
   const dir = callDirOf(home, callNumber);
   const out: string[] = [];
@@ -160,7 +160,7 @@ async function auditCall(lab: Lab, home: string, reservation: Extract<LedgerLine
 }
 
 /** Supplied entries rebuilt from the stored TEXTS (digests recomputed), plus whether the stored digests agree. */
-function suppliedFromTexts(record: HireRecord): { entries: SuppliedEntry[]; consistent: boolean; complete: boolean } {
+export function suppliedFromTexts(record: HireRecord): { entries: SuppliedEntry[]; consistent: boolean; complete: boolean } {
   let consistent = true;
   let complete = true;
   const entries = record.supplied.map((item) => {
