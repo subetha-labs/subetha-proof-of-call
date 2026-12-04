@@ -34,8 +34,21 @@ host yet (see "Known gaps").
    of the connection the proxy accepted and nothing the visitor sent:
 
    ```
+   {
+       servers {
+           # Read deadlines at the proxy: a client that sends its request line, headers or body slowly is cut off
+           # here. (`write` is left unset: event streams stay open for minutes.)
+           timeouts {
+               read_header 10s
+               read_body 10s
+               idle 60s
+           }
+           max_header_size 16KB
+       }
+   }
+
    demo.example.org {
-       # Limits before the service: slow or oversized requests never reach it.
+       # Oversized bodies are refused at the proxy.
        request_body {
            max_size 4KB
        }
@@ -48,12 +61,77 @@ host yet (see "Known gaps").
    }
    ```
 
-   Check it once from outside: a request with a made-up `X-Forwarded-For: 1.2.3.4` must still be counted under your
-   real address (start two more `refused` runs than `LIVE_RUNS_PER_IP_PER_HOUR` allows; the last ones answer 429
-   whatever the header says). No access log is needed; paths carry only run ids. If the proxy logs, it must not log
-   request bodies.
-7. **A writable data directory** (`LIVE_DATA_DIR`): public run records and reports, the budget file, the pacing
-   notes. The private working files of a run live under `work/` there only while the run is in progress.
+   What limits one client, and where:
+   - **In the service (always on):** at most 8 requests in progress per address, counted as soon as the headers are
+     in (event streams and unfinished uploads included; the ninth is answered 429 and its connection closed); at
+     most 4 event streams per address; a request body must be complete within 5 seconds (408 otherwise). These hold
+     per address as reported by the proxy, so the proxy configuration above is what makes them mean anything.
+   - **At the proxy:** the read deadlines and the size limits above.
+   - **Not provided by Caddy's standard build:** a cap on TCP connections per client. Requests still reach the
+     service after the proxy has read their headers, and a client can open many connections to the proxy itself.
+     Put a connection limit in the host firewall, for example (nftables, 20 concurrent connections per source
+     address to port 443):
+
+     ```
+     nft add table inet demo
+     nft add chain inet demo input '{ type filter hook input priority 0; }'
+     nft add rule inet demo input tcp dport 443 ct state new meter demo-conn '{ ip saddr ct count over 20 }' reject
+     ```
+
+     This rule has **not been tried on the target host**; test it (and the IPv6 equivalent with `ip6 saddr`) before
+     relying on it. Without it, the proxy's own connection handling is the only bound on connections per client.
+
+   Check the address rule once from outside: a request with a made-up `X-Forwarded-For: 1.2.3.4` must still be
+   counted under your real address (start two more `refused` runs than `LIVE_RUNS_PER_IP_PER_HOUR` allows; the last
+   ones answer 429 whatever the header says). No access log is needed; paths carry only run ids. If the proxy logs,
+   it must not log request bodies.
+7. **A writable data directory** (`LIVE_DATA_DIR`), used by this service alone:
+   - `runs/` — public: the run records and report pages that passed the check; only these are served;
+   - `budget.json` — the spending books (see "The budget file" below);
+   - `paid-admission.json` — whether paid runs are paused after failures;
+   - `router-usage.log` — the service's own pacing notes;
+   - `work/` — private working files of the run in progress (deleted when it ends);
+   - `recovery/` — private: for each run in progress, whether its paid step had begun;
+   - `evidence/` — private: what is kept of runs whose payment status could not be established.
+
+## The budget file
+
+The budget file is the only record of what this deployment has spent. The service never guesses it.
+
+- **A new deployment creates it once, explicitly:**
+
+  ```bash
+  npm run live -- init-budget
+  ```
+
+  (with `LIVE_DATA_DIR` set as for the service). This writes "nothing spent" and is refused when a budget file
+  exists, and when the data directory already holds runs, working files, recovery states or evidence.
+- **No budget file at an ordinary start:** paid runs answer 503 `budget_unavailable`; the `refused` scenario still
+  runs; nothing is created. If the directory has been used, `init-budget` refuses too, because the file was lost,
+  not never there. Restore it from a backup, or write it by hand with the real figures:
+  `{"day":"YYYY-MM-DD","spentToday":"0","spentLifetime":"<total spent so far, smallest unit>","reservations":{}}`.
+  When in doubt, set `spentLifetime` to the lifetime cap.
+- **A budget file that is not valid in every part** (cut off, edited wrongly, a reservation that does not parse):
+  nothing is taken from it, nothing is reconciled, and it is **never rewritten** — it stays as it is for you to look
+  at. Paid runs are off; the old private files under `work/` and `recovery/` are kept too. One line in the log says
+  so. Repair the file (or restore a backup) and restart.
+- **A write that fails:** paid runs are off until the next start.
+- **The clock:** `day` is the latest UTC day the budget has seen. It only moves forward. While the clock shows an
+  earlier day, paid runs are off and the day's figure is kept; setting the clock back and forward again does not
+  give the day's allowance out twice.
+- **Back it up** with the rest of the data directory. Do not delete it to "fix" an error: it holds the lifetime spend.
+
+## Hard bounds
+
+The caps in this service are bookkeeping by a program that can have bugs and can be restarted, crashed or
+misconfigured. Two things outside it are the real ceiling on what can be lost, and both should be kept small:
+
+1. **The balance of the requester's funding key on this host.** Nothing can be paid to the Router beyond it. Fund
+   it with about the lifetime cap, not more, and top it up by hand.
+2. **The Router's own lifetime budget and its outbound key's balance.** Nothing can be paid to an API beyond them.
+   Configure the demo Router with a budget near this service's lifetime cap.
+
+If both are a few test USDC, that is the most a failure of every control in this document can cost.
 
 ## Environment variables (names only)
 
@@ -93,7 +171,8 @@ The service itself (all optional):
 | `LIVE_STEP_TIMEOUT_SECONDS` | `150` | limit for one tool invocation |
 | `LIVE_TRUST` | `mozilla` | TLS trust set for the API (public PKI) |
 | `DEMO_ROUTER_QUOTES_PER_MINUTE`, `DEMO_ROUTER_MAX_SESSIONS`, `DEMO_ROUTER_SESSION_SECONDS` | `3`, `2`, `180` | the Router's limits the service paces against (set them if the Router's differ) |
-| `DEMO_USAGE_FILE` | `runtime/router-usage.log` | the pacing notes; give each Router its own file |
+| `LIVE_USAGE_FILE` | `router-usage.log` in the data directory | the service's own pacing notes. **This service must be the file's only writer**: it rewrites the file when it grows. Do not point the launcher's `DEMO_USAGE_FILE` at it; if a launcher is ever run on the same host against the same Router, it uses its own file, and each side then does not see the other's quotes and sessions |
+| `LIVE_AMBIGUOUS_LIMIT` | `3` | after this many paid runs in a row whose payment status could not be established, paid runs are paused until `resume-paid` |
 
 ## A systemd unit
 
@@ -106,13 +185,18 @@ After=network-online.target
 User=proofofcall
 WorkingDirectory=/opt/subetha-proof-of-call
 EnvironmentFile=/etc/proof-of-call-live.env
-ExecStart=/usr/bin/npx tsx live/src/main.ts
+# Node itself is the unit's main process (no `npx` or `npm` in between), so that the stop signal reaches the service.
+ExecStart=/usr/bin/node --import tsx live/src/main.ts
 Restart=on-failure
 RestartSec=5
-# SIGTERM: new runs are refused, queued runs are cancelled, and only a run that may already have paid finishes
-# (bounded by the step timeouts) before the process exits. After that systemd kills what is left in the unit.
-TimeoutStopSec=330
-KillMode=control-group
+# KillMode=mixed: on stop, SIGTERM goes to the service ALONE. It refuses new runs, cancels queued ones, and lets a
+# run that has reached its paid step finish; its tools (requester, worker, prover) are NOT signalled, so that run is
+# not cut off in the middle of a payment. Only when the service has exited, or at the timeout, does systemd kill
+# whatever is left in the unit (SIGKILL to the whole control group).
+KillMode=mixed
+# Must exceed the service's own stop limit: 5 remaining steps x (LIVE_STEP_TIMEOUT_SECONDS + 10 s) + 10 s.
+# With LIVE_STEP_TIMEOUT_SECONDS=60 that is 360 s; with the default 150 it is 810 s (then set 830 here).
+TimeoutStopSec=380
 
 # Privileges: a dedicated user with no login and no other rights.
 NoNewPrivileges=yes
@@ -141,8 +225,9 @@ LimitNOFILE=4096
 WantedBy=multi-user.target
 ```
 
-With `LIVE_DATA_DIR=/var/lib/proof-of-call-live` and `DEMO_USAGE_FILE=/var/lib/proof-of-call-live/router-usage.log`
-in the environment file. `PrivateTmp` is fine: the tools write only under the data directory. Create the user with
+With `LIVE_DATA_DIR=/var/lib/proof-of-call-live` and `LIVE_STEP_TIMEOUT_SECONDS=60` in the environment file (a
+step normally takes a few seconds; 60 s keeps the stop deadline short). Run `init-budget` once as that user before
+the first start. `PrivateTmp` is fine: the tools write only under the data directory. Create the user with
 `useradd --system --no-create-home --shell /usr/sbin/nologin proofofcall`; the repository, the Router checkout, the
 lab binary and the SRS file must be readable by it, and only the data directory writable.
 
@@ -171,15 +256,30 @@ Before pointing people at it, run the launcher's read-only preflight for each AP
 
 - Pause new runs: set `LIVE_DISABLED=1` and restart the service (see the next point for what the restart does).
   Old runs stay readable.
-- Stop: `systemctl stop` (SIGTERM). From that moment new runs are refused (`demo_stopping`), every queued run that
-  has not started is cancelled and its reservation released on disk, and a run that is only waiting for the Router's
-  limits is cancelled too. Only a run that has reached its paid step is left to finish.
+- Stop: `systemctl stop` (SIGTERM to the service alone, see the unit). From that moment new runs are refused
+  (`demo_stopping`), every queued run is cancelled and its reservation released on disk, and the run in progress is
+  cancelled at the latest immediately before its paid step (while it waits for the Router's limits, or while it is
+  still writing the mandate and the task). Only a run that has already begun its paid step is left to finish.
 - After a crash (or a kill): at the next start, each run the old process did not finish is shown as failed
-  (`service_restarted`). Its budget reservation is still in `budget.json`; it is released only if the stored record
-  shows the paid step had not begun, and otherwise stays counted as spent (`payment: unknown`), because the truth can
-  no longer be established. Only after that are the old private working files deleted.
-- If `budget.json` cannot be read or written, paid runs answer 503 `budget_unavailable` until an operator has looked
-  at the file. Do not delete it to "fix" this: it holds the lifetime spend.
+  (`service_restarted`). Its budget reservation is still in `budget.json`. Whether its paid step had begun is in the
+  private `recovery/` state written before that step: if it had not, the reservation is released; if it had, or the
+  state cannot be read, the amount stays counted as spent (`payment: unknown`), because the truth can no longer be
+  established. The requester's ledger of such a run and a note are moved to `evidence/<run id>/`. Only after that
+  are the old private working files deleted.
+- **Paid runs pause themselves** after `LIVE_AMBIGUOUS_LIMIT` paid runs in a row whose payment status could not be
+  established (lost tool output, an unreadable ledger, a crash). Each of them stays counted — uncertainty is never
+  refunded to restore availability — and paid runs answer 503 `paid_runs_paused`; the `refused` scenario still
+  runs. Look at `evidence/` and at the requester key's transactions on the block explorer, fix the cause, then:
+
+  ```bash
+  npm run live -- resume-paid
+  ```
+
+  and restart the service. An unreadable `paid-admission.json` also means paused.
+- **A tool whose processes cannot be confirmed stopped** (after SIGKILL to its process group and a bounded wait):
+  the service logs one line and exits with status 70 instead of starting anything next to them. systemd then kills
+  what is left of the unit and starts the service again; the interrupted run is resolved as after a crash.
+- See "The budget file" for a missing, invalid or unwritable `budget.json`.
 
 ## Known gaps
 
@@ -193,8 +293,18 @@ Before pointing people at it, run the launcher's read-only preflight for each AP
   use the preflight above.
 - **The per-address limit counts what the proxy on this host reports.** Visitors behind one NAT share a limit; the
   global hourly limit and the daily budget still bound the cost.
-- **Connection limits.** The service accepts 256 connections, 200 event streams in all and 4 per address; slow
-  requests are cut by its header and request timeouts. Anything larger than that belongs in the proxy.
+- **Connection limits.** The service accepts 256 connections, 200 event streams in all, and per address 8 requests
+  in progress and 4 event streams; it cuts a slow body after 5 seconds. Slow requests do reach the proxy, and after
+  their headers the service: the per-address figures bound what one address can hold there, and the firewall rule
+  above (untested on the target) bounds connections to the proxy. Many addresses together are bounded only by the
+  totals.
+- **Process cleanup was tried on macOS only.** Each tool runs under a supervisor that leads its process group and
+  ends only when the group is empty; the behaviour with a process that has been re-parented to a subreaper that
+  does not reap (a zombie that keeps the group id alive) has not been tested on Linux. The supervisor looks at the
+  group with `ps`; if `ps` is missing it falls back to waiting the full grace period and killing the group.
+- **Conservative counting can use the budget up without transfers.** A run whose payment status cannot be
+  established stays counted in full. The pause after repeated such runs limits how far a persistent fault can go;
+  it does not give the amounts back.
 - **The output guard is a detector, not a guarantee** (see `live/README.md`).
 - **An API failure costs one call.** If the API answers the paid request with something other than 200 (seen once
   in about 27 calls with the ETH snapshot Provider), the run ends as not verified and the amount is spent.
