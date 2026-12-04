@@ -18,4 +18,19 @@ Spent by the requester: 4000 atomic test USDC (0.004). Paid by the Router upstre
 
 The first `verify` of call 1 printed `unverified`: the tool read the Router's status through the Router client's narrowed view, which drops the `private` section. That was a bug in this repository (fixed in `8ecf2d6`); the same call verified on the next run. Both verdict lines are in the ledger.
 
-The verdicts in this file are saved outputs of the tool as it was at that run. They are a record, not an independent cryptographic verification of the run, and they predate checks added afterwards (the offer recipient and route-binding checks before signing, the `receiptRecorded` Router check, the worker's final-order checks); a verdict produced today has the additional `router.receiptRecorded` field. The flow has not been re-run on testnet since those changes.
+The verdicts in this file are saved outputs of the tool as it was at that run. They are a record, not an independent cryptographic verification of the run, and they predate checks added afterwards (the offer recipient and route-binding checks before signing, the `receiptRecorded` Router check, the worker's final-order checks); a verdict produced today has the additional `router.receiptRecorded` field. The flow was re-run with those changes in `testnet-rerun-20261204T033448Z.json` (below).
+
+## testnet-rerun-20261204T033448Z.json
+
+Base Sepolia, 2026-12-04 (UTC 03:34), written by the one-command launcher `demo/run-testnet.sh` (with `DEMO_SECOND_CALL=0`, `DEMO_UPSTREAM_MAX=1000`, `DEMO_PER_CALL_MAX=2000`, `DEMO_TOTAL_MAX=6000`), after the review fixes. Only `SUBETHA_ZKTLS_LAB_DIR` was set for the lab (no `SUBETHA_ZKTLS_DELIVERY_BIN`). Same pre-existing Router (unchanged at `66d1877`), TLS mode proxy, public PKI, same third-party test API. The worker ran with the launcher's reduced environment (lab variables only).
+
+| Run | Result | Transactions |
+|---|---|---|
+| Call outside the mandate | Refused before payment (`api_not_allowed`); nothing signed, no purchase at the Router | none |
+| Allowed call (call 1) | **verified**: every Router check true, including `receiptRecorded`; the offer's recipient and route binding were checked before signing; requester decrypted the 326-byte response; the worker's report references the same response | inbound [`0xec15123b…f870`](https://sepolia.basescan.org/tx/0xec15123b9e21bd2c84aeab8c457283baaf1b630d1997ee59aa5e7e51a9bcf870), outbound [`0xd7ef3e6e…18a2`](https://sepolia.basescan.org/tx/0xd7ef3e6e7f75bfd4bfccede7db23a077e4aa27d40e1983b5df5d661e719418a2) |
+
+About 13 s from the mandate to the verdict (plan-call to hand-off 3 s, worker and verify 8 s together). Spent by the requester: 2000 atomic test USDC. Paid by the Router upstream: 1000 atomic.
+
+Checked by hand after the launcher finished (not part of the JSON file): a second `verify --call 1` printed "already VERIFIED; returning the recorded verdict", returned the same verdict and left the saved verdict file byte-identical; the shared hand-off directory held only the task, the hand-off descriptor, the result and the bundle (the final order with the payment header had been removed by the worker).
+
+The cheating-worker call was not repeated in this run (it costs a settled purchase); its record is the first file.
