@@ -66,7 +66,7 @@
       answer.body.hires.forEach(function (entry) {
         var li = el("li");
         var r = entry.result;
-        li.appendChild(badge(entry.state === "running" ? "running" : r && r.verifiedCalls > 0 ? "pass" : "none"));
+        li.appendChild(el("span", "badge " + (entry.state === "running" ? "running" : r && r.verifiedCalls > 0 ? "pass" : "none"), entry.state === "running" ? "RUNNING" : r && r.verifiedCalls > 0 ? "VERIFIED" : "FINISHED"));
         var a = hireLink(entry.links && entry.links.page, entry.name);
         if (a) li.appendChild(a); else li.appendChild(el("span", null, entry.name));
         li.appendChild(el("small", "meta", " · " + entry.createdAt + " · " + (entry.apis || []).join(", ") + (r ? " · " + r.verifiedCalls + " verified call(s), " + r.matchedQuotes + " of " + r.claims + " quotes matched" + (r.answerSigned ? ", answer signed by the name's key" : "") + (r.interrupted ? ", interrupted" : "") : " · " + (entry.phase || "running"))));
@@ -87,7 +87,7 @@
       list.textContent = "";
       (body.names || []).forEach(function (entry) {
         var li = el("li");
-        li.appendChild(badge(entry.status === "sponsored" ? "pass" : "none"));
+        li.appendChild(el("span", "badge " + (entry.status === "sponsored" ? "pass" : "none"), entry.status === "sponsored" ? "SPONSORED" : entry.status === "not_sponsored" ? "NOT SPONSORED" : "NO AGENT RECORDS"));
         li.appendChild(el("code", null, entry.name));
         li.appendChild(el("small", "meta", entry.status === "sponsored" ? " · has agent records · sponsored: can be hired here" : entry.status === "not_sponsored" ? " · has agent records · not sponsored: shown, not hired with team funds" : " · no agent records (" + (entry.reason || "not an agent") + ")"));
         var ens = link(entry.links && entry.links.ensApp, "ENS app");
