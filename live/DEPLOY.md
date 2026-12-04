@@ -370,6 +370,14 @@ otherwise (a restored journal forgets purchases that were made).
    facts-only listener), record the commit, install its dependencies and build it the same way as the current
    checkout. The current checkout stays untouched for rollback.
 2. Run the Router repository's own tests there if its build steps include them; a failure stops the rollout here.
+   On the demo host (c7g.xlarge) the full suite takes about 12.5 minutes and loads all 4 vCPUs. Known host-specific
+   failures (2026-12-04, at 9f111c3 AND at the previously deployed 683f970 alike, so not a regression): 3 tests of
+   `tests/wire/guarded-transport.test.ts` (T-A3/T-A6/T-A8: the system resolution of `localhost` gives no decoy here)
+   and 5 tests of `tests/wire/router-cli.test.ts` / `tests/wire/http-contract.test.ts` that time out at 5 s.
+   `handover-restart` and `router-drain` failed once under full-suite load and passed when re-run. Compare any
+   failure against the same test files at the deployed commit (in a scratch clone, not the rollback checkout): the
+   rollout continues only if every failure of the new build also fails identically at the deployed commit on this
+   host, or passes when its file is re-run alone; any other failure stops it here.
 
 ### 2b. (Optional) Switch the lab binary — owner go-ahead required
 
@@ -384,27 +392,36 @@ current binary; nothing else depends on it.
 
 1. Add the lines of `live/deploy/poc-router.witness.env.example` to the start script: `ROUTER_PRIVATE_FACTS_PORT=8511`,
    and the shared witness principal in `ROUTER_PRINCIPAL_TOKENS` (a principal of its own, never the demo's
-   `SUBETHA_ROUTER_PRINCIPAL`; its token is published by design, C6). The journal path stays the same.
-2. Point the unit (or the start script's working directory) at the new build; point `SUBETHA_ROUTER_DIR` in
+   `SUBETHA_ROUTER_PRINCIPAL`; its token is published by design, C6). The journal path stays the same. On the demo
+   host the token is generated into `/srv/poc/secrets/witness-principal.token` (poc, 0600) and read by the start script
+   like the demo's token (`ROUTER_PRINCIPAL_TOKENS="owner:$TOKEN,witness-public:$WTOKEN"`).
+2. Point the unit's `WorkingDirectory=` AND the start script's own `cd` at the new build; point `SUBETHA_ROUTER_DIR` in
    `/etc/proof-of-call-live.env` at the same checkout (the demo's requester tool imports the Router's client from it).
 3. With the prerequisites of "Before every Router restart" met (here: demo paid work paused and drained; the witness
    does not exist yet): `sudo systemctl restart poc-router`, then lift the demo pause.
 4. Check (read-only): `ss -ltnp` shows the Router on `127.0.0.1:8510` and `127.0.0.1:8511` and nowhere else;
-   `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8511/` is `404`; the journal file is the same file and
+   `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8511/` is `404` (the main listener answers the facts path
+   without credentials with `401`, as any unknown authenticated path); the Router's `listening` line names
+   `"factsPort":8511`; the journal file is the same file (same inode) and
    has grown, not been replaced; one demo `refused` run and one `verified` run through the public demo address still
    end as before.
 
 ### 4. Deploy this repository with the witness off — owner go-ahead required
 
-1. Check out the commit to deploy in `/srv/poc/poc`, `npm ci`.
+1. At a moment with no demo run in progress, `sudo systemctl stop proof-of-call-live` FIRST (the dependencies change,
+   e.g. `viem`, and `npm ci` replaces `node_modules` under a running service); then check out the commit to deploy in
+   `/srv/poc/poc` and `npm ci`. Do 2–4 below while it is stopped and start it at the end of 4 (the public demo was
+   down about 6 s on 2026-12-04).
 2. `sudo install -d -o proofofcall -g proofofcall -m 0700 /var/lib/proof-of-call-witness`; install the catalogue
    file (`/srv/poc/witness-catalogue.json`, readable by `proofofcall`).
 3. Append the witness lines of `live/deploy/proof-of-call-live.witness.env.example` to `/etc/proof-of-call-live.env`
-   with **`WITNESS_ENABLED=0`** and the real `WITNESS_ROUTER_RECIPIENT` and `WITNESS_EXECUTOR_VERSION`.
+   with **`WITNESS_ENABLED=0`** and the real `WITNESS_ROUTER_RECIPIENT`, `WITNESS_EXECUTOR_VERSION` (the bare 64-hex
+   sha256, no prefix: see the example's comment) and `WITNESS_SLOT_PRINCIPALS` (the witness principal's token hash;
+   without it every requester stops at its slot reservation).
 4. Install `live/deploy/proof-of-call-live.service` (compare it with the installed unit first: the demo lines must be
    the ones the host runs today, e.g. `CPUQuota`, `TimeoutStopSec`),
-   `sudo systemd-analyze verify /etc/systemd/system/proof-of-call-live.service`, `sudo systemctl daemon-reload`, and at a moment
-   with no demo run in progress `sudo systemctl restart proof-of-call-live`.
+   `sudo systemd-analyze verify /etc/systemd/system/proof-of-call-live.service`, `sudo systemctl daemon-reload`, and
+   `sudo systemctl start proof-of-call-live` (it was stopped in 1).
 5. Check (read-only): the journal shows `live: witness gateway started (recovered: …)` (on a first start every count
    is 0) and `live: witness gateway listening on 127.0.0.1:8610 (admission off)`, then the demo's own `listening`
    line. `refused to start (cgroup_not_alone | cgroup_unreadable | owner_lock_held | recovery_failed)` means the
@@ -414,7 +431,8 @@ current binary; nothing else depends on it.
    and restart. Then:
    `curl -s -H 'Host: witness.subethalabs.com' http://127.0.0.1:8610/v1/witness` describes the witness;
    `ls -ld /run/proof-of-call-witness` is `drwx------ proofofcall`; `systemctl show proof-of-call-live -p LimitCORE`
-   is 0; `curl -s http://127.0.0.1:8600/healthz` answers; the budget file's figures are those of step 0; one demo
+   is 0; `curl -s http://127.0.0.1:8600/healthz` answers; the budget file's figures are those of step 0 plus step 3's
+   check run (never lower); one demo
    `verified` run ends as before.
 
 ### 5. The T2c real run, through an SSH tunnel only — owner go-ahead required
@@ -423,6 +441,14 @@ Nothing is public yet (no Caddy site for the witness origin). The owner's reques
 Router's main listener through an SSH tunnel to the same local ports (`-L 8610:127.0.0.1:8610 -L 8510:127.0.0.1:8510`);
 the gateway's default Host allowlist accepts `127.0.0.1:8610`. The 7.3 texts still name the origin
 `https://witness.subethalabs.com` (`WITNESS_ORIGIN`). This spends test USDC (one or two calls).
+
+The requester keeps `https://witness.subethalabs.com` as its witness origin (every view must name it) and only its
+transport address is the tunnel (`http://127.0.0.1:8610`); at `task/witness-requester` 085db88 the requester CLI has
+no `--witness` flag yet, so the run uses `WitnessTransport` with a `fetch` that maps the origin to the tunnel. A
+requester that runs on the host itself (loopback, the host's own funded test key, nothing copied off the host) is an
+equivalent alternative and is what was done on 2026-12-04. Known interop gap: the gateway answers an accepted
+`POST /v1/executions` with `202`, which that requester records as `unknown:http_202` (it accepts 200/201); it then
+reads (`GET`) and completes normally.
 
 1. Set `WITNESS_ENABLED=1`, restart the service (no demo run in progress). Admission is now on, reachable only
    through the tunnel.
@@ -516,9 +542,11 @@ the gateway's default Host allowlist accepts `127.0.0.1:8610`. The 7.3 texts sti
 - **The published witness principal** shares the Router's per-principal limits among all outside requesters (C6).
 - **The Router's canonical base URL** on the host is its loopback address; whether outside requesters need the quote
   documents to name the witness origin instead is checked in step 5 (T7) before step 8.
-- **Nothing in this section has been run on the host.** The unit, Caddy and environment files were written from the
-  design and the deployment notes; `caddy validate` and `systemd-analyze verify` run on the host (steps 4 and 7) are
-  their first check.
+- **Steps 0–5 were run on the demo host on 2026-12-04** (Router 9f111c3, this repository 21d30bf, current lab binary
+  kept); steps 6–8 and the Caddy file have not been run. `caddy validate` (step 7) is still that file's first check.
+  T2c timings on c7g.xlarge: one execution admitted → `bundle_ready` in about 9 s (session about 1 s, proof about
+  7–8 s); with a SIGKILL of the main process during `proving`, recovery re-proved from the saved session output
+  (`owner_lock_taken_over`, `reprove:1`) and the execution ended `bundle_ready` about 16 s after admission.
 
 ## Known gaps
 
