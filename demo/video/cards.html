@@ -104,6 +104,57 @@ h1 em { font-style: normal; color: #0b765e; }
   <div class="foot"><span>Code, specs and testnet evidence are in the repository</span><span>5 / 5</span></div>
 </section>
 
+<!-- Cards for the script with agent mode (demo/VIDEO-SCRIPT-agent-mode.draft.md): M2–M5 replace C2–C5 there. -->
+
+<section class="slide" id="M2">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">The problem</span></div>
+  <div class="kicker">When an agent hires an agent</div>
+  <h1>Money goes out.<br><em>A report comes back.</em></h1>
+  <div class="flow">
+    <div class="node"><span class="label">Requester agent</span><strong>Hands over money</strong><p>for the paid APIs the job needs</p></div>
+    <div class="arrow">→</div>
+    <div class="node"><span class="label">Worker agent</span><strong>“Done. Here is the answer.”</strong><p>a report, and nothing else</p></div>
+    <div class="gap">?</div>
+    <div class="node"><span class="label">Paid APIs</span><strong>Which were really called?</strong><p>the report alone cannot show it</p></div>
+  </div>
+  <div class="foot"><span>Today the hiring agent trusts the worker's word</span><span>2 / 5</span></div>
+</section>
+
+<section class="slide" id="M3">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">How it works</span></div>
+  <div class="kicker">How Proof of Call works</div>
+  <h1>Name the APIs. <em>Check the calls.</em></h1>
+  <div class="flow">
+    <div class="node"><span class="label">Requester</span><strong>Writes the mandate, pays</strong><p>which APIs, how much<br>keeps its own keys</p></div>
+    <div class="arrow">→</div>
+    <div class="node green"><span class="label">SubEtha Router</span><strong>One credential per call</strong><p>for an allowed API only<br>runs the zkTLS Verifier</p></div>
+    <div class="arrow">→</div>
+    <div class="node"><span class="label">Worker LLM</span><strong>Chooses which APIs to call</strong><p>each call is made<br>under the Verifier</p></div>
+    <div class="arrow">→</div>
+    <div class="node"><span class="label">Paid APIs</span><strong>Paid over x402</strong><p>Base Sepolia<br>test USDC</p></div>
+  </div>
+  <div class="foot"><span>Next, live on Base Sepolia: an agent, a task, three allowed APIs and a budget</span><span>3 / 5</span></div>
+</section>
+
+<section class="slide" id="M4">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">Continuity track</span></div>
+  <div class="kicker">What existed, and what I added</div>
+  <h1>What I built <em>during the event.</em></h1>
+  <div class="cols">
+    <div class="col"><span class="label">Existed before</span><h2>SubEtha Router + zkTLS Verifier</h2><p>Payments for agents over x402 and MPP,<br>and the zkTLS private purchase</p></div>
+    <div class="col new"><span class="label">Built during the event</span><h2>Proof of Call</h2><p>The mandate and its check before every payment,<br>the agent mode, the verdict, the task report</p><h2>A new entry on the public Router</h2><p>Credential handover for standard x402 clients.<br>Live on testnet, with a 40-line example client</p></div>
+  </div>
+  <div class="foot"><span>The Router and this repository are open source (MIT)</span><span>4 / 5</span></div>
+</section>
+
+<section class="slide" id="M5">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">SubEtha Proof of Call</span></div>
+  <div class="kicker">SubEtha Proof of Call</div>
+  <h1>Hire an agent.<br>Name the APIs.<br><em>Verify the calls.</em></h1>
+  <p class="sub">github.com/subetha-labs/subetha-proof-of-call</p>
+  <div class="foot"><span>Code, specs and testnet evidence are in the repository</span><span>5 / 5</span></div>
+</section>
+
 <script>
 const slides = [...document.querySelectorAll('.slide')];
 const params = new URLSearchParams(location.search);
