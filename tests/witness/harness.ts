@@ -45,12 +45,15 @@ export class FactsDouble implements WitnessRouterFacts {
   }
   async purchase(paymentId: string, caller: Caller): Promise<PurchaseFacts | "not_found"> {
     this.reads += 1;
+    if (this.gate !== undefined) await this.gate;
     const found = this.#lookup(paymentId, caller);
     // T3b's 409 answers for an owned purchase.
     const refusal = this.refusals.get(paymentId);
     if (found !== "not_found" && refusal !== undefined) throw new RouterFactsUnavailable(refusal);
     return found;
   }
+  /** When set, every facts read waits for it (a pending Router answer). */
+  gate: Promise<void> | undefined;
   readonly refusals = new Map<string, "payer_unrecorded" | "facts_not_available">();
   async facts(paymentId: string): Promise<PurchaseFacts | "not_found"> {
     if (this.unreachable) throw new RouterFactsUnavailable("router_unreachable");

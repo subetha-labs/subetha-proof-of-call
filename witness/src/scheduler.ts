@@ -110,7 +110,8 @@ export class FifoScheduler implements Scheduler {
     setImmediate(() => {
       void (async () => {
         try {
-          await next.job();
+          // A job dispatched before a fence but not yet started never runs.
+          if (!this.#fenced) await next.job();
         } catch (error) {
           this.#onJobError(error);
         } finally {

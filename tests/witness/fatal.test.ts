@@ -137,7 +137,69 @@ describe("fatal stop", () => {
   });
 });
 
+describe("fatal stop reaches in-flight work (review round 2)", () => {
+  it("a job dispatched but not yet started does not run after a fence", async () => {
+    const h = await setup();
+    let ran = false;
+    const ticket = h.scheduler.reserve("live") as { ticket: string };
+    h.scheduler.enqueue(ticket.ticket, async () => {
+      ran = true;
+    });
+    h.scheduler.fence();
+    await h.scheduler.drain();
+    expect(ran).toBe(false);
+  });
+
+  it("cleanup failure reported by the running executor: no terminal write, no prove, directory and ticket left for recovery", async () => {
+    const h = await setup();
+    h.control({ sessionSleepMs: 600 });
+    const p = h.purchase();
+    expect((await h.post(p, await h.request(p))).status).toBe(202);
+    while (h.runs("executor-session").length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+    h.gateway.cleanupFailed();
+    await h.scheduler.drain();
+    expect(h.store.read(p.paymentId)?.state).toBe("started");
+    expect(h.runs("executor-prove")).toEqual([]);
+    expect(h.files(h.runDir).length).toBeGreaterThan(0);
+    expect(h.scheduler.outstanding).toBe(1);
+    // Restart: containment-checked recovery ends it interrupted and removes the plaintext.
+    await h.started();
+    expect(await state(h, p)).toBe("failed");
+    expect(h.files(h.runDir)).toEqual([]);
+  });
+
+  it("a fatal stop while the session-start facts read is pending: nothing spawned, nothing touched", async () => {
+    const h = await setup();
+    const release = hold(h);
+    const p = h.purchase();
+    expect((await h.post(p, await h.request(p))).status).toBe(202);
+    let open!: () => void;
+    h.facts.gate = new Promise<void>((resolve) => (open = resolve));
+    release();
+    while (h.facts.reads < 2) await new Promise((resolve) => setTimeout(resolve, 10));
+    h.gateway.cleanupFailed();
+    open();
+    h.facts.gate = undefined;
+    await h.scheduler.drain();
+    expect(h.runs()).toEqual([]);
+    expect(h.store.read(p.paymentId)?.state).toBe("admitted");
+    expect(h.files(h.runDir)).toEqual([]);
+  });
+});
+
 describe("eviction crash boundary", () => {
+  it("bundle files of a failed record (crash between bundle and digest publication) are removed by the sweep", async () => {
+    const h = await setup();
+    h.control({ sessionExit: 2 });
+    const p = h.purchase();
+    await h.post(p, await h.request(p));
+    await h.scheduler.drain();
+    expect(h.store.read(p.paymentId)?.state).toBe("failed");
+    h.store.writeBundle(p.paymentId, Buffer.from('{"orphan":1}'));
+    h.gateway.evict();
+    expect(h.store.hasBundleFiles(p.paymentId)).toBe(false);
+  });
+
   it("a tombstone whose bundle file was not yet unlinked is completed by the next sweep", async () => {
     const h = await setup();
     const p = h.purchase();

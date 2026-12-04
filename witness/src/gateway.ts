@@ -602,6 +602,9 @@ export class WitnessGateway {
 
   /** Publishes a terminal state, releases the ticket and removes the execution directory, in that order. */
   #terminal(record: ExecutionRecord, patch: { readonly state: "bundle_ready" | "failed" | "expired"; readonly failure?: { readonly stage: ExecutionFailureStage; readonly reason: string }; readonly bundle?: { readonly sha256: string; readonly bytes: number } }): void {
+    // Fatal: the record, its ticket and its directory (an executor group may still be alive in it) are left exactly
+    // as they are for containment-checked restart recovery (5.3).
+    if (this.#fatalReason !== undefined) return;
     const { ticket: _ticket, ...rest } = record;
     const next: ExecutionRecord = { ...rest, state: patch.state, endedAtMs: Math.max(this.#now(), record.createdAtMs), ...(patch.failure === undefined ? {} : { failure: patch.failure }), ...(patch.bundle === undefined ? {} : { bundle: patch.bundle }) };
     this.#write(next);
@@ -611,6 +614,8 @@ export class WitnessGateway {
   }
 
   #advance(record: ExecutionRecord, state: "started" | "session_done" | "proving"): ExecutionRecord {
+    // No state change (and so no spawn after `started`) once fatal; `#guarded` then leaves everything as it is.
+    if (this.#fatalReason !== undefined) throw new Error("fatal");
     const next: ExecutionRecord = { ...record, state, ...(state === "started" ? { startedAtMs: Math.max(this.#now(), record.createdAtMs) } : {}) };
     this.#write(next);
     return next;
@@ -688,6 +693,8 @@ export class WitnessGateway {
         this.#terminal(record, { state: "failed", failure: { stage: "admission", reason: "final_order_unavailable" } });
         return;
       }
+      // A fatal stop may have happened while the facts read was pending: touch nothing, spawn nothing.
+      if (this.#fatalReason !== undefined) return;
       const dir = this.#dirOf(paymentId);
       // Before `started` nothing ran: a leftover directory holds nothing of value.
       runner.remove(dir);
@@ -699,6 +706,8 @@ export class WitnessGateway {
       // The latch (X-4): "started" is durable BEFORE the executor is spawned.
       record = this.#advance(record, "started");
       const session = await runner.session(dir, facts, this.#now());
+      // Cleanup failure (reported by the runner before it resolves) or any other fatal stop: leave everything.
+      if (this.#fatalReason !== undefined) return;
       if (!session.ok) {
         this.#terminal(record, { state: "failed", failure: { stage: "session", reason: session.reason } });
         return;
@@ -714,6 +723,7 @@ export class WitnessGateway {
     if (record === undefined || (record.state !== "session_done" && record.state !== "proving")) return;
     if (record.state === "session_done") record = this.#advance(record, "proving");
     const proved = await runner.prove(this.#dirOf(paymentId));
+    if (this.#fatalReason !== undefined) return;
     if (!proved.ok) {
       this.#terminal(record, { state: "failed", failure: { stage: "prove", reason: proved.reason } });
       return;
@@ -774,9 +784,11 @@ export class WitnessGateway {
     const retention = this.#retention();
     const now = this.#now();
     const all = store.list().records;
-    // Completes an eviction interrupted between the tombstone and the unlink (the tombstone is written first).
+    // Completes an eviction interrupted between the tombstone and the unlink (the tombstone is written first), and
+    // removes bundle files of failed / expired records (a crash between the bundle and its digest publication).
     for (const record of all) {
-      if (record.bundle?.evictedAtMs !== undefined && store.hasBundleFiles(record.paymentId)) store.removeBundle(record.paymentId);
+      const orphan = record.bundle?.evictedAtMs !== undefined || record.state === "failed" || record.state === "expired";
+      if (orphan && store.hasBundleFiles(record.paymentId)) store.removeBundle(record.paymentId);
     }
     const kept = all
       .filter((record) => record.state === "bundle_ready" && record.bundle !== undefined && record.bundle.evictedAtMs === undefined)
