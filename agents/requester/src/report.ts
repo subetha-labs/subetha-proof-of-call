@@ -349,6 +349,7 @@ const EVENT_LABELS: Readonly<Record<string, string>> = {
   call_signed: "Requester signed the payment to the Router",
   call_purchase: "Router accepted the purchase",
   call_handed_over: "Call handed to the worker",
+  call_execution: "Execution requested from the witness",
   call_verdict: "Verdict",
 };
 function timeOf(at: string): string {
@@ -364,8 +365,8 @@ function timelineRow(event: ReportEvent): string {
         : MARK_CALL_NOT_VERIFIED
       : event.type === "call_refused"
         ? `<code>${e(event.reason)}</code>`
-        : event.type === "call_purchase"
-          ? `<code>${e(event.outcome)}</code>`
+        : event.type === "call_purchase" || event.type === "call_execution"
+          ? `<code>${e(event.outcome)}</code>${event.type === "call_execution" && event.reason !== undefined ? ` <code>${e(event.reason)}</code>` : ""}`
           : "";
   return `<tr><td class="time">${timeOf(event.at)}</td><td>${event.callNumber === undefined ? "" : `<span class="call">Call ${e(event.callNumber)}</span>`}</td><td>${label}</td><td>${detail}</td></tr>`;
 }

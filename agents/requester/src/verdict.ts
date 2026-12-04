@@ -73,9 +73,6 @@ export function failedRouterCheck(checks: RouterChecks): string | undefined {
  * requester's own decryption. Nothing the worker says is an input: of the work result, only the response digest
  * attached to the deliverable is read, and only for the separate `referencesResponse` field.
  */
-/** The per-call verdict with the discriminated proof check of witness design section 3 (stored in `verdict.json`). */
-export type RequesterVerdict = Verdict & { readonly proofCheck?: ProofCheck };
-
 /**
  * The proof-check predicate (witness design 3, 6.3). Accepts exactly the two forms of `ProofCheck`:
  * - `requester` (D2-A): the lab binary on R verified the proof before decrypting;
@@ -109,7 +106,7 @@ export function decideVerdict(input: {
   readonly decryptedBundleSha256?: string;
   /** A failed bundle-digest binding (witness 6.3, `router_bundle_unbound`), checked before decryption. */
   readonly bindingFailure?: string;
-}): RequesterVerdict {
+}): Verdict {
   const { expect, router, decrypt, result } = input;
   const proofCheck: ProofCheck | undefined = input.proofCheck ?? (decrypt?.verifiedBundleBeforeDecrypt === true ? { by: "requester", verifiedBundleBeforeDecrypt: true } : undefined);
   const local: LocalChecks | undefined =
