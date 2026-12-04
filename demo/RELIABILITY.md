@@ -50,7 +50,8 @@ What the launcher does now:
 - If the Router still refuses, the launcher prints what the reason means and whether anything was paid.
 
 The note file only knows the runs of this checkout's launcher. Runs made by hand, from another checkout or by another
-program are not in it. **On the recording day: wait 3 minutes after any other run before the take.** The limits can be
+program are not in it. That includes the two-terminal flow used for the video (`demo/video/session.sh`): the commands
+typed there go to the Router directly, with the same 2 quotes and the same held session, and nothing waits for you. **On the recording day: wait 3 minutes after any other run before the take.** The limits can be
 told to the preflight with `DEMO_ROUTER_QUOTES_PER_MINUTE`, `DEMO_ROUTER_MAX_SESSIONS` and `DEMO_ROUTER_SESSION_SECONDS`.
 
 ## Preflight: GO or NO-GO
