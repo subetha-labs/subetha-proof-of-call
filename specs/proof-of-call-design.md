@@ -1,6 +1,6 @@
-# Agent delegation — design v1
+# Proof of Call (hiring an agent with a specified API) — design v1
 
-Input: `agent-delegation-requirements.md` v1.1 (R). This design covers only the hackathon slice: two role tools around the **unchanged** SubEtha Router private purchase and the **unchanged** zkTLS lab binary.
+Input: `proof-of-call-requirements.md` v1.1 (R). This design covers only the hackathon slice: two role tools around the **unchanged** SubEtha Router private purchase and the **unchanged** zkTLS lab binary.
 
 ## 1. Shape
 
@@ -122,7 +122,7 @@ Budget: `consumed = Σ total of call_reserved`; `calls = count of call_reserved`
 
 ```
 lp(x)     = 4-byte big-endian length of x ‖ x
-digest    = sha256( lp("subetha-delegation-v1") ‖ lp(utf8(taskId)) ‖ lp(decimal(callNumber)) ‖ lp(random16) )
+digest    = sha256( lp("subetha-proof-of-call-v1") ‖ lp(utf8(taskId)) ‖ lp(decimal(callNumber)) ‖ lp(random16) )
 order_id  = "0"×32 ‖ hex(digest[0..16])        (64 lowercase hex characters)
 ```
 

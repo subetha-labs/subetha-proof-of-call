@@ -24,7 +24,7 @@ const root = path.resolve(import.meta.dirname, "..");
 
 describe.skipIf(!(haveLab && haveRouter))("integration: real lab binary and Router checkout (no Router process, no funds)", () => {
   it("the lab accepts the derived order_id and the Router modules build the intent envelope", async () => {
-    const scratch = mkdtempSync(path.join(os.tmpdir(), "delegate-preflight-"));
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-preflight-"));
     try {
       const stdout = await new Promise<string>((resolve, reject) => {
         execFile(path.join(root, "node_modules/.bin/tsx"), [path.join(root, "demo/preflight.ts"), scratch], { cwd: root, env: process.env, timeout: 120_000 }, (error, out) => (error === null ? resolve(String(out)) : reject(new Error(`preflight failed: ${String(out).slice(0, 400)}`))));

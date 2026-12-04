@@ -16,7 +16,7 @@ const realWrite = fsHooks.write.bind(fsHooks);
 const reserved = (callNumber: number) => ({ type: "call_reserved", callNumber, orderId: `${"0".repeat(32)}${String(callNumber).padStart(32, "a")}`, intentSha256: "ab".repeat(32), quoteId: "q", paymentId: "p", total: "11000", upstream: "10000", routerFee: "1000" }) as const;
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(os.tmpdir(), "delegate-durable-"));
+  root = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-durable-"));
 });
 afterEach(() => {
   vi.restoreAllMocks();

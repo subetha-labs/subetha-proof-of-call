@@ -1,8 +1,8 @@
 {
-  "name": "subetha-delegate",
+  "name": "subetha-proof-of-call",
   "version": "0.1.0",
   "private": true,
-  "description": "Agent-to-agent delegation with a mandated paid API, paid through the SubEtha Router and verified afterwards with zkTLS",
+  "description": "An agent hires another agent and names the paid API it must use; the call is paid through the SubEtha Router and verified afterwards with zkTLS",
   "type": "module",
   "license": "MIT",
   "engines": {

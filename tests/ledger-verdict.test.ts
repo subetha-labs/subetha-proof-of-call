@@ -9,7 +9,7 @@ import type { WorkResult } from "../packages/protocol/src/index.js";
 
 const dirs: string[] = [];
 function tempFile(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "delegate-ledger-"));
+  const dir = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-ledger-"));
   dirs.push(dir);
   return path.join(dir, "ledger.jsonl");
 }
@@ -70,7 +70,7 @@ describe("ledger", () => {
   });
 
   it("returns an empty ledger when the file does not exist", () => {
-    expect(readLedger(path.join(os.tmpdir(), "delegate-no-such-ledger.jsonl"))).toEqual([]);
+    expect(readLedger(path.join(os.tmpdir(), "proof-of-call-no-such-ledger.jsonl"))).toEqual([]);
   });
 });
 

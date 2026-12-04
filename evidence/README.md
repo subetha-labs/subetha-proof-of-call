@@ -4,7 +4,9 @@ Records of real runs: transaction hashes with explorer links, the verdict of eac
 
 A file named `synthetic-*` comes from a run with the lab fixture CA and no funds; `testnet-*` from a run with public PKI on Base Sepolia.
 
-## testnet-20261204-delegation.json
+The order ids in the files below were derived with the domain tag in use at the time of those runs (`subetha-delegation-v1`); the tag is now `subetha-proof-of-call-v1`.
+
+## testnet-20261204-proof-of-call.json
 
 Base Sepolia, 2026-12-04 (UTC 2026-12-03 22:16–22:21), requester and worker as two separate processes exchanging only the hand-off directory, pre-existing Router unchanged at `66d1877`, TLS mode proxy, public PKI.
 

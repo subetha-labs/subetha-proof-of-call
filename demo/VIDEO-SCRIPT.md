@@ -6,7 +6,7 @@ Before recording: the Router is running with a private profile; both terminals h
 
 | Time | Screen | Say |
 |---|---|---|
-| 0:00–0:20 | Title card or the README top | "When one agent hires another, it hands over money and hopes. SubEtha Delegate lets an agent say: use *this* paid API, spend at most *this* much — and afterwards check, without taking the worker's word, that the API was really called." |
+| 0:00–0:20 | Title card or the README top | "When one agent hires another, it hands over money and hopes. SubEtha Proof of Call lets an agent say: use *this* paid API, spend at most *this* much — and afterwards check, without taking the worker's word, that the API was really called." |
 | 0:20–0:40 | `docs/ARCHITECTURE.md` roles table | "Agent A is the requester, agent B the worker. A pays through the SubEtha Router, which existed before this hackathon, with its zkTLS Verifier. What we built this weekend is the layer between the agents: the mandate, the hand-off, and the verdict. A's keys never go to B." |
 | 0:40–1:00 | Left: `requester mandate …` and `requester task …` | "A writes a mandate: one allowed API, a cap per call, a total cap, three calls, fifteen minutes. And a task for B." |
 | 1:00–1:20 | Left: `requester plan-call --api GET:not-allowed.example.com/…` → `refused before any payment: api_not_allowed` | "First, a call to an API that is *not* in the mandate. It is refused before anything is signed. The Router never sees a payment." |
@@ -20,7 +20,7 @@ Keep on screen at least once: a refused call, a verified verdict, and an unverif
 
 ## Values that worked on testnet (2026-12-04)
 
-The run recorded in `evidence/testnet-20261204-delegation.json` used the third-party test API `GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello` (0.001 USDC) with `--upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3`. Each call costs the requester 0.002 test USDC, including the cheating-worker call.
+The run recorded in `evidence/testnet-20261204-proof-of-call.json` used the third-party test API `GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello` (0.001 USDC) with `--upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3`. Each call costs the requester 0.002 test USDC, including the cheating-worker call.
 
 Timings to plan the recording around: `plan-call` about 4 s, `work` about 5 s, `verify` about 4 s. After the cheating-worker call the Router keeps the session open until its deadline (3 minutes); `verify --call 2` already prints `unverified (no_bundle)` before that, so there is no need to wait on camera.
 

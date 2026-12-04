@@ -67,7 +67,7 @@ Uniswap Foundation $5,000, ENS $5,000, Tachi $1,750, ParticleCS $1,750.
 
 | Partner | Prize | Fit with this project | Needs |
 |---|---|---|---|
-| ParticleCS (Bloxchain Protocol) | Best Governed Agentic App, $1,750 | Close: "who may act, which contracts and actions are allowed" is the budget-delegation half of this project | Latest `@bloxchain/contracts` + `@bloxchain/sdk` on a supported network, one governed Account, public repo with setup/architecture/tx links, video showing one allowed and one rejected action on-chain, root `FEEDBACK.md` + their feedback form |
+| ParticleCS (Bloxchain Protocol) | Best Governed Agentic App, $1,750 | Close: "who may act, which contracts and actions are allowed" is the bounded-spending-authority half of this project | Latest `@bloxchain/contracts` + `@bloxchain/sdk` on a supported network, one governed Account, public repo with setup/architecture/tx links, video showing one allowed and one rejected action on-chain, root `FEEDBACK.md` + their feedback form |
 | Tachi | Best Agentic App on Bitcoin, $1,750 | Their first example is x402 agent-to-agent payments with spending limits and receipts | A contract deployed with Tachi on Bitcoin Signet and a working end-to-end flow there |
 | ENS | AI agents with ENS, $5,000 | Possible for agent identity; not core | **Unverified today**: details not re-read |
 | Hedera, Uniswap Foundation | — | Not a natural fit | **Unverified today** |
@@ -105,7 +105,7 @@ This project extends existing open-source work by the same author.
 - **zkTLS lab binary** (`subetha-zktls-router`) — the TLSNotary-based prover/verifier and circuits the
   Router's private purchase uses. Version: lab `main` at commit `2e51fbb` (proxy-TLS mode in the `delivery`
   binary); the built binary's sha256 begins `610c7bca…`, as recorded in the requirements
-  (`specs/agent-delegation-requirements.ja.md`). The binary was not re-hashed when this file was written.
+  (`specs/proof-of-call-requirements.ja.md`). The binary was not re-hashed when this file was written.
   `TO FILL AT SUBMISSION: full sha256 of the delivery binary used for the recorded demo.`
 - **SubEtha protocol** — the Coordinator, the settle facilitator and zUSDC on testnets.
 
@@ -118,12 +118,12 @@ This project extends existing open-source work by the same author.
   What it adds: a new
   entry where a standard x402 client pays the Router in USDC or zUSDC and receives an upstream payment
   credential instead of the upstream response, with its requirements, design, tasks and tests.
-  Status: in progress; it is not used by the delegation flow below, because it does not verify that the
+  Status: in progress; it is not used by the Proof of Call flow below, because it does not verify that the
   API was used.
 - In this repository, all of it: first commit `6f11966` (2026-12-03 21:54 UTC), and `5c7919a` at the time
   this section was filled (2026-12-03 22:34 UTC); later commits are in the public history.
   `TO FILL AT SUBMISSION: head commit of this repository.`
-  Contents: the agent-to-agent delegation flow built on the Router's pre-existing zkTLS private
+  Contents: the agent-hires-agent Proof of Call flow built on the Router's pre-existing zkTLS private
   purchase (mandate and policy check before payment, task-bound order id, budget ledger, the split of the
   single-party purchase into a requester process and a worker process, the verdict), the demo, the
   testnet evidence (`evidence/`), the specs and review records (`specs/`), and the documentation.

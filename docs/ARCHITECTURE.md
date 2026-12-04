@@ -28,7 +28,7 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
   this is **[exists]**. Splitting it so that A pays and B executes is **[new]** (this repository).
 - A second, separate Router change was made during the event: a "credential handover" entry where a standard
   x402 client pays the Router and receives the upstream credential without any zkTLS verification. It lives in
-  the Router repository and is **not** what the delegation flow uses, because it does not verify use. **[new]**
+  the Router repository and is **not** what the Proof of Call flow uses, because it does not verify use. **[new]**
 - Three amounts are kept apart in A's ledger and in every verdict: the upstream API price, the Router fee, and
   B's reward for the work. B's reward is recorded as 0: paying B is out of scope. **[new]** (recording) / **[planned]** (paying B)
 - No refund is promised anywhere. A payment can succeed without a credential being delivered; the Router
@@ -38,7 +38,7 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
 
 - A approves a purchase by signing the inbound payment for one specific order (upstream URL, method,
   price, fee, deadlines). Without A's signature nothing is bought. **[exists]**
-- Delegation "within a budget, without a click per purchase": a policy signer on A's side that signs only
+- Spending "within a budget, without a click per purchase": a policy signer on A's side that signs only
   orders matching A's mandate: allowed API (host, path, method), per-call cap, total cap, call count and expiry.
   The check runs on the Router's quote before A's ledger reservation and before A signs. **[new]**
 - The task is bound into the purchase: the order id is derived from the task id and the call number, and the

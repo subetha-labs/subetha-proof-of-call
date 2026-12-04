@@ -27,7 +27,7 @@ function fakeBinary(file: string, marker: string): void {
 }
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(os.tmpdir(), "delegate-labenv-"));
+  root = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-labenv-"));
   labDir = path.join(root, "lab");
   labDirBin = path.join(labDir, "phase5/runner/target/release/delivery");
   explicitBin = path.join(root, "elsewhere", "delivery");
@@ -90,7 +90,7 @@ describe("demo launcher: the worker's environment", () => {
   /** Sources demo/worker-env.sh with the given environment and returns the environment the worker would get. */
   function workerEnvironment(env: Record<string, string>): Record<string, string> {
     const out = execFileSync("/bin/bash", ["-c", 'set -euo pipefail; . "$1"; env -i "${worker_env[@]}" /usr/bin/env', "bash", path.join(repo, "demo", "worker-env.sh")], {
-      env: { PATH: "/usr/bin:/bin", HOME: root, SUBETHA_ZKTLS_SRS_DAT: srs, DELEGATE_WORKER_HOME: path.join(root, "w"), DELEGATE_HANDOFF_DIR: path.join(root, "h"), ...env },
+      env: { PATH: "/usr/bin:/bin", HOME: root, SUBETHA_ZKTLS_SRS_DAT: srs, AGENT_WORKER_HOME: path.join(root, "w"), AGENT_HANDOFF_DIR: path.join(root, "h"), ...env },
       encoding: "utf8",
     });
     return Object.fromEntries(out.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
@@ -117,6 +117,6 @@ describe("demo launcher: the worker's environment", () => {
 
   it("passes no Router credential and no funding key to the worker", () => {
     const env = workerEnvironment({ SUBETHA_ZKTLS_LAB_DIR: labDir, SUBETHA_ROUTER_TOKEN: "t", SUBETHA_PAYER_PRIVATE_KEY: "k", SUBETHA_ROUTER_PRINCIPAL: "p" });
-    expect(Object.keys(env).sort()).toEqual(["DELEGATE_HANDOFF_DIR", "DELEGATE_WORKER_HOME", "HOME", "PATH", "SUBETHA_ZKTLS_LAB_DIR", "SUBETHA_ZKTLS_SRS_DAT"]);
+    expect(Object.keys(env).sort()).toEqual(["AGENT_HANDOFF_DIR", "AGENT_WORKER_HOME", "HOME", "PATH", "SUBETHA_ZKTLS_LAB_DIR", "SUBETHA_ZKTLS_SRS_DAT"]);
   });
 });

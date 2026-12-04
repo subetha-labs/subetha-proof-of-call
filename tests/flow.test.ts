@@ -42,7 +42,7 @@ function containsAnywhere(dir: string, needle: string): string[] {
 }
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(os.tmpdir(), "delegate-flow-"));
+  root = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-flow-"));
   home = privateDir(path.join(root, "requester"));
   handoff = privateDir(path.join(root, "handoff"));
   workerHome = privateDir(path.join(root, "worker"));
@@ -63,7 +63,7 @@ const doWork = (call: number, skipApi = false) => work({ lab, now }, { taskFile:
 const verify = (call: number) => verifyCall({ router, lab, now, sleep: async () => { clock += 500; } }, { home, handoffDir: handoff, callNumber: call });
 const ledger = () => summarize(readLedger(path.join(home, "ledger.jsonl")));
 
-describe("delegated call: requester -> worker -> requester", () => {
+describe("hired call:requester -> worker -> requester", () => {
   it("verifies a call the worker really executed, and records the three amounts", async () => {
     const planned = await plan();
     expect(planned.ok).toBe(true);

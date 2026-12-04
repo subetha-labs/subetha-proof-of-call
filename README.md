@@ -1,4 +1,4 @@
-# SubEtha Delegate
+# SubEtha Proof of Call
 
 **Hand a task to another agent together with the paid API it must use and a budget — and check afterwards, without taking its word, that the specified API was called in a session the Router witnessed.**
 
@@ -36,7 +36,7 @@ ETHGlobal requires pre-existing work to be disclosed. The full statement is in [
 | **This repository**: the mandate and its policy check, the task-bound order id, the requester's budget ledger, the split of the single-party purchase into a requester process and a worker process with a file hand-off, the verdict, and the demo | **New, built during the hackathon** |
 | Router "credential handover" entry (a standard x402 client pays the Router and receives the upstream credential, without zkTLS) | New during the hackathon, in the Router repository, in progress. Not used by this flow (it does not verify use). |
 
-This repository does not copy code from the Router or the lab. It imports the Router's client, signing helper and intent-envelope function from a local Router checkout at run time, and spawns the lab binary ([specs/agent-delegation-design.md](specs/agent-delegation-design.md) section 2).
+This repository does not copy code from the Router or the lab. It imports the Router's client, signing helper and intent-envelope function from a local Router checkout at run time, and spawns the lab binary ([specs/proof-of-call-design.md](specs/proof-of-call-design.md) section 2).
 
 ## Status of each piece (honest)
 
@@ -47,7 +47,7 @@ This repository does not copy code from the Router or the lab. It imports the Ro
 | Fixes from the independent implementation review (`specs/reviews/impl-review1.md`) | Applied with tests, then **re-run on Base Sepolia on 2026-12-04** through the launcher: refused call, one allowed call verified with the new checks, idempotent re-verification ([evidence/testnet-rerun-20261204T033448Z.json](evidence/testnet-rerun-20261204T033448Z.json)). The cheating-worker case was not repeated after the fixes |
 | Requester `plan-call` / `verify`, worker `work` | Implemented; tested end to end **with test doubles** for the Router and the lab binary |
 | Real lab binary accepts the task-bound order id; Router modules load and build the intent | Checked by `demo/preflight.ts` and the environment-gated integration test (no Router process, no funds) |
-| Full flow against a running Router (quote → purchase → Verifier session → attest → decrypt) | **Run on Base Sepolia on 2026-12-04**, two separate processes, by hand with the commands in `demo/README.md`: a call outside the mandate refused before payment; an allowed call verified (`delivered_private`, proxy TLS mode, about 13 s from quote to verdict); a worker that skipped the API left unverified. Transactions and verdicts: [evidence/testnet-20261204-delegation.json](evidence/testnet-20261204-delegation.json). The one-command launcher `demo/run-testnet.sh` wraps the same commands and was run end to end on 2026-12-04 without its cheating-worker branch; `demo/run-local.sh` has not been run |
+| Full flow against a running Router (quote → purchase → Verifier session → attest → decrypt) | **Run on Base Sepolia on 2026-12-04**, two separate processes, by hand with the commands in `demo/README.md`: a call outside the mandate refused before payment; an allowed call verified (`delivered_private`, proxy TLS mode, about 13 s from quote to verdict); a worker that skipped the API left unverified. Transactions and verdicts: [evidence/testnet-20261204-proof-of-call.json](evidence/testnet-20261204-proof-of-call.json). The one-command launcher `demo/run-testnet.sh` wraps the same commands and was run end to end on 2026-12-04 without its cheating-worker branch; `demo/run-local.sh` has not been run |
 | Own provider (`provider-x402-base.subethalabs.com`) | Not yet verified through this flow: the one attempt stopped at the Router's inbound verify because the requester's test wallet did not hold enough test USDC; nothing was paid |
 | Worker on another machine, POST with a private body, a Router-signed portable receipt, paying the worker | Not built (out of scope for this slice) |
 

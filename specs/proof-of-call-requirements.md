@@ -1,6 +1,6 @@
-# Agent delegation with a specified API and zkTLS after-the-fact verification — requirements v1.1 (English)
+# Hiring an agent with a specified API and zkTLS after-the-fact verification (Proof of Call) — requirements v1.1 (English)
 
-This is a faithful, condensed English version of `agent-delegation-requirements.ja.md` (the original the AI tools worked from). Where the two differ, the Japanese original is the source. Markers: **[fact]** verified in code or docs of the pre-existing repositories; **[default]** a default decision the owner can overturn; **[proposal]** this document's proposal; **[unverified]** not checked.
+This is a faithful, condensed English version of `proof-of-call-requirements.ja.md` (the original the AI tools worked from). Where the two differ, the Japanese original is the source. Markers: **[fact]** verified in code or docs of the pre-existing repositories; **[default]** a default decision the owner can overturn; **[proposal]** this document's proposal; **[unverified]** not checked.
 
 The independent review (Codex CLI, `gpt-6-astra`, `reviews/ad-req-review1.md`) returned REVISE with 4 must-fix and 3 should-fix findings; v1.1 applies all of them. No second review was run.
 
@@ -68,16 +68,16 @@ Only A calls the Router API. B has neither the principal token nor the `ownerKey
 
 - **D-d1** A trusts the SubEtha-operated Router as the witness and reads the verdict from the Router directly. A trusts: the Router (Verifier run and journal), public PKI, the lab circuits and binary, and in proxy mode the Router↔Provider path. **A does not trust B.**
 - **D-d2** A holds the Grumpkin key, so A also receives the proven response.
-- **D-d3** Budget delegation is "conditional automatic signing on A's side": A's process holds a mandate (allowed host/path/method, per-call cap, total cap, call count, expiry, task id) and signs the inbound payment only for quotes that fit. No allowance, key or session key is given to B; no mandate is stored in the Router. *Stopped before spending:* a host/path/method outside the mandate (A builds the intent, so B cannot choose), the per-call cap, the total cap, count and expiry (A's ledger). *Known only afterwards:* whether the API was really called (attest); whether B used the payment header outside the verified session (the Router does not claim this; the loss is bounded to one call).
+- **D-d3** Bounded spending authority is "conditional automatic signing on A's side": A's process holds a mandate (allowed host/path/method, per-call cap, total cap, call count, expiry, task id) and signs the inbound payment only for quotes that fit. No allowance, key or session key is given to B; no mandate is stored in the Router. *Stopped before spending:* a host/path/method outside the mandate (A builds the intent, so B cannot choose), the per-call cap, the total cap, count and expiry (A's ledger). *Known only afterwards:* whether the API was really called (attest); whether B used the payment header outside the verified session (the Router does not claim this; the loss is bounded to one call).
 - **D-d4** The demo runs A, B and the Router on one host as separate processes.
 - **D-d5** B's reward is out of scope; the three amounts are recorded separately.
-- **D-d6** The delegated purchase uses the existing zkTLS-verified private purchase, not the handover entry.
+- **D-d6** The hired call's purchase uses the existing zkTLS-verified private purchase, not the handover entry.
 - **D-d7** TLS mode is proxy (the Router default). Since B is the prover, the proxy assumption means "B does not collude with an attacker on the Router's path".
 
 ### 4.2 Functional requirements [proposal]
 
 - **FR-D1 Task ledger.** A keeps, per task, a durable ledger: task id, B's identity, the mandate, and for each call `order_id`, `intentSha256`, `quoteId`, `paymentId`, state and the three amounts.
-- **FR-D2 `order_id` derivation.** The lab reads `order_id` as a canonical field element and rejects out-of-range integers. Therefore `order_id = 32 hex zeros ‖ first 16 bytes (32 hex) of sha256("subetha-delegation-v1" ‖ task id ‖ call number ‖ A's random)`, lowercase hex, 64 characters, inputs length-prefixed. It is always in range and unique per task and call (128 bits). Only A has the preimage. `order_id` is in the intent, so it is bound into `intentSha256`.
+- **FR-D2 `order_id` derivation.** The lab reads `order_id` as a canonical field element and rejects out-of-range integers. Therefore `order_id = 32 hex zeros ‖ first 16 bytes (32 hex) of sha256("subetha-proof-of-call-v1" ‖ task id ‖ call number ‖ A's random)`, lowercase hex, 64 characters, inputs length-prefixed. It is always in range and unique per task and call (128 bits). Only A has the preimage. `order_id` is in the intent, so it is bound into `intentSha256`.
 - **FR-D3 Mandate check before signing.** A compares the quote's approval subject (both legs' amounts, assets and recipients; host, path, method; `payer_pk`; `intentSha256`; deadlines; disclosures) with its own intent and mandate and does not sign if anything differs. The total cap is consumed at signing time and is not returned even when the outcome is `unknown`.
 - **FR-D4 Work order.** A builds the final order itself from the purchase response (`payer-finalize-order`). A gives B: the task, the final order (with the payment header), the Verifier address, the target host/443/path, the TLS mode and trust, and three deadlines (payment-header expiry, `sessionBy`, the time by which the bundle must be back). **A's funding key, `ownerKey`, Router principal token and Grumpkin secret are not given.** B must send the paid request before the header expires, **complete** the session by `sessionBy`, and return the bundle early enough for A to attest before `attestBy`. The payment header is a bearer: B does not log it and deletes it after the session.
 - **FR-D5 B's execution.** B runs `executor-session` and `executor-prove` in its own executor directory and returns the bundle (no plaintext) and the deliverable. B does not call the Router API. "B holds no keys" means *none of A's keys*; B creates and holds its own session secrets.
@@ -156,5 +156,5 @@ Minimal demo [proposal]: "Get the ETH reference price from the specified API and
 - **[unverified]** The current response size and framing of SubEtha's own Provider A, and whether it works in proxy mode (past success was MPC).
 - **[unverified]** Whether the proxy-capable lab binary and SRS are still usable locally.
 - **[unverified]** Which facilitator and balances the private inbound leg uses today.
-- **[unverified]** Whether the lab owner accepts a delegation claim. This slice changes no lab binary; the claim is on the Router side only.
+- **[unverified]** Whether the lab owner accepts a claim that a hired agent ran the executor. This slice changes no lab binary; the claim is on the Router side only.
 - Next increments: remote B, Router-signed receipts, combining with handover, POST, B's reward, hosted enablement.

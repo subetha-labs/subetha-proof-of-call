@@ -34,9 +34,9 @@ run="${DEMO_RUN_DIR:-$repo/runtime/demo-$(date -u +%Y%m%dT%H%M%SZ)}"
 task="demo-$(date -u +%H%M%S)"
 
 mkdir -p "$run"; chmod 700 "$run"
-export DELEGATE_REQUESTER_HOME="$run/requester"
-export DELEGATE_WORKER_HOME="$run/worker"
-export DELEGATE_HANDOFF_DIR="$run/handoff"
+export AGENT_REQUESTER_HOME="$run/requester"
+export AGENT_WORKER_HOME="$run/worker"
+export AGENT_HANDOFF_DIR="$run/handoff"
 
 requester() { npx tsx agents/requester/src/cli.ts "$@"; }
 # The worker gets ONLY the lab variables: no Router credentials, no funding key.

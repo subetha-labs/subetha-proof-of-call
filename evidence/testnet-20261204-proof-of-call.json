@@ -1,5 +1,5 @@
 {
- "what": "Delegation demo on Base Sepolia (testnet): requester agent A delegates one paid API call to worker agent B; A verifies with the Router's zkTLS verdict and its own decryption.",
+ "what": "Proof of Call demo on Base Sepolia (testnet): requester agent A hires worker agent B for one paid API call; A verifies with the Router's zkTLS verdict and its own decryption.",
  "date": "2026-12-04 (UTC 2026-12-03T22:16Z-22:21Z)",
  "network": "eip155:84532 (Base Sepolia), test USDC 0x036CbD53842c5426634e7929541eC2318f3dCF7e",
  "router": {

@@ -24,8 +24,8 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const env = process.env;
-  const handoffDir = path.resolve(argOf(args, "handoff") ?? env["DELEGATE_HANDOFF_DIR"] ?? "handoff");
-  const workDir = path.resolve(argOf(args, "work-dir") ?? env["DELEGATE_WORKER_HOME"] ?? "worker-home");
+  const handoffDir = path.resolve(argOf(args, "handoff") ?? env["AGENT_HANDOFF_DIR"] ?? "handoff");
+  const workDir = path.resolve(argOf(args, "work-dir") ?? env["AGENT_WORKER_HOME"] ?? "worker-home");
   const call = Number(argOf(args, "call"));
   if (!Number.isSafeInteger(call) || call < 1) {
     process.stderr.write("worker: missing --call N\n");

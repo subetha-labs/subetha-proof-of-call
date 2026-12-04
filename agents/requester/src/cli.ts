@@ -1,7 +1,7 @@
 /**
  * Requester agent (A) command line.
  *
- *   mandate    create the delegation terms (allowed API, caps, expiry) in A's private home
+ *   mandate    create the terms of the hire (allowed API, caps, expiry) in A's private home
  *   task       write the task envelope for the worker into the hand-off directory
  *   plan-call  quote, check the mandate, pay the Router and hand one API call to the worker
  *   verify     attest, read the Router's verdict, decrypt locally and decide
@@ -51,8 +51,8 @@ function targetOf(text: string): { method: string; host: string; path: string } 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
   const env = process.env;
-  const home = path.resolve(argOf(args, "home") ?? env["DELEGATE_REQUESTER_HOME"] ?? "requester-home");
-  const handoffDir = path.resolve(argOf(args, "handoff") ?? env["DELEGATE_HANDOFF_DIR"] ?? "handoff");
+  const home = path.resolve(argOf(args, "home") ?? env["AGENT_REQUESTER_HOME"] ?? "requester-home");
+  const handoffDir = path.resolve(argOf(args, "handoff") ?? env["AGENT_HANDOFF_DIR"] ?? "handoff");
 
   if (command === "mandate") {
     if (existsSync(path.join(home, "mandate.json"))) {

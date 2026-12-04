@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-const DOMAIN = "subetha-delegation-v1";
+const DOMAIN = "subetha-proof-of-call-v1";
 
 /** 4-byte big-endian length prefix followed by the bytes. */
 function lp(bytes: Uint8Array): Buffer {

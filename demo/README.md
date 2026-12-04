@@ -1,6 +1,6 @@
 # demo/
 
-The end-to-end demo: a requester agent (A) delegates one paid API call to a worker agent (B) and verifies it afterwards.
+The end-to-end demo: a requester agent (A) hires a worker agent (B) for one paid API call and verifies it afterwards.
 
 Real keys never go in this directory. Everything secret is read from the environment and never printed.
 
@@ -29,7 +29,7 @@ demo/run-testnet.sh    # Base Sepolia test USDC, public PKI; real testnet transf
 
 Both run the same steps ([run-demo.sh](run-demo.sh)) and write the verdicts and the budget summary to `evidence/`. The script starts the worker with an **empty environment** except the two lab variables, so the worker process has no Router credentials and no funding key.
 
-The steps below were run by hand on Base Sepolia on 2026-12-04 (see `evidence/testnet-20261204-delegation.json`). `run-demo.sh` wraps the same commands. The launcher `demo/run-testnet.sh` was run end to end on Base Sepolia on 2026-12-04 with `DEMO_SECOND_CALL=0` and only `SUBETHA_ZKTLS_LAB_DIR` set for the lab (see `evidence/testnet-rerun-20261204T033448Z.json`); its cheating-worker branch and `demo/run-local.sh` have not been run.
+The steps below were run by hand on Base Sepolia on 2026-12-04 (see `evidence/testnet-20261204-proof-of-call.json`). `run-demo.sh` wraps the same commands. The launcher `demo/run-testnet.sh` was run end to end on Base Sepolia on 2026-12-04 with `DEMO_SECOND_CALL=0` and only `SUBETHA_ZKTLS_LAB_DIR` set for the lab (see `evidence/testnet-rerun-20261204T033448Z.json`); its cheating-worker branch and `demo/run-local.sh` have not been run.
 
 ### What the testnet run needs besides the variables
 
@@ -45,13 +45,13 @@ Set the variables above in the **requester** terminal. In the **worker** termina
 Both terminals:
 
 ```sh
-export DELEGATE_HANDOFF_DIR=$PWD/runtime/demo/handoff
+export AGENT_HANDOFF_DIR=$PWD/runtime/demo/handoff
 ```
 
 **Terminal 1 — requester (A)**
 
 ```sh
-export DELEGATE_REQUESTER_HOME=$PWD/runtime/demo/requester
+export AGENT_REQUESTER_HOME=$PWD/runtime/demo/requester
 
 # 1. The mandate: one allowed API, 0.012 USDC per call, 0.03 USDC in total, 3 calls, 15 minutes.
 npm run requester -- mandate --task demo-1 --worker agent-b --profile "$DEMO_PROFILE" \
@@ -72,7 +72,7 @@ npm run requester -- plan-call
 **Terminal 2 — worker (B)**
 
 ```sh
-export DELEGATE_WORKER_HOME=$PWD/runtime/demo/worker
+export AGENT_WORKER_HOME=$PWD/runtime/demo/worker
 npm run worker -- work --call 1
 ```
 

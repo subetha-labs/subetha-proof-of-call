@@ -1,4 +1,4 @@
-# API を指定した Agent 間の委託と、zkTLS による事後検証（agent delegation）要件定義 v1.1（下書き）
+# API を指定した Agent 間の委託と、zkTLS による事後検証（Proof of Call）要件定義 v1.1（下書き）
 
 対象: worktree `subetha-router/credential-handover`（branch `task/credential-handover`）。要件フェーズの成果物であり、設計・実装は含まない。
 オーナーの依頼（2026-12-04）: 「Router の今回の対応が終われば、本来の、Agent が他の Agent に利用する API を指定したうえでタスクを依頼して、その API を利用したことを後から zkTLS で検証できるようにするという部分を進めて欲しい」。
@@ -112,7 +112,7 @@ A                                   Router                                B     
 ### 4.2 機能要件
 - FR-D1【提案】**発注の記録**: A は発注（task）ごとに、発注 ID、B の識別、mandate、作った呼び出しの一覧（`order_id`・`intentSha256`・`quoteId`・`paymentId`・状態・金額の 3 区分）を、自分の耐久の台帳に持つ。
 - FR-D2【提案】**`order_id` の導出**: lab は `order_id` を曲線の体の正準な元として読み、範囲の外の整数を拒む【事実】（lab `phase3/runner/src/main.rs:179`、`crypto.rs:22-39`。今の道具は上位 16 byte を 0 にした 128 bit の乱数を使う: `tools/private-payer.ts:519`）。
-  したがって `order_id = 0 を 32 桁 ‖ sha256("subetha-delegation-v1" ‖ 発注 ID ‖ 呼び出しの番号 ‖ A の乱数) の先頭 16 byte（32 桁）`（小文字 hex 64 字。入力の区切りは長さ付き）。必ず体の範囲に入り、発注・呼び出しごとに一意（128 bit）。
+  したがって `order_id = 0 を 32 桁 ‖ sha256("subetha-proof-of-call-v1" ‖ 発注 ID ‖ 呼び出しの番号 ‖ A の乱数) の先頭 16 byte（32 桁）`（小文字 hex 64 字。入力の区切りは長さ付き）。必ず体の範囲に入り、発注・呼び出しごとに一意（128 bit）。
   A だけが元の値を持つ。`order_id` は intent に入るので `intentSha256` に束縛される。
 - FR-D3【提案】**mandate の検査は署名の前**: A は quote の承認対象（受信・送信の額と資産と受取先、host・path・メソッド、`payer_pk`、`intentSha256`、期限、開示）を自分の intent と mandate に照合し、1 つでも外れたら署名しない。
   通算の上限は「署名した時点で消費」として数える（結果が `unknown` でも戻さない）。

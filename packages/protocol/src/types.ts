@@ -1,6 +1,6 @@
 /**
  * File formats exchanged between the requester agent (A) and the worker agent (B), and A's own records.
- * See specs/agent-delegation-design.md section 3. Amounts are decimal strings in the asset's smallest unit.
+ * See specs/proof-of-call-design.md section 3. Amounts are decimal strings in the asset's smallest unit.
  */
 
 export const MANDATE_VERSION = "subetha-mandate-v1";
@@ -36,7 +36,7 @@ export interface AllowedApi {
   readonly upstream: UpstreamTerms;
 }
 
-/** A's private delegation terms. Never given to B. */
+/** A's private terms of the hire. Never given to B. */
 export interface Mandate {
   readonly version: typeof MANDATE_VERSION;
   readonly taskId: string;
