@@ -1,6 +1,6 @@
 # Demo video script, second draft: "Same answer. Different evidence." (planned 3:05; limit 2:00–4:00)
 
-Status: a proposal that replaces the first agent-mode draft. It follows the demo concept on the branch `demo-polish` (`specs/demo-concept.md`, section 6), which the owner has not approved yet. The first screen it opens on is a prototype on that branch, agent mode is on the branch `agent-mode`, and neither is on `main` or on the public machine. No recording command is fixed here and nothing in this draft has been rehearsed. The script for `main` as it is today is [VIDEO-SCRIPT.md](VIDEO-SCRIPT.md).
+Status: the direction is approved by the owner (2026-12-04, after seeing the prototype of the first screen); the script is not final. It follows the demo concept on the branch `demo-polish` (`specs/demo-concept.md`, section 6). Agent mode is on `main`; the new first screen is still being built into the product on a branch, and neither is on the public machine yet. No recording command is fixed here and nothing in this draft has been rehearsed. The lines to read are in [video/NARRATION-v2.md](video/NARRATION-v2.md). The script for `main` as it is today is [VIDEO-SCRIPT.md](VIDEO-SCRIPT.md).
 
 The production method does not change: silent screen recordings in real time, the author's own voice recorded separately, waits cut and never sped up, English subtitles. Each cut of a wait carries a visible "waiting omitted" note.
 
@@ -14,7 +14,7 @@ Criteria: T = Technicality, O = Originality, P = Practicality, U = Usability, W 
 
 | # | Time | Screen | Say | Helps |
 |---|---|---|---|---|
-| S1 | 0:00–0:10 | The first screen: "Your agent says it checked. Did it?", two answer cards with the same text; "Reveal the evidence" is pressed; "Controlled demonstration" stays visible | "These two workers returned the same answer, but only one supplied evidence of the API call it was paid to make. You cannot tell from the answer." | W, O |
+| S1 | 0:00–0:10 | The first screen: "Your agent says it checked. Did it?", two answer cards with the same text; "Reveal the evidence" is pressed; "Controlled demonstration" stays visible | "These two workers returned the same answer, but only one supplied evidence of the paid API call it was asked to make. You cannot tell from the answer." | W, O |
 | S2 | 0:10–0:25 | The two evidence panels: `Payment recorded` on both, `Call verified` on one, `Call not verified` on the other | "Proof of Call lets the requester check paid API calls without relying on the worker's report. A missing proof leaves the call unverified, even though the payment already happened." | O, P |
 | S3 | 0:25–0:40 | "Connect your agent": the one MCP command, then Claude Code connected | "Your own agent can be the worker. One MCP connection, a test budget on our side, and it never gets the requester's keys." | U |
 | S4 | 0:40–0:58 | The task, the allowed APIs and the cap | "The requester names the APIs and the budget. The agent chooses its calls; the requester approves and pays for each one." | P, T |
@@ -26,7 +26,7 @@ Criteria: T = Technicality, O = Originality, P = Practicality, U = Usability, W 
 | S10 | 2:28–2:45 | Card: what existed, what was built | "I'm the founder of SubEtha. The Router and its zkTLS existed before. I built the mandate, the requester's ledger, the task reports, the MCP entry and the Router's credential handover during the hackathon." | O (and the Continuity disclosure) |
 | S11 | 2:45–3:05 | The public page: a recorded run, a fresh call, the connect command; end on "Receipts for paid API calls." | "Inspect a recorded run, run a fresh testnet call, or connect your own agent. Hire out the work and keep your own record of what you paid for." | U, P |
 
-258 words: close to 2 minutes 15 seconds of speech at the author's reading pace, so the eleven scenes fit 3:05 with room for the screen to be read.
+259 words: close to 2 minutes 15 seconds of speech at the author's reading pace, so the eleven scenes fit 3:05 with room for the screen to be read.
 
 Differences from the concept's beat sheet: the self-introduction ("I'm the founder of SubEtha") is added to S10, where it takes two seconds. Scene numbers are added for the recording steps and the assembly script.
 
@@ -59,12 +59,11 @@ The run of S3–S5 and S8 and the report of S6–S7 are the same task; scenes S5
 
 ## Before this can be recorded
 
-1. The owner approves the direction.
-2. Agent mode and the new first screen are on `main`, and the session that builds them sends the final commands, the prompt and the addresses.
-3. A fresh-eye check of the first 30 seconds: someone who does not know the project is asked what the mark promises. "That the API call happened and was witnessed" passes; "that the answer is correct" means the screen changes first.
-4. One rehearsal with the final screens, recorded in `video/REHEARSAL.md`.
-5. `video/NARRATION.md`, `video/RECORDING.ja.md`, the card for S10 and the scene list in `video/build.py` are rewritten for these eleven scenes. They still describe the current script.
+1. The new first screen is on `main` and on the public machine, and the session that builds it sends the final commands, the prompt and the addresses.
+2. A fresh-eye check of the first 30 seconds: someone who does not know the project is asked what the mark promises. "That the API call happened and was witnessed" passes; "that the answer is correct" means the screen changes first. The steps are in `video/RECORDING.ja.md`.
+3. One rehearsal with the final screens, recorded in `video/REHEARSAL.md`.
+4. The recording steps in `video/RECORDING.ja.md` are rewritten for these eleven scenes. Sections 1–5 there still describe the current script.
 
 ## Cards
 
-Only S10 is a card. `video/cards/M4.png` is close to it and will be revised to list what the narration lists (the mandate, the requester's ledger, the task reports, the MCP entry, the Router's credential handover). The other cards of both earlier outlines are not used by this draft.
+Only S10 is a card: `video/cards/S10.png` (four points: what existed, and three groups of what was built). The assembly script reads the scenes from the narration sheet: `VIDEO_NARRATION=NARRATION-v2.md`. The cards of the earlier outlines (`C2`–`C5`, `M2`–`M5`) are not used by this draft.

@@ -21,7 +21,7 @@ with sync_playwright() as p:
     except Exception:  # no bundled browser for this Playwright version: use the installed Google Chrome
         browser = p.chromium.launch(channel="chrome")
     page = browser.new_page(viewport={"width": 1920, "height": 1080}, device_scale_factor=1)
-    for card in ["C1", "C2", "C3", "C4", "C5", "M2", "M3", "M4", "M5"]:
+    for card in ["C1", "C2", "C3", "C4", "C5", "M2", "M3", "M4", "M5", "S10"]:
         page.goto(f"{(HERE / 'cards.html').as_uri()}?card={card}")
         page.evaluate("document.fonts.ready")
         page.wait_for_timeout(200)

@@ -236,6 +236,26 @@ uv run --no-project --with pillow python demo/video/build.py build
 - **worker の場面（D4）で `FAILED at stage: session`、`executor_session_failed` が出たとき**: Provider が支払いつきの要求に 200 以外を返した場合に起きる（2026-12-04 の繰り返し実行で、自前の Provider への 11 回のうち 1 回。理由は分かっていない）。requester から Router への支払い（0.011 test USDC）は済んでいて、上流への支払いは起きていない。その呼び出しは再開できない。3 分待って、新しい `<run>` で D1 から撮り直す。続けて起きるなら、予備の第三者の test API に切り替える。
 - そのほかの失敗（`plan-call` や `work` がエラー）: 画面をそのまま残して Claude に見せる。上限や設定は変えない。失敗の場面ごとの説明は [../RELIABILITY.md](../RELIABILITY.md) の「Failure modes」。
 
+## 新しい台本（第 2 稿）で撮る場合
+
+台本の第 2 稿（[../VIDEO-SCRIPT-agent-mode.draft.md](../VIDEO-SCRIPT-agent-mode.draft.md)、読み上げは [NARRATION-v2.md](NARRATION-v2.md)）は、方向は決まったが、画面と録画用のコマンドがまだ確定していない。確定したら、この手順書の 1〜5 を第 2 稿の内容に書き換える。上の 1〜5 は、いまの `main` の台本（[../VIDEO-SCRIPT.md](../VIDEO-SCRIPT.md)）で撮るときの手順で、予備として残してある。
+
+作り方は同じ（画面は無音で録り、声は別に録り、`build.py` でまとめる）。組み立てのときは、読み上げの原稿を指定する。
+
+```sh
+VIDEO_NARRATION=NARRATION-v2.md uv run --no-project --with pillow python demo/video/build.py build
+```
+
+### 録画の前に: 初見の人への確認（必ず行う）
+
+第 2 稿は、同じ答えが 2 枚並び、片方にだけ `Call verified` の印が付く画面から始まる。この印が「答えが正しい」という意味に受け取られると、動画全体が事実と違う主張になる。録画の前に、次を 1 回行う。
+
+1. この仕組みを知らない人に、最初の 30 秒ぶんの画面（最初の画面と、証拠を見せた後の画面）を、説明なしで見せる。
+2. 「この印は、何を保証していますか」と聞く。
+3. 答えが「API の呼び出しが実際に起きて、立ち会いのもとで確認された」という趣旨なら合格。録画に進む。
+4. 答えが「答えが正しい」「この worker は信頼できる」という趣旨なら不合格。録画を始めず、画面かナレーションを直してから、別の人でやり直す。
+5. 誰に（役割だけでよい）、いつ見せ、どう答えたかを [REHEARSAL.md](REHEARSAL.md) に書く。
+
 ## 6. 提出の前の確認
 
 - [ ] 長さが 2:00〜4:00（`qa.json` の `within_2_to_4_minutes`）。
