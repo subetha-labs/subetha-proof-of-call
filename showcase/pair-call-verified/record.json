@@ -90,7 +90,7 @@
     "expiresAtMs": 1796375540662
   },
   "verdict": {
-    "version": "subetha-task-verdict-v1",
+    "version": "subetha-task-verdict-v2",
     "taskId": "showcase-pair-called-090220",
     "calls": [
       {
@@ -146,6 +146,7 @@
       }
     ],
     "unbackedNumbers": [],
+    "uncheckedSentences": [],
     "summary": {
       "paidCalls": 1,
       "verifiedCalls": 1,
@@ -153,13 +154,19 @@
       "backedClaims": 3,
       "consumed": "11000",
       "totalMax": "24000",
-      "grounding": "full"
+      "quotes": "all_matched",
+      "uncheckedSentences": 0
     },
+    "notChecked": [
+      "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+      "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
     "nonClaims": [
+      "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+      "what a claim means: a claim can quote a value the API really returned and still say something false about it",
       "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
       "that the worker used no other source of information, or made no unpaid request elsewhere",
       "that the worker chose the best API for the task",
-      "anything about a sentence of the answer that is not one of the listed claims",
       "that the worker used no other API",
       "who ran the executor",
       "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",

@@ -54,6 +54,13 @@
   }
   function apiText(api) { return api.method + " https://" + api.host + api.path; }
   function matched(rec) { return rec.verdict.claims.filter(function (c) { return c.status === "backed"; }).length; }
+  // The headline of a task, word for word as the requester's task report states it (agents/requester/src/task-report.ts).
+  function headlineOf(verdict) {
+    var s = verdict.summary;
+    if (s.quotes === "all_matched") return "All " + s.claims + " submitted " + (s.claims === 1 ? "quote" : "quotes") + " matched proven API responses";
+    if (s.quotes === "some_matched") return s.backedClaims + " of " + s.claims + " submitted quotes matched proven API responses";
+    return s.claims === 0 ? "The worker submitted no quote: nothing in the answer was compared with a proven API response" : "None of the submitted quotes matched a proven API response";
+  }
 
   // ---- 1. The pair ---------------------------------------------------------------------------------------------
   var a = record("pairVerified");
@@ -77,7 +84,7 @@
       row("Paid by the requester", money(call.total)),
       row("Requester → Router", txLink(call.inboundTxRef)),
       row("Router's credential → API", txLink(call.outboundTxRef)),
-      row("Submitted quotes", matched(rec) + " of " + rec.verdict.claims.length + (call.verified ? " matched the decrypted response" : " matched: there is no verified response to match")));
+      row("Submitted quotes", headlineOf(rec.verdict)));
     add(target, rows);
     add(target, el("p", "evidence-limit", call.verified
       ? "This says the call happened and the quoted values are in its response. It does not say the answer is right."
@@ -262,10 +269,14 @@
     add(target, total);
     add(target, el("p", "receipt-section", "Submitted quotes"));
     var quotes = el("div", "receipt-line");
-    add(quotes, el("span", null, "Matched a decrypted response"), el("span", "receipt-amount", matched(rec) + " of " + v.claims.length));
+    add(quotes, el("span", null, "Matched proven API responses"), el("span", "receipt-amount", matched(rec) + " of " + v.claims.length));
     add(target, quotes);
+    add(target, el("p", "receipt-note", headlineOf(v) + "."));
     add(target, el("p", "receipt-section", "Not checked"));
-    add(target, el("p", "receipt-note", "The meaning of each sentence, the worker's reasoning, and any sentence without a quote."));
+    var limits = el("ul", "receipt-limits");
+    (v.notChecked || []).forEach(function (line) { add(limits, el("li", null, line)); });
+    add(target, limits);
+    if (v.uncheckedSentences && v.uncheckedSentences.length > 0) add(target, el("p", "receipt-note", v.uncheckedSentences.length + (v.uncheckedSentences.length === 1 ? " sentence" : " sentences") + " of the answer with no matched quote."));
     add(target, el("p", "receipt-section", "The mandate"));
     var allowed = el("ul", "receipt-apis");
     rec.mandate.allow.forEach(function (api) { add(allowed, el("li", null, api.host + api.path)); });

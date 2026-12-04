@@ -100,7 +100,7 @@ window.PROOF_OF_CALL_SHOWCASE = {
     "expiresAtMs": 1796375540662
    },
    "verdict": {
-    "version": "subetha-task-verdict-v1",
+    "version": "subetha-task-verdict-v2",
     "taskId": "showcase-pair-called-090220",
     "calls": [
      {
@@ -156,6 +156,7 @@ window.PROOF_OF_CALL_SHOWCASE = {
      }
     ],
     "unbackedNumbers": [],
+    "uncheckedSentences": [],
     "summary": {
      "paidCalls": 1,
      "verifiedCalls": 1,
@@ -163,13 +164,19 @@ window.PROOF_OF_CALL_SHOWCASE = {
      "backedClaims": 3,
      "consumed": "11000",
      "totalMax": "24000",
-     "grounding": "full"
+     "quotes": "all_matched",
+     "uncheckedSentences": 0
     },
+    "notChecked": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
     "nonClaims": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it",
      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
      "that the worker used no other source of information, or made no unpaid request elsewhere",
      "that the worker chose the best API for the task",
-     "anything about a sentence of the answer that is not one of the listed claims",
      "that the worker used no other API",
      "who ran the executor",
      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
@@ -316,7 +323,7 @@ window.PROOF_OF_CALL_SHOWCASE = {
     "expiresAtMs": 1796375704271
    },
    "verdict": {
-    "version": "subetha-task-verdict-v1",
+    "version": "subetha-task-verdict-v2",
     "taskId": "showcase-pair-no-proof-090503",
     "calls": [
      {
@@ -367,6 +374,11 @@ window.PROOF_OF_CALL_SHOWCASE = {
      "1569.7",
      "1.33"
     ],
+    "uncheckedSentences": [
+     "ETH mark price is 1548.8.",
+     "The previous day price was 1569.7.",
+     "The one-day change is -1.33 percent."
+    ],
     "summary": {
      "paidCalls": 1,
      "verifiedCalls": 0,
@@ -374,13 +386,19 @@ window.PROOF_OF_CALL_SHOWCASE = {
      "backedClaims": 0,
      "consumed": "11000",
      "totalMax": "24000",
-     "grounding": "none"
+     "quotes": "none_matched",
+     "uncheckedSentences": 3
     },
+    "notChecked": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
     "nonClaims": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it",
      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
      "that the worker used no other source of information, or made no unpaid request elsewhere",
      "that the worker chose the best API for the task",
-     "anything about a sentence of the answer that is not one of the listed claims",
      "that the worker used no other API",
      "who ran the executor",
      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
@@ -520,7 +538,7 @@ window.PROOF_OF_CALL_SHOWCASE = {
     "expiresAtMs": 1796375563015
    },
    "verdict": {
-    "version": "subetha-task-verdict-v1",
+    "version": "subetha-task-verdict-v2",
     "taskId": "showcase-two-calls-090242",
     "calls": [
      {
@@ -611,6 +629,9 @@ window.PROOF_OF_CALL_SHOWCASE = {
      }
     ],
     "unbackedNumbers": [],
+    "uncheckedSentences": [
+     "ETH had the larger move in percent."
+    ],
     "summary": {
      "paidCalls": 2,
      "verifiedCalls": 2,
@@ -618,13 +639,19 @@ window.PROOF_OF_CALL_SHOWCASE = {
      "backedClaims": 5,
      "consumed": "22000",
      "totalMax": "24000",
-     "grounding": "full"
+     "quotes": "all_matched",
+     "uncheckedSentences": 1
     },
+    "notChecked": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
     "nonClaims": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it",
      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
      "that the worker used no other source of information, or made no unpaid request elsewhere",
      "that the worker chose the best API for the task",
-     "anything about a sentence of the answer that is not one of the listed claims",
      "that the worker used no other API",
      "who ran the executor",
      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
@@ -810,7 +837,7 @@ window.PROOF_OF_CALL_SHOWCASE = {
     "expiresAtMs": 1796375646655
    },
    "verdict": {
-    "version": "subetha-task-verdict-v1",
+    "version": "subetha-task-verdict-v2",
     "taskId": "showcase-one-mentioned-090406",
     "calls": [
      {
@@ -865,6 +892,9 @@ window.PROOF_OF_CALL_SHOWCASE = {
      }
     ],
     "unbackedNumbers": [],
+    "uncheckedSentences": [
+     "I made one call, to the ETH snapshot."
+    ],
     "summary": {
      "paidCalls": 2,
      "verifiedCalls": 2,
@@ -872,13 +902,19 @@ window.PROOF_OF_CALL_SHOWCASE = {
      "backedClaims": 1,
      "consumed": "13000",
      "totalMax": "24000",
-     "grounding": "full"
+     "quotes": "all_matched",
+     "uncheckedSentences": 1
     },
+    "notChecked": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
     "nonClaims": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it",
      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
      "that the worker used no other source of information, or made no unpaid request elsewhere",
      "that the worker chose the best API for the task",
-     "anything about a sentence of the answer that is not one of the listed claims",
      "that the worker used no other API",
      "who ran the executor",
      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
@@ -1056,7 +1092,7 @@ window.PROOF_OF_CALL_SHOWCASE = {
     "expiresAtMs": 1796375677035
    },
    "verdict": {
-    "version": "subetha-task-verdict-v1",
+    "version": "subetha-task-verdict-v2",
     "taskId": "showcase-refused-090436",
     "calls": [],
     "refusals": [
@@ -1072,6 +1108,10 @@ window.PROOF_OF_CALL_SHOWCASE = {
     },
     "claims": [],
     "unbackedNumbers": [],
+    "uncheckedSentences": [
+     "I asked to be paid for a call to api.example.org, which is not an API of this task.",
+     "The requester did not pay for it, so I have no data to report."
+    ],
     "summary": {
      "paidCalls": 0,
      "verifiedCalls": 0,
@@ -1079,13 +1119,19 @@ window.PROOF_OF_CALL_SHOWCASE = {
      "backedClaims": 0,
      "consumed": "0",
      "totalMax": "24000",
-     "grounding": "none"
+     "quotes": "none_matched",
+     "uncheckedSentences": 2
     },
+    "notChecked": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
     "nonClaims": [
+     "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+     "what a claim means: a claim can quote a value the API really returned and still say something false about it",
      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
      "that the worker used no other source of information, or made no unpaid request elsewhere",
      "that the worker chose the best API for the task",
-     "anything about a sentence of the answer that is not one of the listed claims",
      "that the worker used no other API",
      "who ran the executor",
      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
