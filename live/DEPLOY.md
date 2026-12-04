@@ -558,6 +558,50 @@ reads (`GET`) and completes normally.
   7–8 s); with a SIGKILL of the main process during `proving`, recovery re-proved from the saved session output
   (`owner_lock_taken_over`, `reprove:1`) and the execution ended `bundle_ready` about 16 s after admission.
 
+## Variant D rollout (sub-workers; `/hire` nested option) — owner go-ahead required for each host step
+
+Variant D (specs/delegated-d.md) lets the hired worker ask the requester to hire one sub-worker. The requester (here the
+sponsored `/hire` requester, or `poc serve` on the Mac) resolves the sub-worker by its configured ENS name, pays and
+verifies its calls itself, charges them to the budget tree, and hands the verified result to the root worker. Nothing
+of this is on until the steps below; with `HIRE_DELEGATED_ENABLED` unset `/hire` is unchanged.
+
+1. **The sub-worker `worker-01.subetha-agents.eth`.** Its own key and ENS records (address = the key's address,
+   `agent-endpoint[mcp]` = `https://witness.subethalabs.com/worker-01/mcp`). As in step 6 of the witness rollout, with
+   its own user `pocworker01`, `/var/lib/proof-of-call-worker-01` and `/etc/proof-of-call-worker-01/identity.json`
+   (0700/0600, owned by `pocworker01`), `/etc/proof-of-call-worker-01.env` from
+   `live/deploy/proof-of-call-worker-01.env.example` (`WORKER_PORT=8791`, `WORKER_BRAIN=scripted`: deterministic, no
+   model credential), and the unit `live/deploy/proof-of-call-worker-01.service`. Check: its log names the signer
+   address (= the ENS address record), the endpoint, and `listening on 127.0.0.1:8791`.
+2. **The Caddy route.** Add the `@worker01` block of `live/deploy/witness.Caddyfile`, `caddy validate`, reload. Check
+   from outside: an MCP `initialize` to `POST /worker-01/mcp` is answered by worker-01; `/worker-01/mcp/x`,
+   `/WORKER-01/MCP` and port 8791 are not reachable.
+3. **The root worker gets a delegation-capable brain.** In `/etc/proof-of-call-worker.env` of the research worker
+   (`research.subetha-agents.eth`): `WORKER_BRAIN=sub-hire` for the demo (deterministic: asks the requester to hire the
+   first child name it is allowed, once, and answers with that sub-worker's quoted claims; when no sub-hire is allowed,
+   or the hire is refused, it calls the APIs itself) — or keep `WORKER_BRAIN=anthropic-api`, whose model loop also
+   offers the `hire` action whenever the requester's terms allow one. Optional: `WORKER_CHILD_WAIT_MS` (how long the
+   worker waits for the sub-worker's result). Restart `proof-of-call-worker` at a moment with no hire running. A
+   default (non-nested) hire is unaffected: without delegated terms the `sub-hire` brain behaves like `scripted`.
+4. **Enable the nested option on `/hire`.** In `/etc/proof-of-call-live.env` (lines of
+   `live/deploy/proof-of-call-live.hire.env.example`): `HIRE_DELEGATED_ENABLED=1`,
+   `HIRE_CHILD_NAMES=worker-01.subetha-agents.eth`, optionally `HIRE_DELEGATED_NAMES` (default: `HIRE_DEFAULT_NAME`),
+   `HIRE_CHILD_MAX_CALLS` / `HIRE_CHILD_TOTAL_MAX_ATOMIC`, and `worker-01.subetha-agents.eth` in
+   `HIRE_OPERATED_NAMES`. Restart `proof-of-call-live` (no demo run or hire in progress). Check: `GET /api/hire` shows
+   `delegated.enabled: true, available: true`; a nested hire reserves the root's whole cap, and on `done` its view shows
+   the tree, the sub-worker's call verified, the root's claims citing it, and the reservation settled to the sum of the
+   ledgers (root plus `children/<childTaskId>/`).
+5. **The real nested hire from the Mac (`poc serve`).** With the toolkit set up against the witness (`poc setup …`,
+   plus `--child-names worker-01.subetha-agents.eth`), start the requester service and leave it running:
+   `poc serve` (one terminal). Then, from another terminal (or through `poc mcp` on the same data directory):
+   `poc serve submit --name research.subetha-agents.eth --task "<question>" --apis <catalogue api id> --per-call 20000
+   --total 40000 --max-calls 2 --expires-min 30 --delegated --max-children 1 --child-names worker-01.subetha-agents.eth`,
+   then `poc serve status <taskId> --wait 50` (repeat until `done` or `failed`) and `poc serve result <taskId>`; `poc audit <taskId>` re-checks the
+   whole tree. Every payment is signed by the Mac's requester with its own funding key (Base Sepolia test USDC).
+
+Rollback: `HIRE_DELEGATED_ENABLED=0` and restart the live service (nested hires already done stay readable); put the
+research worker's `WORKER_BRAIN` back; `systemctl disable --now proof-of-call-worker-01` and remove the Caddy block.
+Journals, stores and the sub-worker's key are kept.
+
 ## Known gaps
 
 - **Not deployed anywhere public yet.** It has been run on the development machine only (macOS, arm64).

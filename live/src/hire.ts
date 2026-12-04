@@ -22,11 +22,14 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 
-import { hireEns, resolveForHire, type EnsResolutionPort, type WorkerConnection } from "../../agents/requester/src/hire-ens.js";
-import { readHire, type HireApi } from "../../agents/requester/src/hire.js";
+import { BudgetTree } from "../../agents/requester/src/budget-tree.js";
+import { decideDelegatedTaskVerdict, parseDelegatedAgentAnswer } from "../../agents/requester/src/child-verdict.js";
+import { childPortsOf, ensHireSeam, hireEns, resolveForHire, type EnsResolutionPort, type WorkerConnection } from "../../agents/requester/src/hire-ens.js";
+import { readHire, rootTermsOf, type HireApi, type HireDelegation } from "../../agents/requester/src/hire.js";
 import { appendLedger, readLedger, summarize, type LedgerLine } from "../../agents/requester/src/ledger.js";
+import { loadMandate } from "../../agents/requester/src/plan-call.js";
 import type { RouterPort } from "../../agents/requester/src/router.js";
-import { decideTaskVerdict } from "../../agents/requester/src/task-verdict.js";
+import { decideTaskVerdict, recordedCalls } from "../../agents/requester/src/task-verdict.js";
 import { callDirFor, readExecution, type RequesterTransport } from "../../agents/requester/src/transport-local.js";
 import { normalizeEnsName } from "../../packages/identity/src/ens.js";
 import { AGENT_ANSWER_VERSION, answerTextFor, MANDATE_VERSION, parseMandate, sha256Hex, taskNonClaims, type AllowedApi, type HireRecord, type Mandate } from "../../packages/protocol/src/index.js";
@@ -1682,7 +1685,7 @@ export async function hireDeskFromEnv(env: Env, config: HireConfig, live: { read
     directoryConfig === undefined
       ? undefined
       : new HireDirectory({ config: directoryConfig, chain: directoryChainFromEnv(env), resolve: ens.resolve, sponsoredNames: config.sponsoredNames, operatedNames: config.operatedNames, text: { untrustedText, ensLinks } });
-  // The nested option (off by default): R1's and R2's code through one adapter. Missing code: the option says so.
+  // The nested option (off by default): R1's and R2's code through one adapter.
   const delegatedRequester = config.delegated === undefined ? undefined : await loadDelegatedRequester(live.log);
   return new HireDesk({
     config,
@@ -1698,75 +1701,51 @@ export async function hireDeskFromEnv(env: Env, config: HireConfig, live: { read
   });
 }
 
-/** R1's whole delegated answer (`delegated-answer.json`, every claim incl. those citing a child call). */
-export const DELEGATED_ANSWER_VERSION = "subetha-delegated-answer-v1";
-
 /**
- * The root worker's whole answer for the delegated verdict: R1 keeps the claims citing a sub-worker's call only in
- * `delegated-answer.json` (`worker-answer.json` holds the own claims). Returned in the `AgentAnswer` envelope R2's
- * `parseDelegatedAgentAnswer` reads; falls back to `worker-answer.json` when there is no delegated answer file.
+ * The root worker's whole answer for the delegated verdict: `worker-answer.json` only. R1 writes the FULL answer (own
+ * claims and those citing a sub-worker's call) there in delegated mode, and it is the one file the hire view
+ * (`partView`), the task verdict and the delegated audit read, so the page, the verdict and the audit judge the same
+ * claims. R1's `delegated-answer.json` copy is never read here: a missing or malformed `worker-answer.json` means no
+ * answer (`parseDelegatedAgentAnswer` refuses it and no claim is shown as backed).
  */
 export function delegatedAnswerOf(rootHome: string): unknown {
-  const whole = readJson(path.join(rootHome, "delegated-answer.json"), 128 * 1024);
-  if (isRecord(whole) && whole["version"] === DELEGATED_ANSWER_VERSION) return { ...whole, version: AGENT_ANSWER_VERSION };
   return readJson(path.join(rootHome, "worker-answer.json"), 64 * 1024);
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 /**
  * The production `DelegatedRequester`: R1's nested hire (`rootTermsOf`, `BudgetTree.open`, `ensHireSeam` +
- * `childPortsOf`, `hireEns` with `delegation`) and R2's `decideDelegatedTaskVerdict`, loaded at start. Returns
- * `undefined` (the option then refuses as `delegated_unavailable`) when that code is not in this build.
- *
- * TODO(integration, lane U): once R1 (`task/delegated-d-r1`) and R2 (`task/delegated-d-r2`) are merged into
- * `task/delegated-d`, replace the computed-specifier imports below with static imports and drop the `any` casts; the
- * call shapes are the ones in specs/delegated-d.md 3.5 and R1's `requester-mcp/src/core.ts` (`hireEns` input).
+ * `childPortsOf`, `hireEns` with `delegation`) and R2's `decideDelegatedTaskVerdict` over the root home.
  */
-export async function loadDelegatedRequester(log: (line: string) => void = () => undefined): Promise<DelegatedRequester | undefined> {
-  // Computed specifiers: this file must type-check without R1/R2 in the tree (they are other lanes' files).
-  const specifiers = {
-    hire: "../../agents/requester/src/hire.js",
-    hireEns: "../../agents/requester/src/hire-ens.js",
-    tree: "../../agents/requester/src/budget-tree.js",
-    verdict: "../../agents/requester/src/child-verdict.js",
-    taskVerdict: "../../agents/requester/src/task-verdict.js",
-    planCall: "../../agents/requester/src/plan-call.js",
-  };
-  let mods: Record<keyof typeof specifiers, any>;
-  try {
-    const entries = await Promise.all(Object.entries(specifiers).map(async ([key, spec]) => [key, await import(spec)] as const));
-    mods = Object.fromEntries(entries) as Record<keyof typeof specifiers, any>;
-  } catch {
-    log("live: hire: the nested option's requester code is not in this build; nested hires are refused");
-    return undefined;
-  }
-  const needed = [mods.hire.rootTermsOf, mods.tree.BudgetTree?.open, mods.hireEns.ensHireSeam, mods.hireEns.childPortsOf, mods.hireEns.hireEns, mods.verdict.decideDelegatedTaskVerdict, mods.verdict.parseDelegatedAgentAnswer, mods.taskVerdict.recordedCalls, mods.planCall.loadMandate];
-  if (needed.some((fn) => typeof fn !== "function")) {
-    log("live: hire: the nested option's requester code is incomplete in this build; nested hires are refused");
-    return undefined;
-  }
+export function productionDelegatedRequester(): DelegatedRequester {
   return {
     run: async (input) => {
-      const { transport: _transport, ...seamDeps } = input.deps as any;
-      const seam = mods.hireEns.ensHireSeam({ ...seamDeps, transportFor: input.transportFor, requester: input.requester, ...(input.options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.options.idleTimeoutMs }) });
-      const delegation = {
-        terms: mods.hire.rootTermsOf(input.mandate, { maxChildren: input.maxChildren, childNames: input.childNames }),
-        tree: mods.tree.BudgetTree.open(input.options.home, input.deps.now ?? Date.now),
+      const { transport: _transport, ...seamDeps } = input.deps;
+      const seam = ensHireSeam({ ...seamDeps, transportFor: input.transportFor, requester: input.requester, ...(input.options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.options.idleTimeoutMs }) });
+      const delegation: HireDelegation = {
+        terms: rootTermsOf(input.mandate, { maxChildren: input.maxChildren, childNames: input.childNames }),
+        tree: BudgetTree.open(input.options.home, input.deps.now ?? Date.now),
         allowedNames: input.childNames,
-        children: mods.hireEns.childPortsOf(seam, input.trust),
+        children: childPortsOf(seam, input.trust),
       };
-      return mods.hireEns.hireEns(input.deps, { ...input.options, delegation });
+      return hireEns(input.deps, { ...input.options, delegation });
     },
     verdict: (rootHome) => {
-      const mandate = mods.planCall.loadMandate(rootHome);
+      const mandate = loadMandate(rootHome);
       if (mandate === undefined) return undefined;
       const ledger = readLedger(path.join(rootHome, "ledger.jsonl"));
-      const parsed = mods.verdict.parseDelegatedAgentAnswer(delegatedAnswerOf(rootHome));
-      return mods.verdict.decideDelegatedTaskVerdict({ mandate, ledger, calls: mods.taskVerdict.recordedCalls(rootHome, ledger), ...(parsed.ok ? { answer: parsed.value } : {}), witness: { ensWorker: true, commonOperator: true }, rootHome });
+      const parsed = parseDelegatedAgentAnswer(delegatedAnswerOf(rootHome));
+      return decideDelegatedTaskVerdict({ mandate, ledger, calls: recordedCalls(rootHome, ledger), ...(parsed.ok ? { answer: parsed.value } : {}), witness: { ensWorker: true, commonOperator: true }, rootHome });
     },
   };
 }
-/* eslint-enable @typescript-eslint/no-explicit-any */
+
+/**
+ * Kept as the start-up seam of `hireDeskFromEnv`: R1's and R2's code is now part of this build (static imports), so
+ * this always returns the production adapter.
+ */
+export async function loadDelegatedRequester(_log: (line: string) => void = () => undefined): Promise<DelegatedRequester | undefined> {
+  return productionDelegatedRequester();
+}
 
 /** The local labelled no-call worker: the hired worker's answer and claims, with no call, judged by the same rules. */
 function localContrast(mainHome: string): Record<string, unknown> {

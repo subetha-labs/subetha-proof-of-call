@@ -13,11 +13,12 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { parseDelegatedAgentAnswer } from "../../agents/requester/src/child-verdict.js";
 import type { EnsResolutionPort } from "../../agents/requester/src/hire-ens.js";
 import { appendLedger } from "../../agents/requester/src/ledger.js";
 import { callDirFor } from "../../agents/requester/src/transport-local.js";
 import { outputGuard } from "../../live/src/guard.js";
-import { DEFAULT_INSTRUCTION, DELEGATED_ANSWER_VERSION, delegatedAnswerOf, delegatedInstructionOf, delegatedView, withoutNestedAnswerText, HireDesk, hireConfigOf, hireNoscript, ledgerFilesOf, loadDelegatedRequester, type DelegatedRequester, type DelegatedRunInput, type HireConfig } from "../../live/src/hire.js";
+import { DEFAULT_INSTRUCTION, delegatedAnswerOf, delegatedInstructionOf, delegatedView, withoutNestedAnswerText, HireDesk, hireConfigOf, hireNoscript, ledgerFilesOf, loadDelegatedRequester, type DelegatedRequester, type DelegatedRunInput, type HireConfig } from "../../live/src/hire.js";
 import { initializeBudget } from "../../live/src/limits.js";
 import { createLiveServer } from "../../live/src/server.js";
 import { LiveService } from "../../live/src/service.js";
@@ -356,13 +357,18 @@ describe("/hire nested option: rendering pieces", () => {
     expect(html).toContain("&lt;script&gt;");
   });
 
-  it("delegatedAnswerOf reads R1's whole delegated answer (child-citing claims kept) and falls back to worker-answer.json", () => {
+  it("delegatedAnswerOf reads worker-answer.json only (R1's full answer, child-citing claims kept), never delegated-answer.json", () => {
     const home = privateDir(path.join(root, "answer-home"));
-    writePrivateJson(path.join(home, "worker-answer.json"), { version: AGENT_ANSWER_VERSION, taskId: "task-x", answer: "a", claims: [] });
-    expect(delegatedAnswerOf(home)).toMatchObject({ version: AGENT_ANSWER_VERSION, claims: [] });
     const claims = [{ text: "ETH 3120.5", callNumber: 1, quote: "3120.5", childTaskId: CHILD_ID }];
-    writePrivateJson(path.join(home, "delegated-answer.json"), { version: DELEGATED_ANSWER_VERSION, taskId: "task-x", answer: "a", claims });
-    expect(delegatedAnswerOf(home)).toEqual({ version: AGENT_ANSWER_VERSION, taskId: "task-x", answer: "a", claims });
+    // Missing primary file: no answer, even when R1's copy exists (the view and the audit would have none either).
+    writePrivateJson(path.join(home, "delegated-answer.json"), { version: "subetha-delegated-answer-v1", taskId: "task-x", answer: "a", claims });
+    expect(delegatedAnswerOf(home)).toBeUndefined();
+    // Malformed primary file: returned as is, and R2's parser refuses it (nothing is shown as backed).
+    writePrivateJson(path.join(home, "worker-answer.json"), { version: "not-an-answer", claims });
+    expect(parseDelegatedAgentAnswer(delegatedAnswerOf(home)).ok).toBe(false);
+    writePrivateJson(path.join(home, "worker-answer.json"), { version: AGENT_ANSWER_VERSION, taskId: "task-x", answer: "b", claims });
+    expect(delegatedAnswerOf(home)).toEqual({ version: AGENT_ANSWER_VERSION, taskId: "task-x", answer: "b", claims });
+    expect(parseDelegatedAgentAnswer(delegatedAnswerOf(home)).ok).toBe(true);
   });
 
   it("a nested view withholds the rebuilt answer text (the worker signed delegated digests) and keeps the signature", () => {
@@ -383,12 +389,15 @@ describe("/hire nested option: rendering pieces", () => {
     expect(() => ledgerFilesOf(home)).toThrow();
   });
 
-  it("the production adapter loads only when R1's and R2's code is in the tree", async () => {
-    const here = path.dirname(fileURLToPath(import.meta.url));
-    const present = ["budget-tree.ts", "child-verdict.ts"].every((file) => existsSync(path.join(here, "..", "..", "agents", "requester", "src", file)));
+  it("the production adapter is defined (R1's and R2's code is statically part of this build)", async () => {
     const loaded = await loadDelegatedRequester();
-    if (present) expect(typeof loaded?.run).toBe("function");
-    else expect(loaded).toBeUndefined();
+    expect(loaded).toBeDefined();
+    expect(typeof loaded?.run).toBe("function");
+    expect(typeof loaded?.verdict).toBe("function");
+    // A home with no mandate has no verdict yet (read-only: nothing is written).
+    const home = privateDir(path.join(root, "no-mandate"));
+    expect(loaded?.verdict(home)).toBeUndefined();
+    expect(existsSync(path.join(home, "tree.jsonl"))).toBe(false);
   });
 
   it("the page script builds the tree with text nodes only", () => {

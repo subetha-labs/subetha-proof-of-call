@@ -29,6 +29,8 @@
 #   worker service    (127.0.0.1:8790; the ENS agent-endpoint[mcp] record)
 #     POST, GET, DELETE /worker/mcp  (rewritten to /mcp; the worker itself answers 405 to GET and DELETE, which
 #     Streamable HTTP clients expect from a server without a stream)
+#   sub-worker worker-01 (127.0.0.1:8791; worker-01's ENS agent-endpoint[mcp] record; variant D, /hire nested option)
+#     POST, GET, DELETE /worker-01/mcp  (rewritten to /mcp, as above)
 # Never routed: the Router's facts-only listener (ROUTER_PRIVATE_FACTS_PORT, 8511) and any /internal/... path, the
 # Router's other routes (/v1/routes, /v1/quotes, /x402/..., ...), the live service (8600; it has its own site).
 #
@@ -123,6 +125,21 @@ witness.subethalabs.com {
 		# The worker serves /mcp; its Host check accepts witness.subethalabs.com (the host of WORKER_ENDPOINT).
 		rewrite * /mcp
 		reverse_proxy 127.0.0.1:8790
+	}
+
+	# --- sub-worker worker-01 (variant D) ----------------------------------------------------------------------------
+	@worker01 {
+		method POST GET DELETE
+		vars_regexp {http.request.orig_uri} ^/worker-01/mcp$
+	}
+	handle @worker01 {
+		# The same worker code and limit (256 KiB, MAX_WORKER_PAYLOAD_BYTES).
+		request_body {
+			max_size 256KiB
+		}
+		# worker-01 serves /mcp; its Host check accepts witness.subethalabs.com (the host of its WORKER_ENDPOINT).
+		rewrite * /mcp
+		reverse_proxy 127.0.0.1:8791
 	}
 
 	# --- everything else ---------------------------------------------------------------------------------------------
