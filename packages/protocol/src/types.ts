@@ -251,9 +251,11 @@ export interface TaskVerdict {
     readonly totalMax: string;
     /**
      * About the submitted quotes only. `all_matched`: at least one claim and every claim's quote matched a proven
-     * response. It says nothing about the answer's text or about what a claim means: see `notChecked`.
+     * response. `none_submitted`: the worker submitted no claim at all, so nothing was compared (not the same as
+     * `none_matched`, where quotes were submitted and none matched). It says nothing about the answer's text or about
+     * what a claim means: see `notChecked`.
      */
-    readonly quotes: "all_matched" | "some_matched" | "none_matched";
+    readonly quotes: "all_matched" | "some_matched" | "none_matched" | "none_submitted";
     readonly uncheckedSentences: number;
   };
   /** What this check leaves open, stated with every verdict (the first lines of `nonClaims`). */

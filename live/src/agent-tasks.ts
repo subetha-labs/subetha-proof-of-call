@@ -889,7 +889,8 @@ export class AgentTasks {
       // `decided: false` means the requester's verdict could not be produced: the lists below are then empty and say nothing.
       decided: verdict !== undefined,
       ...(input.historyUnavailable === true ? { history: "unavailable" } : {}),
-      quotes: match(summary["quotes"], /^(all_matched|some_matched|none_matched)$/) ?? "none_matched",
+      // Without a verdict nothing was compared: that is "none submitted", never "none matched".
+      quotes: match(summary["quotes"], /^(all_matched|some_matched|none_matched|none_submitted)$/) ?? "none_submitted",
       summary: {
         paidCalls: verdict === undefined ? 0 : count(summary["paidCalls"]),
         verifiedCalls: verdict === undefined ? 0 : count(summary["verifiedCalls"]),

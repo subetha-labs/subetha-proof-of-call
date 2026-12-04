@@ -432,6 +432,9 @@ describe("what was paid is decided by the requester's ledger, after every planni
     const finished = await tool("finish", { taskId, answer: "No data.", claims: [] });
     // The history comes from the ledger: the call the tool never reported is in it, paid and not verified.
     expect(finished.value.summary).toMatchObject({ paidCalls: 1, verifiedCalls: 0, spent: "11000" });
+    // No claim was submitted: the finish result says so, and does not call it "none matched".
+    expect(finished.value.quotes).toBe("none_submitted");
+    expect(finished.value.summary.claims).toBe(0);
     expect(finished.value.calls).toEqual([expect.objectContaining({ callNumber: 1, outcome: "not_verified", paid: "11000" })]);
     expect(remaining()).toBe(String(600_000 - 11_000));
   });

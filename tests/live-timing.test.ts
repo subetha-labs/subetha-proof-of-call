@@ -93,7 +93,7 @@ describe("how long a paid run takes is measured, not assumed", () => {
     // Three measurements: the median is the middle one, whatever the order.
     expect(live.typicalPaidSeconds()).toBe(secondsOf(middle));
     expect(secondsOf(fast)).toBeLessThan(secondsOf(middle));
-    expect(live.status()).toMatchObject({ typicalPaidRunSeconds: secondsOf(middle), paidRunTakes: `about ${secondsOf(middle)} seconds on this host (the median of its recent verified runs)` });
+    expect(live.status()).toMatchObject({ typicalPaidRunSeconds: secondsOf(middle), paidRunTakes: `about ${secondsOf(middle)} seconds on this host (the median of its last few verified runs)` });
   });
 
   it("measures verified runs only: a refused run, or one without a proof, is not what a paid run takes", async () => {
@@ -135,11 +135,11 @@ describe("how long a paid run takes is measured, not assumed", () => {
     const record = await run(live, "verified");
     const typical = secondsOf(record);
     const config = testConfig(root);
-    server = createLiveServer({ config, service: live, guard: NO_GUARD, publicDir });
+    server = createLiveServer({ config, service: live, guard: NO_GUARD, publicDir, advertiseAgentTasks: true });
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const guide = await (await fetch(`${base}/llms.txt`)).text();
-    expect(guide).toContain(`about ${typical} seconds on this host (the median of its recent verified runs)`);
+    expect(guide).toContain(`about ${typical} seconds on this host (the median of its last few verified runs)`);
     expect(guide).toContain(`one paid call takes about ${typical} seconds on this host`);
     expect(guide).toContain(`a task of 2 calls about ${2 * typical} seconds and one of 3 about ${3 * typical} seconds`);
     expect(guide).not.toMatch(/about 20 seconds|takes about 20/);

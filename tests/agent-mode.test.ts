@@ -252,7 +252,8 @@ describe("a worker whose answer is not what the APIs said", () => {
     const verdict = await runTask(brain);
     expect(outcome).toMatchObject({ ok: false, reason: "session:executor_session_failed", callNumber: 1 });
     expect(verdict.calls.map((call) => [call.verified, call.unverifiedReason])).toEqual([[false, "no_result"]]);
-    expect(verdict.summary.quotes).toBe("none_matched");
+    // The worker submitted no claim: nothing was compared, which is not "none matched".
+    expect(verdict.summary.quotes).toBe("none_submitted");
   });
 
   it("claims of a different task's answer are ignored", () => {
@@ -542,7 +543,7 @@ describe("a language model as the worker's brain (one JSON action per turn)", ()
     expect(model.prompts.length).toBeLessThanOrEqual(6);
     expect(verdict.calls.length).toBeLessThanOrEqual(3);
     expect(world.router.counts.sign).toBeLessThanOrEqual(3);
-    expect(verdict.summary.quotes).toBe("none_matched");
+    expect(verdict.summary.quotes).toBe("none_submitted");
     expect(model.prompts.at(-1)!.includes("last turn")).toBe(true);
   });
 

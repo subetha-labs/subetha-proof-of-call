@@ -42,7 +42,8 @@ form, .box, .panel, #run, .recent li { background: var(--surface); border: 1px s
 form { padding: 22px 24px; }
 .panel { padding: 16px 20px; }
 .panel p { margin: 0 0 10px; }
-fieldset { border: 0; margin: 0 0 18px; padding: 0; }
+fieldset { border: 0; margin: 0 0 18px; padding: 0; min-width: 0; }
+.choice span { min-width: 0; overflow-wrap: anywhere; }
 legend { font-weight: 650; margin-bottom: 8px; padding: 0; }
 .optional { font-weight: 400; color: var(--muted); }
 .choice { display: flex; gap: 10px; align-items: flex-start; padding: 11px 13px; margin: 0 0 8px; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; background: #fffefb; }

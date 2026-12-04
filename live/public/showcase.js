@@ -64,6 +64,28 @@
     return s.claims === 0 ? "The worker submitted no quote: nothing in the answer was compared with a proven API response" : "None of the submitted quotes matched a proven API response";
   }
 
+  // Where `needle` first stands in `haystack` as a whole token at or after `from`, or -1. The same rule as the
+  // requester's verdict (agents/requester/src/task-verdict.ts, tokenAt): the character before is not a letter, a
+  // digit, a dot or a sign; the character after is not a letter or a digit and does not continue a decimal. So
+  // 1550 is not marked in 1550.7, 1.21 not in -1.21, hello not in helloworld. A test compares the two functions.
+  /* tokenAt:start */
+  function tokenAt(haystack, needle, from) {
+    if (needle.length === 0) return -1;
+    for (var start = from; ; ) {
+      var at = haystack.indexOf(needle, start);
+      if (at === -1) return -1;
+      var before = at === 0 ? "" : haystack.charAt(at - 1);
+      var after = haystack.charAt(at + needle.length);
+      var next = haystack.charAt(at + needle.length + 1);
+      var startsWithSign = needle.charAt(0) === "-" || needle.charAt(0) === "+";
+      var beforeOk = before === "" || !(startsWithSign ? /[A-Za-z0-9.]/ : /[A-Za-z0-9.+-]/).test(before);
+      var afterOk = after === "" || (!/[A-Za-z0-9]/.test(after) && !(after === "." && /[0-9]/.test(next)));
+      if (beforeOk && afterOk) return at;
+      start = at + 1;
+    }
+  }
+  /* tokenAt:end */
+
   // ---- 1. The pair ---------------------------------------------------------------------------------------------
   var a = record("pairVerified");
   var b = record("pairNoProof");
@@ -77,9 +99,13 @@
     var marks = el("div", "marks");
     add(marks, mark("paid", "Payment recorded"), call.verified ? mark("call", "Call verified") : mark("unverified", "Call not verified"));
     add(target, marks);
-    add(target, el("p", "evidence-head", call.verified
+    var head = el("p", "evidence-head", call.verified
       ? "The worker returned a proof bundle. The Router's Verifier had witnessed the call, and the requester decrypted the response itself."
-      : "No proof bundle. The worker returned nothing that shows the API was called, so the call stays unverified."));
+      : "No proof bundle. The worker returned nothing that shows the API was called, so the call stays unverified.");
+    // Focus goes here when the evidence is revealed, so that Tab continues into the links of the two panels.
+    head.tabIndex = -1;
+    head.id = target.id + "-head";
+    add(target, head);
     var rows = el("div", "rows");
     add(rows,
       row("API named in the mandate", el("code", null, apiText(call.api))),
@@ -107,6 +133,13 @@
     byId("reveal-claim").hidden = !open;
     revealButton.setAttribute("aria-expanded", open ? "true" : "false");
     revealButton.textContent = open ? "Hide the evidence" : "Reveal the evidence";
+    // Say what appeared, and put the keyboard where it appeared: the panels stand before this button in the page,
+    // so without this a forward Tab would skip their links. Hiding the evidence brings the focus back to the button.
+    byId("reveal-status").textContent = open
+      ? "Evidence revealed. Worker A: payment recorded, call verified. Worker B: payment recorded, call not verified."
+      : "Evidence hidden.";
+    if (open) byId("pair-a-evidence-head").focus({ preventScroll: true });
+    else revealButton.focus({ preventScroll: true });
   });
 
   // ---- 2. Inspect a quoted value -------------------------------------------------------------------------------
@@ -130,13 +163,12 @@
       if (taken[index] || claim.status !== "backed") return;
       var from = 0;
       while (true) {
-        var at = sentence.indexOf(claim.quote, from);
+        // A quote is marked only as a whole value, by the verdict's own rule (tokenAt below).
+        var at = tokenAt(sentence, claim.quote, from);
         if (at === -1) return;
         var end = at + claim.quote.length;
         var clash = ranges.some(function (r) { return at < r.end && end > r.at; });
-        // A quote is a whole value: not the tail or the head of a longer number.
-        var whole = !/[0-9.]/.test(sentence.charAt(at - 1) || " ") && !/[0-9]/.test(sentence.charAt(end) || " ");
-        if (!clash && whole) { ranges.push({ at: at, end: end, index: index }); taken[index] = true; return; }
+        if (!clash) { ranges.push({ at: at, end: end, index: index }); taken[index] = true; return; }
         from = at + 1;
       }
     });
@@ -309,9 +341,11 @@
   // ---- 4. Try it, boundaries -------------------------------------------------------------------------------------
   byId("fresh-link").href = body.getAttribute("data-fresh-run-href") || "./";
   var origin = body.getAttribute("data-mcp-origin") || window.location.origin;
-  byId("mcp-command").textContent = "claude mcp add --transport http proof-of-call " + origin + "/mcp";
+  // The parts about a connected agent are absent when the service runs without agent tasks: each is used only if present.
+  if (byId("mcp-command")) byId("mcp-command").textContent = "claude mcp add --transport http proof-of-call " + origin + "/mcp";
   function copier(buttonId, sourceId) {
     var button = byId(buttonId);
+    if (!button || !byId(sourceId)) return;
     button.addEventListener("click", function () {
       var text = byId(sourceId).textContent;
       var done = function () { button.textContent = "Copied"; setTimeout(function () { button.textContent = "Copy"; }, 1600); };
@@ -320,9 +354,9 @@
   }
   copier("copy-mcp", "mcp-command");
   copier("copy-prompt", "mcp-prompt");
-  byId("refused-link").href = reportHref(refused);
+  if (byId("refused-link")) byId("refused-link").href = reportHref(refused);
   var flagged = (task.annotations || [])[0];
-  byId("misleading-value").textContent = flagged ? task.verdict.claims[flagged.claimIndex].quote : "the value";
+  if (byId("misleading-value")) byId("misleading-value").textContent = flagged ? task.verdict.claims[flagged.claimIndex].quote : "the value";
 
   // Links can open the page in a given state: ?reveal=1 shows the evidence, ?value=1550.7 selects that quoted value.
   var params = new URLSearchParams(window.location.search);

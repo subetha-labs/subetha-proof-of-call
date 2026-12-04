@@ -65,6 +65,9 @@ footer{margin-top:40px;color:var(--ink3);font-size:15px}
 .key{font-size:14px;color:var(--ink3);margin:14px 0 0;display:flex;gap:8px 18px;flex-wrap:wrap;align-items:center}
 .key i{display:inline-block;width:22px;border-bottom:3px solid var(--quote);margin-right:6px;vertical-align:middle}
 .key i.plain{border-bottom:2px dashed var(--ink3)}
+.recorded{border:2px solid var(--ink);border-radius:4px;background:var(--surface);padding:14px 18px;margin:26px 0 0}
+.recorded p{margin:0;color:var(--ink2);font-size:.94em}
+.recorded .recorded-head{font-family:var(--mono);font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);margin-bottom:6px}
 .task{font-family:var(--serif);font-size:22px;line-height:1.45;margin:0 0 10px;font-style:italic}
 .grade{font-family:var(--serif);font-size:28px;font-weight:600;line-height:1.2;margin:0 0 6px}
 .limits{border:1px solid var(--warn);border-left-width:5px;background:var(--warn-tint);border-radius:4px;padding:14px 18px;margin:18px 0}
@@ -96,6 +99,7 @@ footer{margin-top:40px;color:var(--ink3);font-size:15px}
 <h1>The requester's record of a task</h1>
 <p class="sub">A requester agent gave a worker agent a task, a set of paid APIs it may use and a budget. This is the worker's answer, and what the requester's own record shows about it. Task <code>showcase-pair-called-090220</code>.</p>
 </header>
+<div class="recorded" role="note"><p class="recorded-head">Recorded controlled demonstration · 2026-12-04 09:02 UTC · Base Sepolia testnet · scripted worker; not live.</p><p>One half of a controlled pair. The worker made the paid call under the Verifier and returned the proof bundle. The other half (pair-no-proof-bundle) hands in the same answer text without a proof bundle. The wording of the answer is fixed for the demonstration; the values are those of this run.</p></div>
 
 <h2>The answer, and which of its quotes matched</h2>
 <div class="panel">

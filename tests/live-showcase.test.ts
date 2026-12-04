@@ -2,8 +2,9 @@
  * The presentation as served: the showcase is the front page, the run form lives at /run, the pinned records are
  * served read-only, and every page speaks the same visual language (three marks with fixed meanings, no green).
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -11,13 +12,14 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { markAnswer, renderTaskReport } from "../agents/requester/src/task-report.js";
-import { STYLE } from "../agents/requester/src/report.js";
+import { markAnswer, RECORDED_BANNER, renderTaskReport } from "../agents/requester/src/task-report.js";
+import { decideTaskVerdict, tokenAt } from "../agents/requester/src/task-verdict.js";
+import { escapeHtml, STYLE } from "../agents/requester/src/report.js";
 import { outputGuard } from "../live/src/guard.js";
-import { AGENT_PROMPT, apiDoc, llmsTxt, PINNED } from "../live/src/guide.js";
+import { AGENT_PROMPT, AGENT_ROLE, agentParts, apiDoc, CHATGPT_NOTE, llmsTxt, PINNED, WITNESS_CLAIM } from "../live/src/guide.js";
 import { initializeBudget } from "../live/src/limits.js";
-import { createLiveServer, loadPinnedRecords, SHOWCASE_BODY_FILE, showcaseBodyServed } from "../live/src/server.js";
-import { LiveService } from "../live/src/service.js";
+import { createLiveServer, loadPinnedRecords, localOriginOf, SHOWCASE_BODY_FILE, SHOWCASE_LINKS, showcaseBodyServed, withoutAgentParts } from "../live/src/server.js";
+import { LiveService, RECENT_PAID_RUNS } from "../live/src/service.js";
 import type { ShowcaseRecord } from "../showcase/tools/record.js";
 import { CANARY } from "./fakes.js";
 import { doubles, testConfig, type Clock } from "./live-doubles.js";
@@ -30,11 +32,12 @@ let server: Server;
 let base: string;
 let live: LiveService;
 
-async function boot(overrides: Parameters<typeof testConfig>[1] = {}, showcaseDir?: string): Promise<void> {
-  const fake = doubles(clock);
+let fake: ReturnType<typeof doubles>;
+async function boot(overrides: Parameters<typeof testConfig>[1] = {}, showcaseDir?: string, forbidden: readonly string[] = [], advertiseAgentTasks: boolean | "as-in-service" = true): Promise<void> {
+  fake = doubles(clock);
   const config = testConfig(root, overrides);
   live = new LiveService({ config, steps: fake.steps, now: () => clock.ms, sleep: async (ms) => void (clock.ms += ms) });
-  server = createLiveServer({ config, service: live, guard: outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken]), publicDir, ...(showcaseDir === undefined ? {} : { showcaseDir }) });
+  server = createLiveServer({ config, service: live, guard: outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken, ...forbidden]), publicDir, ...(showcaseDir === undefined ? {} : { showcaseDir }), ...(advertiseAgentTasks === "as-in-service" ? {} : { advertiseAgentTasks }) });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
@@ -290,4 +293,375 @@ describe("the guides start with the story and name the records and the experimen
     for (const slug of Object.values(PINNED)) expect([slug, (await get(`/showcase/${slug}/report`)).status]).toEqual([slug, 200]);
     expect(llmsTxt(testConfig(root), "http://127.0.0.1:1")).toContain("http://127.0.0.1:1/showcase/");
   });
+});
+
+describe("a service without agent tasks does not offer them", () => {
+  it("no page and no guide names the MCP endpoint or 'Connect your agent' when the service has no agent tasks", async () => {
+    // As main.ts builds the server with LIVE_AGENT_TASKS=0: no `tasks`, and nothing said about advertising.
+    await boot({}, undefined, [], "as-in-service");
+    expect((await fetch(`${base}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(404);
+    const front = await (await get("/")).text();
+    const run = await (await get("/run")).text();
+    const guide = await (await get("/llms.txt")).text();
+    const api = JSON.stringify(await (await get("/api")).json());
+    for (const [name, text] of [["front", front], ["run", run], ["guide", guide], ["api", api]] as const) {
+      for (const phrase of ["/mcp", "claude mcp add", "Connect your agent", "Bring your own agent", "bringYourOwnAgent", "call_paid_api", "start_task", "proof-of-call tools"]) expect([name, phrase, text.includes(phrase)]).toEqual([name, phrase, false]);
+    }
+    // What does not depend on agent tasks is still there: the recorded pair, the fresh run, the free boundary test.
+    expect(front).toContain("Reveal the evidence");
+    expect(front).toContain('href="/run"');
+    expect(guide).toContain("## The 30-second story");
+    expect(guide).toContain("(Connecting your own agent is switched off on this service.)");
+    expect(guide).toContain("## Test the boundaries");
+    expect(guide).toContain('"askHost":"api.coingecko.com"');
+    expect(guide).toContain("Per address: 100 paid runs an hour");
+    expect(guide).not.toMatch(/\[\[\/?(no)?agent\]\]/);
+    expect((JSON.parse(api) as { testTheBoundaries: unknown[]; timing: Record<string, unknown> }).testTheBoundaries).toHaveLength(1);
+    expect((JSON.parse(api) as { timing: Record<string, unknown> }).timing).not.toHaveProperty("agentTask");
+  });
+
+  it("with agent tasks, the same pages and guides do offer them, and no marker is left in the text", async () => {
+    await boot();
+    const guide = await (await get("/llms.txt")).text();
+    expect(guide).toContain("## Bring your own agent (MCP)");
+    expect(guide).toContain("Per address: 100 paid runs or agent tasks an hour");
+    expect(guide).not.toMatch(/\[\[\/?(no)?agent\]\]/);
+    expect(guide).not.toContain("switched off on this service");
+    expect(await (await get("/")).text()).toContain("Connect your agent");
+    expect(agentParts("a\n[[agent]]\nx\n[[/agent]]\n[[noagent]]\ny\n[[/noagent]]\nb\n", true)).toBe("a\nx\nb\n");
+    expect(agentParts("a\n[[agent]]\nx\n[[/agent]]\n[[noagent]]\ny\n[[/noagent]]\nb\n", false)).toBe("a\ny\nb\n");
+    expect(withoutAgentParts("a<!--agent:start-->x<!--agent:end-->b<!--agent:start-->y\n<!--agent:end-->c")).toBe("abc");
+  });
+
+  it("says honestly which clients were tried", async () => {
+    await boot();
+    const guide = await (await get("/llms.txt")).text();
+    expect(CHATGPT_NOTE).toBe("Not tested. On the account we looked at, Settings showed no way to add a custom MCP server; it likely needs developer mode.");
+    expect(guide).toContain(CHATGPT_NOTE);
+    expect(guide).toContain("Steps as in Anthropic's help article; not run by us.");
+    const run = await (await get("/run")).text();
+    expect(run).toContain("it likely needs developer mode");
+    expect(run).toContain("not run by us");
+    expect(await (await get("/")).text()).toContain("it likely needs developer mode");
+  });
+});
+
+describe("the measured duration follows the host as it is now", () => {
+  it("is the median of the last few verified runs only: older, slower runs drop out", async () => {
+    await boot();
+    expect(RECENT_PAID_RUNS).toBe(5);
+    expect(live.typicalPaidSeconds()).toBeUndefined();
+    for (let index = 0; index < 8; index += 1) live.notePaidDuration(72_000);
+    expect(live.typicalPaidSeconds()).toBe(72);
+    // The host got faster: after as many fast runs as the window holds, the old figure is gone entirely.
+    for (let index = 0; index < 2; index += 1) live.notePaidDuration(26_000);
+    expect(live.typicalPaidSeconds()).toBe(72);
+    live.notePaidDuration(26_000);
+    expect(live.typicalPaidSeconds()).toBe(26);
+    for (let index = 0; index < 2; index += 1) live.notePaidDuration(24_000);
+    expect(live.typicalPaidSeconds()).toBe(26);
+    expect(await (await get("/llms.txt")).text()).toContain("about 26 seconds on this host (the median of its last few verified runs)");
+  });
+});
+
+describe("a task without any claim", () => {
+  const record = JSON.parse(readFileSync(path.join(repo, "showcase", PINNED.pairVerified, "record.json"), "utf8")) as ShowcaseRecord;
+
+  it("is 'none submitted', not 'none matched', in the verdict and in the report headline", () => {
+    const call = record.verdict.calls[0]!;
+    const calls = [{ callNumber: call.callNumber, api: call.api, paymentId: "pay-1", total: call.total, verified: true, unverifiedReason: null, response: Buffer.from(record.responses[0]!.text, "utf8") }];
+    const answerOf = (answer: string, claims: { text: string; callNumber: number; quote: string }[]) => ({ version: "subetha-agent-answer-v1" as const, taskId: record.mandate.taskId, answer, claims });
+    const none = decideTaskVerdict({ mandate: record.mandate, ledger: [], calls, answer: answerOf("ETH is fine.", []) });
+    expect(none.summary.quotes).toBe("none_submitted");
+    expect(none.summary.claims).toBe(0);
+    const html = renderTaskReport({ mandate: record.mandate, verdict: none, instruction: "x", trace: [] });
+    expect(html).toContain("The worker submitted no quote: nothing in the answer was compared with a proven API response");
+    expect(html).not.toContain("None of the submitted quotes matched");
+    // No answer at all is the same case: nothing was submitted.
+    expect(decideTaskVerdict({ mandate: record.mandate, ledger: [], calls }).summary.quotes).toBe("none_submitted");
+    // Quotes submitted and none matching stays its own case.
+    const wrong = decideTaskVerdict({ mandate: record.mandate, ledger: [], calls, answer: answerOf("ETH is 9999.99.", [{ text: "ETH is 9999.99", callNumber: call.callNumber, quote: "9999.99" }]) });
+    expect(wrong.summary.quotes).toBe("none_matched");
+    expect(renderTaskReport({ mandate: record.mandate, verdict: wrong, instruction: "x", trace: [] })).toContain("None of the submitted quotes matched a proven API response");
+  });
+});
+
+describe("a mark never covers part of a longer value (the verdict's own token rule)", () => {
+  const base1 = JSON.parse(readFileSync(path.join(repo, "showcase", PINNED.inspect, "record.json"), "utf8")) as ShowcaseRecord;
+  const claim = base1.verdict.claims[0]!;
+  const withAnswer = (text: string, quote: string, unchecked: string[]) => ({ ...base1.verdict, answer: { present: true, text }, claims: [{ ...claim, quote }], uncheckedSentences: unchecked });
+
+  it("decimal continuation, sign and word boundaries: nothing partial is marked, and such a sentence keeps its not-checked underline", () => {
+    for (const [text, quote] of [["ETH is at 1550.7 today.", "1550"], ["The change is -1.21 percent.", "1.21"], ["It said helloworld to me.", "hello"], ["Price 11550.7 now.", "1550.7"], ["Version 1550.75 now.", "1550.7"]] as const) {
+      const marked = markAnswer(text, withAnswer(text, quote, [text]));
+      expect([quote, marked.includes('class="q"')]).toEqual([quote, false]);
+      expect(marked).toBe(`<span class="unq">${text}</span>`);
+    }
+    // A whole value is marked, also at the end of a sentence, in brackets and with its own sign.
+    expect(markAnswer("ETH is at 1550.7.", withAnswer("ETH is at 1550.7.", "1550.7", []))).toBe('ETH is at <a class="q" href="#claim-1">1550.7</a>.');
+    expect(markAnswer("Change (-1.21) percent", withAnswer("Change (-1.21) percent", "-1.21", []))).toBe('Change (<a class="q" href="#claim-1">-1.21</a>) percent');
+    expect(markAnswer("Say hello, world", withAnswer("Say hello, world", "hello", []))).toBe('Say <a class="q" href="#claim-1">hello</a>, world');
+    // The first occurrence is partial, a later one is whole: the later one is marked.
+    expect(markAnswer("1550.75 and 1550.7", withAnswer("1550.75 and 1550.7", "1550.7", []))).toBe('1550.75 and <a class="q" href="#claim-1">1550.7</a>');
+  });
+
+  it("the page's script uses the same rule as the verdict, case by case", () => {
+    const script = readFileSync(path.join(publicDir, "showcase.js"), "utf8");
+    const source = /\/\* tokenAt:start \*\/([\s\S]*?)\/\* tokenAt:end \*\//.exec(script);
+    expect(source).not.toBeNull();
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const pageTokenAt = new Function(`${source![1]!}; return tokenAt;`)() as (haystack: string, needle: string, from: number) => number;
+    const cases: [string, string][] = [["1550.7", "1550"], ["-1.21", "1.21"], ["helloworld", "hello"], ["x 1550.7.", "1550.7"], ["(-1.21)", "-1.21"], ["11550.7", "1550.7"], ["a1.5", "1.5"], ["1.5b", "1.5"], ["+0.17 percent", "0.17"], ["+0.17 percent", "+0.17"], ["v1.2.3", "1.2"], ["is 67.042, then", "67.042"], ["", "x"], ["abc", ""], ["1550.75 and 1550.7", "1550.7"]];
+    for (const [haystack, needle] of cases) expect([haystack, needle, pageTokenAt(haystack, needle, 0)]).toEqual([haystack, needle, tokenAt(haystack, needle, 0)]);
+    expect(pageTokenAt("1550.7", "1550", 0)).toBe(-1);
+    expect(pageTokenAt("-1.21", "1.21", 0)).toBe(-1);
+    expect(pageTokenAt("helloworld", "hello", 0)).toBe(-1);
+    // The old, weaker test of the neighbours is gone from the script.
+    expect(script).not.toContain("var whole = !/");
+  });
+});
+
+describe("a pinned report says that it is a recording", () => {
+  it("every served pinned report opens with the banner and the record's note, before the answer", async () => {
+    await boot();
+    for (const slug of Object.values(PINNED)) {
+      const record = JSON.parse(readFileSync(path.join(repo, "showcase", slug, "record.json"), "utf8")) as ShowcaseRecord;
+      const html = await (await get(`/showcase/${slug}/report`)).text();
+      const when = `${record.recordedAt.slice(0, 10)} ${record.recordedAt.slice(11, 16)} UTC`;
+      const banner = RECORDED_BANNER(when);
+      expect(banner).toBe(`Recorded controlled demonstration · ${when} · Base Sepolia testnet · scripted worker; not live.`);
+      expect([slug, html.includes(banner)]).toEqual([slug, true]);
+      expect([slug, html.includes(escapeHtml(record.note))]).toEqual([slug, true]);
+      expect(html.indexOf(banner)).toBeLessThan(html.indexOf("The answer, and which of its quotes matched"));
+    }
+    const pair = await (await get(`/showcase/${PINNED.pairNoProof}/report`)).text();
+    expect(pair).toContain("word for word");
+    expect(await (await get(`/showcase/${PINNED.inspect}/report`)).text()).toContain("false on purpose");
+  });
+
+  it("the note is escaped, and a report of a live task has no such banner", () => {
+    const record = JSON.parse(readFileSync(path.join(repo, "showcase", PINNED.pairVerified, "record.json"), "utf8")) as ShowcaseRecord;
+    const input = { mandate: record.mandate, verdict: record.verdict, instruction: record.instruction, trace: record.trace };
+    const noted = renderTaskReport({ ...input, recorded: { at: record.recordedAt, note: 'A <b>note</b> & "more"' } });
+    expect(noted).toContain("A &lt;b&gt;note&lt;/b&gt; &amp; &quot;more&quot;");
+    expect(noted).not.toContain("<b>note</b>");
+    expect(renderTaskReport(input)).not.toContain("Recorded controlled demonstration");
+  });
+});
+
+describe("who executes the calls of a connected agent, and what a verified call establishes", () => {
+  it("the page, the run page, the guides and the documents say it the same way", async () => {
+    await boot();
+    const front = await (await get("/")).text();
+    const run = await (await get("/run")).text();
+    const guide = await (await get("/llms.txt")).text();
+    const api = JSON.stringify(await (await get("/api")).json());
+    expect(AGENT_ROLE).toBe("Your agent selects APIs and submits its answer. This service approves, pays for and executes the calls on its behalf.");
+    expect(WITNESS_CLAIM).toBe("The requester checks whether the named API call was witnessed; this does not establish who ran it.");
+    for (const text of [front, run, guide, api]) expect(text).toContain(AGENT_ROLE);
+    expect(guide).toContain(WITNESS_CLAIM);
+    const docs = `${readFileSync(path.join(repo, "README.md"), "utf8")}\n${readFileSync(path.join(repo, "live", "README.md"), "utf8")}\n${readFileSync(path.join(repo, "live", "DEPLOY.md"), "utf8")}`;
+    for (const text of [front, run, guide, api, docs]) {
+      expect(text).not.toMatch(/really called that API|can tell whether the\s+worker/);
+      expect(text).not.toMatch(/[Yy]our (own )?(model|agent) (plays|can be|be) the worker/);
+    }
+  });
+});
+
+describe("the page works before its script runs", () => {
+  it("the served HTML itself links the run form and the recorded refusal", async () => {
+    await boot();
+    const html = await (await get("/")).text();
+    expect(html).toContain('<a class="primary" id="fresh-link" href="/run">Run a fresh API call</a>');
+    expect(html).toContain('<a id="refused-link" href="/showcase/refused-before-payment/report">');
+    expect(html).not.toContain('id="fresh-link" href="./"');
+    expect(html).not.toContain('id="refused-link" href="#"');
+    expect(html).toContain('<a href="llms.txt">');
+    for (const [inFile] of SHOWCASE_LINKS) expect(readFileSync(path.join(publicDir, "showcase.html"), "utf8")).toContain(inFile);
+    expect((await get("/showcase/refused-before-payment/report")).status).toBe(200);
+  });
+});
+
+describe("the showcase only reads", () => {
+  const budgetFile = (): string => readFileSync(path.join(root, "budget.json"), "utf8");
+  const raw = (route: string, headers: Record<string, string>, method = "GET"): Promise<{ status: number; body: string }> =>
+    new Promise((resolve, reject) => {
+      const address = server.address() as AddressInfo;
+      const request = httpRequest({ host: "127.0.0.1", port: address.port, path: route, method, headers }, (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => (body += chunk));
+        response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+      });
+      request.on("error", reject);
+      request.end();
+    });
+
+  it("GET and HEAD on the showcase leave the budget, the runs and the tools untouched", async () => {
+    await boot();
+    const before = { budget: budgetFile(), status: JSON.stringify(live.status()), runs: live.list(30).length, trace: fake.trace.names.length, offline: fake.offline.calls };
+    for (const route of ["/", "/showcase", "/showcase.css", "/showcase.js", "/showcase-data.js", ...Object.values(PINNED).flatMap((slug) => [`/showcase/${slug}`, `/showcase/${slug}/report`])]) {
+      for (const method of ["GET", "HEAD"]) expect([route, method, (await fetch(`${base}${route}`, { method })).status]).toEqual([route, method, 200]);
+    }
+    await live.idle();
+    expect({ budget: budgetFile(), status: JSON.stringify(live.status()), runs: live.list(30).length, trace: fake.trace.names.length, offline: fake.offline.calls }).toEqual(before);
+  });
+
+  it("what is served was read at start: changing or adding pinned files afterwards changes nothing", async () => {
+    const dir = path.join(root, "pinned");
+    mkdirSync(path.join(dir, "one"), { recursive: true });
+    writeFileSync(path.join(dir, "one", "record.json"), JSON.stringify({ slug: "one", v: 1 }));
+    writeFileSync(path.join(dir, "one", "report.html"), "<!doctype html><title>first</title>");
+    await boot({}, dir);
+    const json = await (await get("/showcase/one")).text();
+    const report = await (await get("/showcase/one/report")).text();
+    writeFileSync(path.join(dir, "one", "record.json"), JSON.stringify({ slug: "one", v: 2 }));
+    writeFileSync(path.join(dir, "one", "report.html"), "<!doctype html><title>second</title>");
+    mkdirSync(path.join(dir, "two"), { recursive: true });
+    writeFileSync(path.join(dir, "two", "record.json"), JSON.stringify({ slug: "two" }));
+    writeFileSync(path.join(dir, "two", "report.html"), "x");
+    expect(await (await get("/showcase/one")).text()).toBe(json);
+    expect(await (await get("/showcase/one/report")).text()).toBe(report);
+    expect((await get("/showcase/two")).status).toBe(404);
+    expect(((await (await get("/showcase")).json()) as { records: unknown[] }).records).toHaveLength(1);
+  });
+
+  it("a Host or X-Forwarded-Host chosen by the sender reaches neither the page nor a command of the guide", async () => {
+    await boot();
+    for (const headers of [{ host: "evil.example.com" }, { host: "evil.example.com:8080" }, { host: `127.0.0.1:${(server.address() as AddressInfo).port}`, "x-forwarded-host": "evil.example.com" }, { host: 'x"><script>alert(1)</script>' }]) {
+      const guide = await raw("/llms.txt", headers);
+      expect(guide.status).toBe(200);
+      expect(guide.body).not.toContain("evil.example.com");
+      expect(guide.body).not.toContain("<script>");
+      const page = await raw("/", headers);
+      expect(page.body).not.toContain("evil.example.com");
+      expect(page.body).toContain('data-mcp-origin=""');
+      expect((await raw("/api", headers)).body).not.toContain("evil.example.com");
+    }
+    // No public origin configured and a foreign Host: the commands carry a placeholder, not that name.
+    const foreign = await raw("/llms.txt", { host: "evil.example.com" });
+    expect(foreign.body).toContain("claude mcp add --transport http proof-of-call <this site's address>/mcp");
+    expect(foreign.body).toContain("curl -s -X POST <this site's address>/api/runs");
+    // Asked for under this machine's own address, the commands can be copied as they are.
+    const local = await raw("/llms.txt", { host: "127.0.0.1:8612" });
+    expect(local.body).toContain("claude mcp add --transport http proof-of-call http://127.0.0.1:8612/mcp");
+    expect(localOriginOf("localhost:3000")).toBe("http://localhost:3000");
+    for (const host of [undefined, "evil.example.com", "127.0.0.1.evil.example.com", "127.0.0.1:80@evil", "localhost.evil.example.com", ""]) expect([host, localOriginOf(host)]).toEqual([host, undefined]);
+  });
+
+  it("with a configured public origin, that origin is the one in the page and in the guide whatever the Host says", async () => {
+    await boot({ publicOrigin: "https://demo.example.org" });
+    const guide = await raw("/llms.txt", { host: "evil.example.com" });
+    expect(guide.body).toContain("claude mcp add --transport http proof-of-call https://demo.example.org/mcp");
+    expect(guide.body).not.toContain("evil.example.com");
+    expect((await raw("/", { host: "evil.example.com" })).body).toContain('data-mcp-origin="https://demo.example.org"');
+  });
+
+  it("pinned JSON, pinned reports and the page's data go through the output guard like everything else", async () => {
+    const record = JSON.parse(readFileSync(path.join(repo, "showcase", PINNED.pairVerified, "record.json"), "utf8")) as ShowcaseRecord;
+    // Pretend a value that is in the pinned record were one this service must never send.
+    await boot({}, undefined, [record.verdict.taskId]);
+    for (const route of [`/showcase/${PINNED.pairVerified}`, `/showcase/${PINNED.pairVerified}/report`, "/showcase-data.js"]) {
+      const answer = await get(route);
+      expect([route, answer.status]).toEqual([route, 500]);
+      const body = await answer.text();
+      expect(body).toContain("withheld");
+      expect(body).not.toContain(record.verdict.taskId);
+    }
+    // A record that does not hold the value is still served.
+    expect((await get(`/showcase/${PINNED.refused}`)).status).toBe(200);
+  });
+});
+
+const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+/**
+ * Browser checks, in headless Chrome when it is installed. Chrome is given one harness page from a small relay in
+ * front of the service (same origin, so the harness can look into the frames it opens); each frame is 320 px wide.
+ * The harness writes what it measured into the page, and the test reads the dumped DOM.
+ */
+describe.skipIf(!existsSync(CHROME))("in a browser: keyboard after the reveal, inspection controls, and no overflow at 320 px", () => {
+  let relay: Server;
+  afterEach(async () => {
+    if (relay?.listening === true) await new Promise<void>((resolve) => relay.close(() => resolve()));
+  });
+
+  const HARNESS = `<!doctype html><meta charset="utf-8"><title>harness</title><body>
+<iframe id="front" width="320" height="700" src="/?still=1"></iframe>
+<iframe id="task" width="320" height="700" src="/showcase/two-calls-quotes/report"></iframe>
+<iframe id="single" width="320" height="700" src="/__evidence-report"></iframe>
+<iframe id="run" width="320" height="700" src="/run"></iframe>
+<pre id="out"></pre>
+<script>
+function widthOf(id) { var d = document.getElementById(id).contentDocument; var wide = []; d.querySelectorAll("*").forEach(function (n) { var r = n.getBoundingClientRect(); var hidden = n.className === "sr-only"; if (!hidden && ((r.right > 321 && r.width > 0) || n.scrollWidth > n.clientWidth + 2 && n.clientWidth > 0 && r.left + n.scrollWidth > 321)) wide.push(n.tagName + "." + n.className + "#" + n.id + ":" + n.scrollWidth + "/" + n.clientWidth); }); return { scroll: d.documentElement.scrollWidth, client: d.documentElement.clientWidth, wide: wide.slice(0, 8) }; }
+function tabbable(d) { return Array.prototype.filter.call(d.querySelectorAll("a[href], button, [tabindex]"), function (n) { return n.tabIndex >= 0 && n.getClientRects().length > 0; }); }
+window.addEventListener("load", function () { setTimeout(function () {
+  var out = {};
+  var d = document.getElementById("front").contentDocument;
+  var button = d.getElementById("reveal");
+  out.before = { expanded: button.getAttribute("aria-expanded"), evidenceHidden: d.getElementById("pair-a-evidence").hidden };
+  button.focus(); button.click();
+  var active = d.activeElement;
+  var order = tabbable(d);
+  // The next stops of Tab after the focused (not itself tabbable) heading: the tabbable elements that follow it in the page.
+  var after = order.filter(function (n) { return active.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING; });
+  out.revealed = { expanded: button.getAttribute("aria-expanded"), focusId: active.id, focusInA: d.getElementById("pair-a-evidence").contains(active), status: d.getElementById("reveal-status").textContent, live: d.getElementById("reveal-status").getAttribute("aria-live"),
+    next: after.slice(0, 8).map(function (n) { return (d.getElementById("pair-a-evidence").contains(n) ? "A:" : d.getElementById("pair-b-evidence").contains(n) ? "B:" : n.id === "reveal" ? "reveal" : "other:") + (n.id === "reveal" ? "" : n.textContent.slice(0, 12)); }),
+    linksInA: d.getElementById("pair-a-evidence").querySelectorAll("a[href]").length, linksInB: d.getElementById("pair-b-evidence").querySelectorAll("a[href]").length };
+  out.frontRevealedWidth = widthOf("front");
+  button.click();
+  out.collapsed = { expanded: button.getAttribute("aria-expanded"), focusId: d.activeElement.id, evidenceHidden: d.getElementById("pair-a-evidence").hidden, status: d.getElementById("reveal-status").textContent };
+  var quotes = d.querySelectorAll("button.quote");
+  out.inspect = { quotes: quotes.length, unquoted: d.querySelectorAll("button.unquoted-button").length };
+  quotes[0].click();
+  out.inspect.pressed = quotes[0].getAttribute("aria-pressed"); out.inspect.detail = !d.getElementById("detail-body").hidden; out.inspect.value = d.querySelector(".detail-value").textContent; out.inspect.first = quotes[0].textContent;
+  button.click();
+  out.frontWidth = widthOf("front");
+  out.taskWidth = widthOf("task"); out.singleWidth = widthOf("single"); out.runWidth = widthOf("run");
+  document.getElementById("out").textContent = "RESULT" + JSON.stringify(out) + "END";
+  document.title = "done";
+}, 1200); });
+</script>`;
+
+  it("reveal moves the focus into the evidence, Tab continues through its links, collapse returns it; a value can be inspected; nothing is wider than 320 px", async () => {
+    await boot();
+    relay = createServer((request, response) => {
+      void (async () => {
+        if (request.url === "/__harness") return void response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(HARNESS);
+        if (request.url === "/__evidence-report") return void response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(readFileSync(path.join(repo, "evidence", "report-testnet-full-20261204.html"), "utf8"));
+        const upstream = await fetch(`${base}${request.url ?? "/"}`);
+        response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "text/plain" }).end(Buffer.from(await upstream.arrayBuffer()));
+      })().catch(() => response.writeHead(500).end());
+    });
+    await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
+    const profile = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-chrome-"));
+    let dom: string;
+    try {
+      dom = await new Promise<string>((resolve, reject) =>
+        execFile(CHROME, ["--headless=new", "--disable-gpu", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=6000", "--window-size=1500,900", "--dump-dom", `http://127.0.0.1:${(relay.address() as AddressInfo).port}/__harness`], { maxBuffer: 16 * 1024 * 1024, timeout: 60_000 }, (error, stdout) => (error === null ? resolve(stdout) : reject(error))),
+      );
+    } finally {
+      rmSync(profile, { recursive: true, force: true });
+    }
+    const found = /RESULT(\{.*\})END<\/pre>/s.exec(dom);
+    expect([dom.slice(0, 300), found !== null]).toEqual([dom.slice(0, 300), true]);
+    const out = JSON.parse(found![1]!.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")) as Record<string, any>;
+    expect(out["before"]).toEqual({ expanded: "false", evidenceHidden: true });
+    expect(out["revealed"].expanded).toBe("true");
+    expect(out["revealed"].focusId).toBe("pair-a-evidence-head");
+    expect(out["revealed"].focusInA).toBe(true);
+    expect(out["revealed"].live).toBe("polite");
+    expect(out["revealed"].status).toContain("Evidence revealed");
+    // After the reveal, Tab goes through every link of panel A, then panel B, and only then reaches the button again.
+    const next = out["revealed"].next as string[];
+    expect(out["revealed"].linksInA).toBeGreaterThanOrEqual(3);
+    expect(next.slice(0, out["revealed"].linksInA).every((entry) => entry.startsWith("A:"))).toBe(true);
+    expect(next.slice(out["revealed"].linksInA, out["revealed"].linksInA + out["revealed"].linksInB).every((entry) => entry.startsWith("B:"))).toBe(true);
+    expect(next[out["revealed"].linksInA + out["revealed"].linksInB]).toBe("reveal");
+    expect(out["collapsed"]).toEqual({ expanded: "false", focusId: "reveal", evidenceHidden: true, status: "Evidence hidden." });
+    expect(out["inspect"].quotes).toBeGreaterThanOrEqual(4);
+    expect(out["inspect"].unquoted).toBeGreaterThanOrEqual(1);
+    expect(out["inspect"]).toMatchObject({ pressed: "true", detail: true });
+    expect(out["inspect"].value).toBe(out["inspect"].first);
+    for (const key of ["frontRevealedWidth", "frontWidth", "taskWidth", "singleWidth", "runWidth"]) expect(`${key}: scroll ${out[key].scroll <= out[key].client ? "fits" : out[key].scroll}, wider than 320: ${JSON.stringify(out[key].wide)}`).toBe(`${key}: scroll fits, wider than 320: []`);
+  }, 90_000);
 });

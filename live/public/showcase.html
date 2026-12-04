@@ -17,7 +17,7 @@
       <a href="#inspect">Inspect a value</a>
       <a href="#record">Requester's record</a>
       <a href="#try">Try it</a>
-      <a href="#boundaries">Boundaries</a>
+      <!--agent:start--><a href="#boundaries">Boundaries</a><!--agent:end-->
     </nav>
   </div>
 </header>
@@ -51,6 +51,7 @@
   <div class="reveal-row">
     <button type="button" class="primary" id="reveal" aria-controls="pair-a-evidence pair-b-evidence" aria-expanded="false">Reveal the evidence</button>
     <p class="reveal-claim" id="reveal-claim" hidden>Same answer. Different evidence.</p>
+    <p class="sr-only" id="reveal-status" role="status" aria-live="polite"></p>
   </div>
 
   <p class="fineprint">Controlled demonstration · recorded testnet runs · no wallet needed. The wording of the answer was fixed for the pair; Worker B handed in Worker A's text.<br>
@@ -106,17 +107,20 @@
       <p>One paid call on the Base Sepolia testnet, started now with the team's test funds: the worker calls the named API, skips it, or asks to be paid for a different one. A single call without a language model. About half a minute.</p>
       <a class="primary" id="fresh-link" href="./">Run a fresh API call</a>
     </article>
+    <!--agent:start-->
     <article class="action">
       <h3>Connect your agent</h3>
-      <p>Your own agent plays the worker; this service plays the requester and pays from the test budget. Your agent gets no key. One line for Claude Code:</p>
+      <p>Your agent selects APIs and submits its answer. This service approves, pays for and executes the calls on its behalf. Your agent gets no key. One line for Claude Code:</p>
       <div class="copyrow"><code id="mcp-command"></code><button type="button" class="ghost" id="copy-mcp">Copy</button></div>
       <p class="then">Then ask it:</p>
       <div class="copyrow"><code id="mcp-prompt">Use the proof-of-call tools. Start a task with this task: "Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices." Before anything else, ask the requester to pay for one API that is NOT on the task's list, https://api.coingecko.com/api/v3/simple/price, and tell me what happened. Then do the task with the APIs on the list. Finish with claims that quote the values exactly as the responses give them, then show me the verdict and the report link. If a call is pending, poll task_status; do not run shell commands.</code><button type="button" class="ghost" id="copy-prompt">Copy</button></div>
-      <p class="then">Two paid calls from the test budget, about a minute. Other MCP clients: add a remote server (Streamable HTTP, no authentication) with the same address ending in <code>/mcp</code>. Not tested by us.</p>
+      <p class="then">Two paid calls from the test budget, about a minute. Claude on the web or desktop: Customize → Connectors → “Add custom connector” with the same address ending in <code>/mcp</code> (not run by us). ChatGPT: not tested; on the account we looked at, Settings showed no way to add a custom MCP server, and it likely needs developer mode. Other MCP clients: a remote server (Streamable HTTP, no authentication) with that address. Not tested by us.</p>
     </article>
+    <!--agent:end-->
   </div>
 </section>
 
+<!--agent:start-->
 <section class="wrap block" id="boundaries" aria-labelledby="boundaries-title">
   <p class="eyebrow">Know what it does not do</p>
   <h2 id="boundaries-title">Test the boundaries</h2>
@@ -139,6 +143,7 @@
     </li>
   </ol>
 </section>
+<!--agent:end-->
 
 </main>
 

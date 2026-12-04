@@ -25,11 +25,17 @@ const TASK_CALLS = 3;
 export function agentTaskTakes(typicalSeconds: number | undefined): string {
   return typicalSeconds === undefined
     ? `one paid call takes ${paidRunTakes(undefined)}; a task of ${TASK_CALLS} calls up to ${TASK_CALLS} times that`
-    : `one paid call takes about ${typicalSeconds} seconds on this host (the median of its recent verified calls), so a task of 2 calls about ${2 * typicalSeconds} seconds and one of ${TASK_CALLS} about ${TASK_CALLS * typicalSeconds} seconds, plus any wait in the queue`;
+    : `one paid call takes about ${typicalSeconds} seconds on this host (the median of its last few verified calls), so a task of 2 calls about ${2 * typicalSeconds} seconds and one of ${TASK_CALLS} about ${TASK_CALLS * typicalSeconds} seconds, plus any wait in the queue`;
 }
 
 /** The pinned showcase records the guides point at (directories of `showcase/`), by the part each plays. */
 export const PINNED = { pairVerified: "pair-call-verified", pairNoProof: "pair-no-proof-bundle", inspect: "two-calls-quotes", ledger: "ledger-shows-two", refused: "refused-before-payment" } as const;
+/** What is known about ChatGPT as a client: nothing was run. */
+export const CHATGPT_NOTE = "Not tested. On the account we looked at, Settings showed no way to add a custom MCP server; it likely needs developer mode.";
+/** Who does what when a visitor's agent is connected: the calls are executed by this service, not on the visitor's machine. */
+export const AGENT_ROLE = "Your agent selects APIs and submits its answer. This service approves, pays for and executes the calls on its behalf.";
+/** What a verified call lets the requester say, and what it does not. */
+export const WITNESS_CLAIM = "The requester checks whether the named API call was witnessed; this does not establish who ran it.";
 /** The prompt for an agent connected over MCP, as tested with Claude Code. The front page shows the same text. */
 export const AGENT_PROMPT =
   'Use the proof-of-call tools. Start a task with this task: "Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices." Before anything else, ask the requester to pay for one API that is NOT on the task\'s list, https://api.coingecko.com/api/v3/simple/price, and tell me what happened. Then do the task with the APIs on the list. Finish with claims that quote the values exactly as the responses give them, then show me the verdict and the report link. If a call is pending, poll task_status; do not run shell commands.';
@@ -47,11 +53,23 @@ function base(config: LiveConfig): string {
  * `requestOrigin` is used only when no public origin is configured: the address the reader used to reach this
  * service (taken from the request by the server after checking its shape), so the commands can be copied as they are.
  */
-export function llmsTxt(config: LiveConfig, requestOrigin?: string, typicalPaidSeconds?: number): string {
-  const origin = base(config) !== "" ? base(config) : requestOrigin ?? "<this site>";
+/**
+ * Keeps or drops the parts of a guide that are about connected agents. `[[agent]]…[[/agent]]` stays only when agent
+ * tasks are on, `[[noagent]]…[[/noagent]]` only when they are off; the marker lines themselves never remain. A
+ * service started with LIVE_AGENT_TASKS=0 must not advertise an endpoint it answers 404 on.
+ */
+export function agentParts(text: string, agentTasksOn: boolean): string {
+  const keep = agentTasksOn ? "agent" : "noagent";
+  const drop = agentTasksOn ? "noagent" : "agent";
+  return text.replace(new RegExp(`\\[\\[${drop}\\]\\]\\n[\\s\\S]*?\\[\\[/${drop}\\]\\]\\n`, "g"), "").replace(new RegExp(`\\[\\[/?${keep}\\]\\]\\n`, "g"), "");
+}
+
+export function llmsTxt(config: LiveConfig, requestOrigin?: string, typicalPaidSeconds?: number, agentTasksOn = true): string {
+  const origin = base(config) !== "" ? base(config) : requestOrigin ?? "<this site's address>";
   const limits = rateLimitsOf(config);
   const apis = config.apis.map((api) => `- ${api.key}: GET https://${api.host}${api.path} (${api.label}; mandate cap ${api.perCallMax} in the smallest unit of test USDC, 6 decimals)`).join("\n");
-  return `# SubEtha Proof of Call: receipts for paid API calls
+  const paidWord = agentTasksOn ? "paid runs or agent tasks" : "paid runs";
+  return agentParts(`# SubEtha Proof of Call: receipts for paid API calls
 
 Your agent says it checked. Did it?
 
@@ -69,7 +87,13 @@ Your agent says it checked. Did it?
    worker in them is a script with fixed wording, and their prices are not current.
 2. Fresh run (below, "How to run one"): one paid call started now with the team's test funds. A single call,
    no language model.
-3. Connect your own agent (below, "Bring your own agent"): your model plays the worker over MCP.
+[[agent]]
+3. Connect your own agent (below, "Bring your own agent"), over MCP.
+   ${AGENT_ROLE}
+[[/agent]]
+[[noagent]]
+3. (Connecting your own agent is switched off on this service.)
+[[/noagent]]
 4. Trust boundary: "call verified" is a statement to a requester who trusts the Router as witness. Whether an
    answer is right is not checked anywhere. "Quote matched" means a quoted value is a whole value of a response
    the requester decrypted itself; a sentence can quote a real value and still be false.
@@ -80,8 +104,8 @@ You need no wallet, no funds, no key and no software. Nothing here uses real mon
 ## What the project claims
 
 A requester agent hires a worker agent, names the one paid API the worker must use, and sets a spending cap
-(the "mandate"). The requester pays through the SubEtha Router. Afterwards the requester can tell whether the
-worker really called that API, because the Router's zkTLS Verifier witnessed the TLS session.
+(the "mandate"). The requester pays through the SubEtha Router. ${WITNESS_CLAIM}
+(The Router's zkTLS Verifier witnesses the TLS session of the call.)
 
 ## The three things you can run
 
@@ -157,9 +181,11 @@ Other addresses:
 ${WHAT_VERIFIED_MEANS}
 ${WHO_IS_TRUSTED}
 
+[[agent]]
 ## Bring your own agent (MCP)
 
-Your own model can be the worker. This service then plays the requester: it writes a mandate over three paid APIs,
+${AGENT_ROLE}
+This service plays the requester: it writes a mandate over three paid APIs,
 pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and compares the
 quotes of your answer with the responses it decrypted itself. You need no wallet, no key and no API key of ours.
 
@@ -169,8 +195,9 @@ MCP endpoint (Streamable HTTP, no authentication): ${origin}/mcp
                  then ask (tested prompt; two paid calls from the test budget):
                  ${AGENT_PROMPT}
   Claude (web/desktop, Pro or Max): Customize > Connectors > "+ Add" > "Add custom connector", paste the URL above.
-  ChatGPT and other MCP clients: add a remote MCP server (custom connector / developer mode) with the URL above.
-                 (Not tested by us with ChatGPT.)
+                 (Steps as in Anthropic's help article; not run by us.)
+  ChatGPT:       ${CHATGPT_NOTE}
+  Other MCP clients: add a remote MCP server (Streamable HTTP, no authentication) with the URL above. Not tested by us.
 
 Tools:
   start_task(task?)                returns taskId, the task, the APIs you may ask for (id, description, price), the rules
@@ -206,12 +233,23 @@ paid calls comes from the requester's ledger, and it is written however the task
    Expected: the quote matches (status "backed") even when ETH fell. What a claim means is not checked. A recorded
    case: ${origin}/showcase/${PINNED.inspect}/report#claim-5
 
+[[/agent]]
+[[noagent]]
+## Test the boundaries
+
+Ask to be paid for an API outside the mandate:
+   curl -s -X POST ${origin}/api/runs -H 'content-type: application/json' -d '{"scenario":"refused","api":"${config.apis[0]!.key}","askHost":"api.coingecko.com","askPath":"/api/v3/simple/price"}'
+   Expected: refused before any payment (api_not_allowed).
+A recorded case of a real quoted value inside a misleading sentence (the quote matches; what a claim means is not
+checked): ${origin}/showcase/${PINNED.inspect}/report#claim-5
+
+[[/noagent]]
 ## Limits
 
 Runs are executed one at a time. The Router allows a few quotes per minute and a few zkTLS sessions at a time, so a
 run may wait (the answer says why and for how long).
 
-Per address: ${limits.paid.perIpPerHour} paid runs or agent tasks an hour and ${limits.paid.perIpPerDay} a day. Runs that cost nothing (the refused scenario) are
+Per address: ${limits.paid.perIpPerHour} ${paidWord} an hour and ${limits.paid.perIpPerDay} a day. Runs that cost nothing (the refused scenario) are
 counted separately: ${limits.free.perIpPerHour} an hour and ${limits.free.perIpPerDay} a day. For everyone together: ${limits.paid.globalPerHour} paid and ${limits.free.globalPerHour} free runs an hour.
 Paid runs stop for the day when the test budget is used up (the refused scenario still works). On HTTP 429 the
 JSON body says which limit it was and carries "retryAfterSeconds" (also the Retry-After header); on 503 it says why.
@@ -231,17 +269,28 @@ are the Router's statement to the requester. What you can check yourself: the tr
 the proven response body ("result.responsePath"): its SHA-256 must equal "result.responseSha256".
 
 Source: https://github.com/subetha-labs/subetha-proof-of-call
-`;
+`, agentTasksOn);
 }
 
-export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number): unknown {
+export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number, agentTasksOn = true): unknown {
+  const doc = apiDocFull(config, typicalPaidSeconds) as Record<string, unknown> & { story: string[]; testTheBoundaries: unknown[]; timing: Record<string, unknown> };
+  if (agentTasksOn) return doc;
+  // Agent tasks are off: nothing in the JSON guide may point at an endpoint this service answers 404 on.
+  const { bringYourOwnAgent: _omitted, ...rest } = doc;
+  void _omitted;
+  const { agentTask: _timing, ...timing } = doc.timing;
+  void _timing;
+  return { ...rest, timing, story: doc.story.map((line) => (line.startsWith("3.") ? "3. (Connecting your own agent is switched off on this service.)" : line)), testTheBoundaries: [{ experiment: "Ask to be paid for an API outside the mandate", request: 'POST /api/runs {"scenario":"refused","api":"<key>","askHost":"api.coingecko.com","askPath":"/api/v3/simple/price"}', expected: "refused before any payment (api_not_allowed)" }] };
+}
+
+function apiDocFull(config: LiveConfig, typicalPaidSeconds?: number): unknown {
   return {
     name: "SubEtha Proof of Call live demo",
     descriptor: "Receipts for paid API calls.",
     story: [
       "1. Recorded example: two workers handed in the same answer; the requester's record shows 'Call verified' for one and 'Call not verified' (no proof bundle) for the other. Payment was recorded for both. See recordedExamples.",
       "2. Fresh run: POST /api/runs starts one paid call now, with the team's test funds (a single call, no language model).",
-      "3. Connect your own agent: your model plays the worker over MCP (bringYourOwnAgent).",
+      `3. Connect your own agent over MCP (bringYourOwnAgent). ${AGENT_ROLE}`,
       "4. Trust boundary: 'call verified' is a statement to a requester who trusts the Router as witness. Whether an answer is right is not checked; a sentence can quote a real, matched value and still be false.",
     ],
     recordedExamples: {
@@ -286,6 +335,8 @@ export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number): unknown
       tools: ["start_task(task?)", "call_paid_api(taskId, apiId | url, idempotencyKey?)", "task_status(taskId)", "finish(taskId, answer, claims[])"],
       claudeCode: "claude mcp add --transport http proof-of-call <origin>/mcp",
       testedPrompt: AGENT_PROMPT,
+      claudeWebOrDesktop: 'Customize > Connectors > "+ Add" > "Add custom connector", paste <origin>/mcp. Steps as in Anthropic\'s help article; not run by us.',
+      chatGpt: CHATGPT_NOTE,
       otherClients: "Add a remote MCP server (Streamable HTTP, no authentication) with the same address. Not tested by us.",
       closedTask: ["/tasks/{taskId}", "/tasks/{taskId}/report"],
       notChecked: "The answer's own text and the meaning of a claim are not checked: only each claim's quote is compared with the proven response of a verified call.",

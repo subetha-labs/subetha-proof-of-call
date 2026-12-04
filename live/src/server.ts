@@ -64,6 +64,11 @@ export interface ServerDeps {
   readonly tasks?: AgentTasks;
   /** Directory of the static page files. */
   readonly publicDir: string;
+  /**
+   * Test seam: whether the pages and guides speak of connected agents. In the service this is never set, and they do
+   * so exactly when `tasks` is present (so a service started with LIVE_AGENT_TASKS=0 does not advertise `/mcp`).
+   */
+  readonly advertiseAgentTasks?: boolean;
   /** Directory of the pinned showcase records (`<slug>/record.json`, `<slug>/report.html`). Default: `showcase/` of the repository. */
   readonly showcaseDir?: string;
   readonly log?: (line: string) => void;
@@ -152,6 +157,22 @@ export function showcaseBodyServed(publicOrigin: string | undefined): string {
   return `<body data-report-base="/showcase/" data-report-suffix="/report" data-fresh-run-href="/run" data-mcp-origin="${origin}">`;
 }
 
+/** Anchors of `showcase.html` as they are in the file (they work from disk), and as the service sends them. */
+export const SHOWCASE_LINKS: readonly (readonly [string, string])[] = [
+  ['<a class="primary" id="fresh-link" href="./">', '<a class="primary" id="fresh-link" href="/run">'],
+  ['<a id="refused-link" href="#">', '<a id="refused-link" href="/showcase/refused-before-payment/report">'],
+];
+
+/** The page without the parts marked as being about connected agents (`<!--agent:start-->…<!--agent:end-->`). */
+export function withoutAgentParts(html: string): string {
+  return html.replace(/<!--agent:start-->[\s\S]*?<!--agent:end-->/g, "");
+}
+
+/** `http://<host>` when the Host header names this machine itself (`127.0.0.1`, `localhost`, with an optional port); otherwise nothing. */
+export function localOriginOf(host: string | undefined): string | undefined {
+  return host !== undefined && /^(127\.0\.0\.1|localhost)(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : undefined;
+}
+
 const SLUG = /^[a-z0-9][a-z0-9-]{0,59}$/;
 export interface PinnedRecord {
   readonly json: string;
@@ -202,9 +223,18 @@ export function createLiveServer(deps: ServerDeps): Server {
   }
   {
     const page = statics.get("/")!;
-    if (!page.body.includes(SHOWCASE_BODY_FILE)) throw new Error("live: showcase.html does not carry the expected body tag");
-    statics.set("/", { type: page.type, body: page.body.replace(SHOWCASE_BODY_FILE, showcaseBodyServed(config.publicOrigin)) });
+    // The links of the page are right in the HTML that is sent, not only after its script ran: a reader without
+    // JavaScript (or whose script failed) still gets to the run form and to the recorded refusal.
+    let body = page.body;
+    for (const [inFile, served] of [[SHOWCASE_BODY_FILE, showcaseBodyServed(config.publicOrigin)], ...SHOWCASE_LINKS] as const) {
+      if (!body.includes(inFile)) throw new Error("live: showcase.html does not carry an expected tag");
+      body = body.replace(inFile, served);
+    }
+    statics.set("/", { type: page.type, body });
   }
+  // A service without agent tasks (LIVE_AGENT_TASKS=0) answers 404 on /mcp, so its pages do not offer it either.
+  const agentTasksOn = deps.advertiseAgentTasks ?? deps.tasks !== undefined;
+  if (!agentTasksOn) for (const route of ["/", "/run"]) statics.set(route, { type: statics.get(route)!.type, body: withoutAgentParts(statics.get(route)!.body) });
   const pinned = loadPinnedRecords(deps.showcaseDir ?? path.join(deps.publicDir, "..", "..", "showcase"));
   let streams = 0;
   const streamsBy = new Map<string, number>();
@@ -403,11 +433,12 @@ export function createLiveServer(deps: ServerDeps): Server {
       if (route === "/healthz") return json(response, 200, { ok: true });
       if (route === "/robots.txt") return send(response, 200, "text/plain; charset=utf-8", "User-agent: *\nDisallow: /api/\n");
       if (route === "/llms.txt") {
-        // Without a configured public origin, the commands in the guide use the host the reader asked for (shape-checked).
-        const host = request.headers.host ?? "";
-        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, /^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : undefined, service.typicalPaidSeconds()));
+        // Without a configured public origin, the commands in the guide use the address the reader asked for only when
+        // that is this machine itself (local use). Any other Host is a name the sender chose: it is never written into
+        // a command someone may copy, and the guide then says "<this site's address>". X-Forwarded-Host is not read.
+        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, localOriginOf(request.headers.host), service.typicalPaidSeconds(), agentTasksOn));
       }
-      if (route === "/api") return json(response, 200, apiDoc(config, service.typicalPaidSeconds()));
+      if (route === "/api") return json(response, 200, apiDoc(config, service.typicalPaidSeconds(), agentTasksOn));
       if (route === "/api/status") return json(response, 200, { ...service.status(), rateLimits: rateLimitsOf(config), parties: { ...(config.parties ?? {}), howToReadTheInboundTransaction: RELAYER_NOTE }, routerFee: FEE_NOTE });
       if (route === "/api/runs") return json(response, 200, { runs: service.list(30).map(summaryOf) });
 

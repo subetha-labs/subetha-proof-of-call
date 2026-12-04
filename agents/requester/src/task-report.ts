@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import type { ClaimStatus, Mandate, TaskVerdict } from "../../../packages/protocol/src/index.js";
+import { tokenAt } from "./task-verdict.js";
 import { BRAND_BAR, escapeHtml, FEE_NOTE, formatUnits6, MARK_CALL_NOT_VERIFIED, MARK_CALL_VERIFIED, MARK_NOT_CHECKED, MARK_PAYMENT_RECORDED, MARK_REFUSED, partiesPanel, percent, STYLE, type ReportParties } from "./report.js";
 
 /**
@@ -36,6 +37,19 @@ export interface TaskReportInput {
   readonly parties?: ReportParties;
   /** Notes of the demonstrator about single claims (pinned showcase records only). Shown as such. */
   readonly annotations?: readonly ClaimAnnotation[];
+  /**
+   * Set for a pinned record of an arranged demonstration: when it was recorded and what was arranged. The page then
+   * opens with a banner saying it is a recording and not live, so that it cannot be taken for a fresh run when it is
+   * opened on its own.
+   */
+  readonly recorded?: { readonly at: string; readonly note: string };
+}
+
+/** The first line of the banner of a pinned record (the time is filled in). */
+export const RECORDED_BANNER = (when: string): string => `Recorded controlled demonstration · ${when} · Base Sepolia testnet · scripted worker; not live.`;
+function whenOf(at: string): string {
+  const match = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2})/.exec(at);
+  return match === null ? at : `${match[1]} ${match[2]} UTC`;
 }
 
 /** The worker's trace lines, bounded. Unreadable lines are dropped. */
@@ -98,6 +112,9 @@ const TASK_STYLE = `
 .key{font-size:14px;color:var(--ink3);margin:14px 0 0;display:flex;gap:8px 18px;flex-wrap:wrap;align-items:center}
 .key i{display:inline-block;width:22px;border-bottom:3px solid var(--quote);margin-right:6px;vertical-align:middle}
 .key i.plain{border-bottom:2px dashed var(--ink3)}
+.recorded{border:2px solid var(--ink);border-radius:4px;background:var(--surface);padding:14px 18px;margin:26px 0 0}
+.recorded p{margin:0;color:var(--ink2);font-size:.94em}
+.recorded .recorded-head{font-family:var(--mono);font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);margin-bottom:6px}
 .task{font-family:var(--serif);font-size:22px;line-height:1.45;margin:0 0 10px;font-style:italic}
 .grade{font-family:var(--serif);font-size:28px;font-weight:600;line-height:1.2;margin:0 0 6px}
 .limits{border:1px solid var(--warn);border-left-width:5px;background:var(--warn-tint);border-radius:4px;padding:14px 18px;margin:18px 0}
@@ -138,13 +155,12 @@ export function markAnswer(answer: string, verdict: TaskVerdict): string {
   const free = (at: number, end: number): boolean => !ranges.some((range) => at < range.end && end > range.at);
   verdict.claims.forEach((claim, index) => {
     if (claim.status !== "backed" || claim.quote === "") return;
-    let from = 0;
-    for (;;) {
-      const at = answer.indexOf(claim.quote, from);
+    // The same whole-token rule as the verdict: never the head of `1550.7`, the digits of `-1.21`, or part of a word.
+    for (let from = 0; ; ) {
+      const at = tokenAt(answer, claim.quote, from);
       if (at === -1) return;
       const end = at + claim.quote.length;
-      const whole = !/[0-9.]/.test(answer.charAt(at - 1) || " ") && !/[0-9]/.test(answer.charAt(end) || " ");
-      if (whole && free(at, end)) {
+      if (free(at, end)) {
         ranges.push({ at, end, html: (text) => `<a class="q" href="#claim-${index + 1}">${e(text)}</a>` });
         return;
       }
@@ -256,6 +272,7 @@ ${BRAND_BAR}
 <h1>The requester's record of a task</h1>
 <p class="sub">A requester agent gave a worker agent a task, a set of paid APIs it may use and a budget. This is the worker's answer, and what the requester's own record shows about it. Task <code>${e(verdict.taskId)}</code>.</p>
 </header>
+${input.recorded === undefined ? "" : `<div class="recorded" role="note"><p class="recorded-head">${e(RECORDED_BANNER(whenOf(input.recorded.at)))}</p><p>${e(input.recorded.note)}</p></div>`}
 
 <h2>The answer, and which of its quotes matched</h2>
 <div class="panel">

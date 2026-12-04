@@ -41,7 +41,7 @@ async function boot(overrides: Parameters<typeof testConfig>[1] = {}, more: Part
   const config = testConfig(root, { parties: PARTIES, ...overrides });
   const guard = outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken, ...forbidden]);
   live = new LiveService({ config, steps: fake.steps, now: () => clock.ms, sleep: async (ms) => void (clock.ms += ms), guard, ...more });
-  server = createLiveServer({ config, service: live, guard, publicDir });
+  server = createLiveServer({ config, service: live, guard, publicDir, advertiseAgentTasks: true });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
