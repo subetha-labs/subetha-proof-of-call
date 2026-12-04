@@ -56,9 +56,11 @@ export interface PlanCallOptions {
   readonly handoffDir: string;
   readonly target: { readonly method: string; readonly host: string; readonly path: string };
   readonly trust: Trust;
+  /** The hire orchestrator's persisted `planning.callNumber` (design 6.2): asserted under the plan lock before any reservation. */
+  readonly expectCallNumber?: number;
 }
 
-export type PlanCallStage = "mandate" | "lock" | "policy" | "capacity" | "keygen" | "quote" | "sign" | "purchase" | "finalize" | "execution";
+export type PlanCallStage = "mandate" | "lock" | "internal" | "policy" | "capacity" | "keygen" | "quote" | "sign" | "purchase" | "finalize" | "execution";
 
 export type PlanCallResult =
   | { readonly ok: true; readonly callNumber: number; readonly paymentId: string; readonly handoffCallDir: string; readonly call: CallRecord; readonly execution: "started" | "exists" | "unknown" }
@@ -133,6 +135,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     }
     const api = pre.api;
     const callNumber = before.calls + 1;
+    if (options.expectCallNumber !== undefined && options.expectCallNumber !== callNumber) return { ok: false, stage: "internal", reason: "call_number_mismatch", signed: false };
     const callDir = privateDir(callDirOf(options.home, callNumber));
     const keys = path.join(callDir, "keys");
     const discard = (): void => rmSync(callDir, { recursive: true, force: true });

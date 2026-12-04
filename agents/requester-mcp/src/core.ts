@@ -21,6 +21,7 @@ import path from "node:path";
 import { MANDATE_VERSION, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { auditTask } from "../../requester/src/audit.js";
 import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
 import type { ReportParties } from "../../requester/src/report.js";
 import type { RouterPort } from "../../requester/src/router.js";
@@ -534,6 +535,20 @@ export class RequesterCore {
         ...(task.state === "done" || task.state === "failed" ? { next: "Call get_result." } : { next: "Wait again with waitSeconds." }),
       },
     });
+  }
+
+  /**
+   * Witness design 6.5: the read-only evidence audit of a finished task. It re-derives every check from the saved
+   * evidence (bypassing saved verdicts), asks no network service, appends nothing to the ledger, and writes only
+   * `audit.json` in the task's requester home.
+   */
+  async auditTask(taskId: string): Promise<Result<Record<string, unknown>>> {
+    const task = this.#tasks.get(taskId);
+    if (task === undefined) return fail("unknown_task", "No task with this id.");
+    if (task.state === "queued" || task.state === "running") return fail("not_finished", "The task is still running; wait with task_status.");
+    const audited = await auditTask({ lab: this.#deps.lab }, { home: task.dirs.home, answerFile: path.join(task.dirs.handoffDir, "answer.json") });
+    if (!audited.ok) return fail("audit_failed", audited.reason);
+    return this.#guard({ ok: true, value: { taskId: task.id, disagreements: audited.report.disagreements, calls: audited.report.calls, ...(audited.report.hire === undefined ? {} : { hire: audited.report.hire }), ...(audited.report.task === undefined ? {} : { task: audited.report.task }), note: "Re-derived from the requester's saved evidence only; nothing was asked of the Router or the worker, and nothing was added to the ledger." } });
   }
 
   getResult(taskId: string): Result<Record<string, unknown>> {

@@ -246,6 +246,8 @@ async function verifyLocked(deps: VerifyDeps, options: VerifyOptions, loaded: No
 
   // The Router's verification, as the Router itself reports it.
   const router = projection === undefined ? undefined : routerChecksOf(projection, expect);
+  // The Router's authenticated projection as read for this decision: the read-only audit re-checks the attested digest.
+  if (projection !== undefined) writePrivateJson(path.join(dir, "status.json"), projection);
 
   // Witness transport (6.3, both modes): the bytes R attested and now decrypts must equal the gateway's digest AND
   // the Router's attested `bundleSha256` from the authenticated projection, with status and attest result

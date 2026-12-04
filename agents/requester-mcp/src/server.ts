@@ -72,6 +72,30 @@ export function serverFor(core: RequesterCore): McpServer {
     },
     async (input) => textOf(core.hire(input)),
   );
+  // Design 6.4: the new name; `hire_subagent` stays as an alias for one release. The ENS worker kind is added when
+  // lane W's resolver and pinned transport are integrated (agents/requester/src/hire.ts is the orchestrator).
+  server.registerTool(
+    "hire_worker",
+    {
+      title: "Hire a worker under a mandate",
+      description: "Same as hire_subagent (its new name). worker: \"claude-subagent\", \"scripted\" or \"cheating\" (local workers).",
+      inputSchema: {
+        mandateId: z.string().max(80).describe("From create_mandate."),
+        task: z.string().min(1).max(500).describe("The job in words. It must be answerable from the allowed APIs."),
+        worker: z.enum(WORKER_KINDS).describe("Which worker to hire."),
+      },
+    },
+    async (input) => textOf(core.hire(input)),
+  );
+  server.registerTool(
+    "audit_task",
+    {
+      title: "Audit a finished hire from the saved evidence",
+      description: "Read-only: re-derives every check of a finished task from the requester's saved evidence (bundle digests, a fresh local decryption, the stored proof check, the worker's signatures if any, quote matching) and reports every disagreement. Asks no network service and adds nothing to the ledger. Costs nothing.",
+      inputSchema: { taskId: z.string().max(80) },
+    },
+    async ({ taskId }) => textOf(await core.auditTask(taskId)),
+  );
   server.registerTool("task_status", { title: "Read the progress of a hire", description: "The state of a task (queued, running, done, failed) and what has happened so far: what the worker asked for, what was refused before payment, what was paid, each call's verdict. Pass waitSeconds (up to 50) to wait for the task to end instead of asking again at once. Costs nothing.", inputSchema: { taskId: z.string().max(80), waitSeconds: z.number().int().min(0).max(50).optional().describe("Wait up to this many seconds for the task to end before answering.") } }, async ({ taskId, waitSeconds }) => textOf(await core.waitStatus(taskId, waitSeconds)));
   server.registerTool(
     "get_result",
