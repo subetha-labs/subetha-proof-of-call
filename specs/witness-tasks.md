@@ -107,3 +107,8 @@ demo host's witness Router before that branch is merged (needed by T7; ask when 
   fixture inputs. Independent review round 3 (`reviews/witness-spec-review3.md`): REVISE, 6 must and 4 should, all
   applied in v1.3 (none declined); not re-reviewed. Part 2 (`packages/protocol/src/witness.ts` with frozen vectors)
   and the D2 question to the owner remain.
+- **T1, part 2 (frozen formats)**, 2026-12-05: `packages/protocol/src/witness.ts` (types, strict parsers, canonical
+  JSON, canonical final-order bytes, the three signing texts, digests, bundle and Router binding checks, port
+  interfaces) and `tests/witness-protocol.test.ts` (frozen vectors); stricter readings in design 14.2. `npm run types`
+  and `npm test` pass. Independent review round 4 (`reviews/witness-t1b-review.md`): REVISE, 1 must, 1 should, 1 nit,
+  all applied; not re-reviewed. The D2 question to the owner remains.

@@ -955,6 +955,48 @@ with the completed types and executable test vectors (signing texts, canonical J
 Open items that do not block the freeze: the T3b Router branch and its deployment to the witness Router (owner's
 call before merge), the live ENS read (T5a), the Linux runtime-directory and re-prove run (T2c), and D1–D4.
 
+### 14.2 T1 part 2 notes
+
+`packages/protocol/src/witness.ts` freezes the formats of sections 3, 4.3–4.5, 6.1, 7 and 9, with test vectors in
+`tests/witness-protocol.test.ts`. Where the design left a point open, the stricter reading was implemented:
+
+- **Strings in signing texts** are visible ASCII without spaces (every value is checked by its own pattern, then the
+  line builder refuses anything else), so no value can add or break a line. Addresses are strict EIP-55 (the string
+  must equal its own EIP-55 representation); the package carries its own Keccak-256 for the check. Signatures are 65-byte
+  lowercase hex with `v` 27/28 and low `s`.
+- **ENS name**: only the ASCII subset that ENSIP-15 leaves unchanged (lowercase `a-z0-9-` labels, no `--` in
+  positions 3–4, `.eth`); a non-ASCII name is refused as `ens_name_invalid`, not normalized by the protocol package.
+  `ensBlock` is a decimal string without leading zeros.
+- **Origins**: the witness origin is a serialized origin (`new URL(x).origin === x`): `https://`, or `http://` on a
+  loopback host only (the SSH tunnel of T7, tests). The sponsored requester id is `sponsored:<https origin>`.
+- **Identifiers**: `paymentId` uses the existing id pattern (`[A-Za-z0-9._-]{1,64}`; the Router issues UUIDs);
+  `idempotencyKey` and `nonce` 32 lowercase hex; `taskSecret` 64; `slotId` `[A-Za-z0-9_-]{16,64}`; the witness
+  transport's quote request id is `dlg-<taskId>-<n>-<32 hex>` (128 random bits, 6.1) and slot requests require it.
+  `maxCalls` ≤ 16 and seq ≤ 20 (`maxCalls + 4`).
+- **Final order (4.4)**: only the GET framing `phase5-get-public-v1` with its fixed empty fields (X-9; the Router also
+  knows a POST framing); payment header name `PAYMENT-SIGNATURE` or `Authorization`, value printable ASCII without
+  leading or trailing space, at most 16 KiB (input bytes up to twice that plus 8 KiB, so a fully escaped header still
+  round-trips). S's form (`exact`) accepts only bytes equal to the canonical bytes. R's
+  form (`lab`) applies the design's `JSON.stringify(JSON.parse(output))` and, in addition, requires the lab output with
+  insignificant whitespace removed to equal the canonical bytes, which refuses duplicate keys, another key order and
+  other number or string representations that `JSON.parse` would silently accept. A BOM is refused.
+- **Canonical JSON (7)** also refuses `-0`, lone surrogates, sparse arrays and non-plain objects.
+- **Supply payloads**: `text` and `textSha256` come together and the digest must match; `verified` needs
+  `callNumber` and `text` and has no `reason`; `not_verified` needs `callNumber` and `reason`; `refused` and `failed`
+  need `reason`. The 7.2 supplied list must be in strictly increasing seq order (no sorting, no duplicates).
+- **Supplied text (6.2)**: `suppliedTextOf` is `responseTextOf`'s rule made surrogate-safe (the 2,000-unit cut never
+  splits a surrogate pair; lone surrogates become spaces), because the strict text check refuses lone surrogates and
+  `responseTextOf` can leave one at the cut. The witness flow (T6) uses `suppliedTextOf`; the local flow's
+  `responseTextOf` is unchanged.
+- **Execution view**: `failure` exactly when `failed` or `expired`; `expired` always and only with stage `deadline`;
+  `bundle` exactly when `bundle_ready`; a kept bundle's base64 must be canonical standard base64, decode to `bytes`
+  bytes and hash to `sha256`. R's collect check also binds the view to the payment id, idempotency key, final-order
+  digest and witness origin it sent.
+- **Execution request parse failures** all answer the fixed `bad_request` (4.2 step 1); the detail is for tests only.
+- **Layering**: `packages/protocol` does not import from `agents/`, so `ExecutionTransport` is generic over
+  `ExecutionCallRef`, the fields of lane R's `CallRecord` a transport reads (`CallRecord` satisfies it), and
+  `CallOutcome` is declared structurally identical to `agents/worker/src/agent.ts`'s (unchanged).
+
 ## 15. Cut line
 
 Follows requirements section 8. In design terms: the second worker name goes first (the no-call worker becomes a
@@ -1024,3 +1066,12 @@ file with frozen vectors).
 | should: D1-B containment | 12 preface: D1-B needs an equivalent boundary, unsupported until designed |
 | should: schedule with the T4d transfer | tasks: T7 starts at 17.0 (lane I), T3b dependency explicit |
 | should: body-free lab logs | 4.6 no raw lab output persisted, allowlisted failure class, marker test |
+
+Round 4 (same reviewer, T1 part 2) on `packages/protocol/src/witness.ts` and its vectors: **REVISE**, 1 must, 1
+should, 1 nit; all applied (14.2), none declined; not re-reviewed.
+
+| Finding (round 4) | Where applied |
+|---|---|
+| must: `responseTextOf` can split a surrogate pair at the cut, which the strict supply parser refuses | `suppliedTextOf` (surrogate-safe), boundary regression test, 14.2 |
+| should: a permitted 16 KiB header of `"` or `\` escapes past the final-order size guard | `MAX_FINAL_ORDER_BYTES` = 2 × 16 KiB + 8 KiB; round-trip tests with maximal escaped headers |
+| nit: "all-lowercase address refused" inaccurate | wording in code and 14.2; known-answer test for an all-lowercase EIP-55 address |
