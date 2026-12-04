@@ -5,6 +5,7 @@ import path from "node:path";
 import { canonicalFinalOrder, deriveOrderId, MAX_FINAL_ORDER_BYTES, MIN_SESSION_MS, parseMandate, witnessRequestId, type Mandate, type TlsMode, type Trust } from "../../../packages/protocol/src/index.js";
 import { fsHooks, privateDir, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { testPausePoint } from "../../../packages/runtime/src/test-pause.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { checkQuote, expiryRefusal, precheck, profileOf, type IntentFacts } from "./policy.js";
 import type { Handover, PrivateQuote, RouterPort } from "./router.js";
@@ -225,10 +226,12 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
         log(`requester: refused before any payment: ${tree.reason}`);
         return { ok: false, stage: "policy", reason: tree.reason, signed: false };
       }
+      testPausePoint("after_tree_reserved");
     }
 
     // 5. Reserve in the ledger (durable) BEFORE signing. From here on the amount is spent.
     appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId, intentSha256, quoteId: quote.quoteId, paymentId: quote.paymentId, total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee }, now);
+    testPausePoint("after_call_reserved");
 
     // 6. Sign the inbound payment with the funding key (environment only) and purchase. No retry on any outcome.
     // The deadlines are read again here, as the last thing before the signer: time passed since the policy check
@@ -247,6 +250,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       return { ok: false, stage: "sign", reason: "inbound_payment_not_signed", signed: false, callNumber, paymentId: quote.paymentId };
     }
     appendLedger(ledgerFile, { type: "call_signed", callNumber }, now);
+    testPausePoint("after_call_signed");
 
     let handover: Handover;
     try {
@@ -263,6 +267,8 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       return { ok: false, stage: "purchase", reason: "purchase_response_lost", signed: true, callNumber, paymentId: quote.paymentId };
     }
 
+    testPausePoint("after_purchase_returned");
+
     // 6a. Hand-over artifacts first (each fsynced), and only then the ledger line (design 6.1 write order): the
     // Router returns the header and the Verifier address once (C8), so a resume must find them on disk.
     const policy = isRecord(quote.private["policy"]) ? quote.private["policy"] : {};
@@ -274,6 +280,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     const withDeadlines: CallRecord = { ...call, paymentId: handover.paymentId, deadlines };
     writePrivateJson(path.join(callDir, "call.json"), withDeadlines);
     appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "awaiting_session" }, now);
+    testPausePoint("after_purchase");
 
     // 7. The requester builds the final order itself and publishes it atomically.
     const finalized = await finalizeOrder(deps.lab, callDir, withDeadlines);

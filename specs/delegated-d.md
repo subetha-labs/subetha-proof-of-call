@@ -77,8 +77,32 @@ The audit requires every refusal recorded in `hire-seqs.json` to be journaled wi
 **Integration review (Codex CLI, `gpt-6-astra`, read-only).** `reviews/delegated-d-integrate-review1.md` REVISE
 (4 MUST, 2 SHOULD, 1 NIT: all applied except the subprocess-kill restart test), `review2` REVISE (1 MUST, 2 SHOULD:
 applied; socket-level restart after `worker_gone` added), `review3` REVISE (1 MUST applied: root acceptance progress
-also from hire records and the journal; 1 SHOULD open: a real process-kill restart test, beyond the exception-based
-crash tests of `delegated-recovery.test.ts`).
+also from hire records and the journal; 1 SHOULD: a real process-kill restart test, beyond the exception-based
+crash tests of `delegated-recovery.test.ts`). **That SHOULD is closed** (2026-12-05,
+`reviews/delegated-d-killtest-review*.md`): `tests/integration/delegated-kill.test.ts` runs `poc serve` as its own OS
+process (`tests/integration/kill-daemon.ts`: the real `startServe`, `RequesterCore` and pinned-MCP `ensHireSeam`)
+against two real `sub-hire` worker services over loopback TLS, with the Router double, the clock, ENS and the gateway
+double in the test process so they survive the kill. It SIGKILLs the daemon at eight named points of the child's hire
+and call (after `child_bound`, after `tree_reserved`, after `call_reserved`, after `call_signed`, after the purchase
+returned but before its hand-over is written, after the hand-over is written, after `child_ended`, before the
+child-result supply) and at three points of a delegated ROOT call (after `tree_reserved`, `call_reserved`,
+`call_signed`; the child's name does not resolve, so W1 calls the API itself). It checks the records at the kill,
+then restarts as an operator would (the stale data-directory lock refuses the start; after removing it by hand the
+next start reports the per-home locks and does not resume; after removing those the next start resumes) and asserts:
+the hire ends `done`, no payment id is purchased twice and nothing beyond what the point allows, no signature after
+the restart, one `child_bound` / one child home / one `accept_task` at W2 / one resolution, the pre-kill journal
+unchanged and one `tree_reserved`, the reservation identities agree between the journal and the node ledgers (both
+ways), the documented call end (verified; `reservation_interrupted`; `not_signed`/`interrupted`;
+`uncertain`/`interrupted:<Router status>`), W1's signature valid and `auditDelegated` with no disagreement. No product
+defect was found. These process-kill cases supplement the exception-based crash tests of
+`delegated-recovery.test.ts` (which keep covering the refusal-before-supply and post-supply boundaries); they do not
+replace them.
+
+**Test-only pause hook.** `packages/runtime/src/test-pause.ts` (`testPausePoint(name)`, called at those points in
+`plan-call.ts` and `child-runner.ts`) blocks the process exactly when the environment holds all of `NODE_ENV=test`,
+`POC_TEST_PAUSE_AT=<that point>` and `POC_TEST_PAUSE_DIR=<an existing absolute directory>` (whoever set them, an
+inherited environment included); otherwise it costs one environment read and does nothing. `poc serve` and `poc mcp`
+never set `NODE_ENV=test`; never set these variables for a real requester.
 
 ### 2.3 Budget tree (DB)
 

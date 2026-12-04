@@ -46,6 +46,7 @@ import {
   type TreeNode,
 } from "../../../packages/protocol/src/index.js";
 import { privateDir, readBounded, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
+import { testPausePoint } from "../../../packages/runtime/src/test-pause.js";
 import { childHomeOf, readHireSeqs, TreeCorruptError, writeHireSeqs, type BudgetTree } from "./budget-tree.js";
 import type { EnsWorker, HireApi, HireDelegation, HireResult } from "./hire.js";
 import { appendLedger, readLedger } from "./ledger.js";
@@ -425,6 +426,7 @@ export class HireSeqs {
         }
         case "supplying": {
           let ack: unknown;
+          if (state.payload.outcome === "child_result") testPausePoint("before_child_supply");
           try {
             ack = await parent.supply(state.payload);
           } catch {
@@ -453,6 +455,7 @@ export class HireSeqs {
       const mandate = childMandateOf(entry.action, { rootTaskId: tree.state.rootTaskId, taskId, depth: node.depth });
       const mandateSha256 = childMandateSha256(mandate);
       tree.bind(taskId, entry.seq, decision.actionSha256, mandateSha256, childNodeOf(mandate));
+      testPausePoint("after_child_bound");
       this.#ctx.log(`requester: hire seq ${entry.seq}: child ${mandate.childTaskId} bound`);
       return this.#push(entry.seq, { state: "bound", childTaskId: mandate.childTaskId, childMandateSha256: mandateSha256 });
     }
@@ -603,8 +606,10 @@ export class HireSeqs {
       writePrivate(this.#childResultFile(childTaskId), canonicalJson(result));
     }
     const digest = childResultSha256(result!);
-    if (!tree.state.ended.has(childTaskId)) tree.ended(childTaskId, result!.status, digest);
-    else {
+    if (!tree.state.ended.has(childTaskId)) {
+      tree.ended(childTaskId, result!.status, digest);
+      testPausePoint("after_child_ended");
+    } else {
       const journaled = tree.events.find((event) => event.type === "child_ended" && event.childTaskId === childTaskId);
       if (journaled === undefined || journaled.type !== "child_ended" || journaled.childResultSha256 !== digest) throw new TreeCorruptError("child_result_differs");
     }
