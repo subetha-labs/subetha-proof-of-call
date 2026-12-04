@@ -34,3 +34,16 @@ About 13 s from the mandate to the verdict (plan-call to hand-off 3 s, worker an
 Checked by hand after the launcher finished (not part of the JSON file): a second `verify --call 1` printed "already VERIFIED; returning the recorded verdict", returned the same verdict and left the saved verdict file byte-identical; the shared hand-off directory held only the task, the hand-off descriptor, the result and the bundle (the final order with the payment header had been removed by the worker).
 
 The cheating-worker call was not repeated in this run (it costs a settled purchase); its record is the first file.
+
+## testnet-20261204-handover.json
+
+Base Sepolia, 2026-12-04 (UTC 03:38–03:43). Acceptance of the Router's credential handover entry (`subetha-router` branch `task/credential-handover` at `3806b39`, local process, real composition, one static route plus `router.handover`). The buyer is the unmodified `@x402/fetch` + `@x402/evm` client.
+
+| Run | Result | Transactions |
+|---|---|---|
+| USDC order | **issued and used**: the client got 402 then 200 with one signature (1.9 s); the returned `PAYMENT-SIGNATURE` header, presented by the buyer itself to the third-party API, got 200 and a receipt whose payer is the Router's sending key. The Router sent no paid request upstream | inbound [`0x992f9562…fe19`](https://sepolia.basescan.org/tx/0x992f9562bd50246ffdccfb3cfa30681d62a32a9391a32167aafafadd6a77fe19), upstream [`0x1d199a84…8794`](https://sepolia.basescan.org/tx/0x1d199a849f198f8e3ff621df254835ff94330814a0be7261c536af6944188794) |
+| zUSDC order | **not run**: the Coordinator tenant for local Routers no longer exists on the testnet Coordinator (the Router answered 503 `unknown_tenant` before any signature). Covered only by the synthetic wire tests | none |
+
+Also checked: a second plain GET and a GET after a Router restart return the same value with no new journal rows; the status read needs the order value (404 without it) and never carries the header value; the header value is on disk only in the purchase's vault file, and the order value nowhere. All three transactions (including the top-up of the test buyer, [`0x81d53c3d…4a11`](https://sepolia.basescan.org/tx/0x81d53c3d0bfb81b34779917d5320b0f6a807b10ec779b8c6c5025960fcd44a11)) have status success; finality was not checked.
+
+The first attempt was refused before payment (`per_purchase_limit`): with USDC both legs fall in the same budget bucket, so the operator's per-purchase limit must cover inbound plus outbound. That was a configuration error of the run, not a code change.

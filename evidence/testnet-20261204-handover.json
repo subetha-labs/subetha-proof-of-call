@@ -1,0 +1,153 @@
+{
+ "kind": "testnet credential handover acceptance",
+ "date": "2026-12-04",
+ "utc": "03:38-03:43",
+ "network": "eip155:84532 (Base Sepolia)",
+ "router": {
+  "repository": "subetha-labs/subetha-router",
+  "branch": "task/credential-handover",
+  "commit": "3806b39",
+  "run": "local process on loopback, real composition (ROUTER_ADAPTER_MODE=real), config = one static route + router.handover (no dynamic, no private)",
+  "inboundFacilitator": "https://facilitator.payai.network (third party)"
+ },
+ "client": "@x402/fetch + @x402/evm 2.28.0, unmodified, no hooks; only signer, network and spendControls.allowedAssets set; Router principal headers passed as ordinary request headers",
+ "upstream": {
+  "url": "https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello",
+  "method": "GET",
+  "payTo": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B",
+  "amount": "1000",
+  "note": "third-party test API"
+ },
+ "usdc": {
+  "result": "issued and used",
+  "paymentId": "ca6a0549-df95-4989-b5d6-a324d66a4404",
+  "buyer": "0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D",
+  "statuses": [
+   402,
+   200
+  ],
+  "signaturesByBuyer": 1,
+  "totalMs": 1931,
+  "offer": {
+   "scheme": "exact",
+   "network": "eip155:84532",
+   "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+   "amount": "2000",
+   "payTo": "0xC4e911300798E3D7903bD69c6b5C53Be7c986370",
+   "maxTimeoutSeconds": 120
+  },
+  "buyerAuthorization": {
+   "from": "0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D",
+   "to": "0xC4e911300798E3D7903bD69c6b5C53Be7c986370",
+   "value": "2000",
+   "validAfter": "0",
+   "validBefore": "1796355744"
+  },
+  "inboundTx": "0x992f9562bd50246ffdccfb3cfa30681d62a32a9391a32167aafafadd6a77fe19",
+  "pricing": {
+   "upstreamAmount": "1000",
+   "converted": "1000",
+   "fee": "1000",
+   "total": "2000"
+  },
+  "deadlines": {
+   "acceptBy": 1796355744707,
+   "issueBy": 1796355804707
+  },
+  "issuedCredential": {
+   "headerName": "PAYMENT-SIGNATURE",
+   "headerSha256": "2e0a17308761a39e0c695120e7941d826a8f98a05d9945eefc3e2a3827413bfc",
+   "authorization": {
+    "from": "0x8763Ce96FFacE4C7A92D40B049704632785b2b19",
+    "to": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B",
+    "value": "1000",
+    "validAfter": "0",
+    "validBefore": "1796355926"
+   },
+   "expiresAt": 1796355926000
+  },
+  "upstreamCallByBuyer": {
+   "status": 200,
+   "ms": 1209,
+   "bodyBytes": 326,
+   "bodySha256": "ee92dc44f47cd1c43dec5526283e84a33416e8e3fa9f3693d21e963c43eadcf4",
+   "receipt": {
+    "success": true,
+    "payer": "0x8763Ce96FFacE4C7A92D40B049704632785b2b19",
+    "transaction": "0x1d199a849f198f8e3ff621df254835ff94330814a0be7261c536af6944188794",
+    "network": "eip155:84532"
+   }
+  },
+  "routerPaidRequestsToUpstream": 0,
+  "checks": {
+   "journalEvents": [
+    "created",
+    "source_credential_bound",
+    "source_pending",
+    "handover_budget_reserved",
+    "source_settled",
+    "handover_issuance_reserved",
+    "handover_issued"
+   ],
+   "secondPlainGet": {
+    "status": 200,
+    "sameValue": true
+   },
+   "getAfterRouterRestart": {
+    "status": 200,
+    "sameValue": true,
+    "newJournalRows": 0
+   },
+   "statusReadWithOrderValue": {
+    "status": 200,
+    "purchaseStatus": "credential_issued",
+    "containsHeaderValue": false
+   },
+   "statusReadWithoutOrderValue": {
+    "status": 404
+   },
+   "headerValueOnDisk": "only in the vault file of this purchase (0600, directory 0700); not in the journal, diagnostics or process output",
+   "orderValueOnDisk": "nowhere in the journal, vault, diagnostics or process output",
+   "upstreamHostInProcessOutput": 0
+  }
+ },
+ "refusedBeforePayment": {
+  "label": "first attempt",
+  "status": 503,
+  "error": "over_limit",
+  "reason": "per_purchase_limit",
+  "signaturesByBuyer": 0,
+  "cause": "operator configuration: for USDC both legs (2000 in, 1000 out) fall in the same budget bucket, so maxPerPurchase must be at least 3000; raised and the Router restarted"
+ },
+ "zusdc": {
+  "result": "not run",
+  "status": 503,
+  "error": "source_offer_refused",
+  "reason": "unknown_tenant",
+  "signaturesByBuyer": 0,
+  "missing": [
+   "the Coordinator tenant used for local Routers (router-local) no longer exists on facilitator-testnet.subethalabs.com (404); a local Router needs a new registration (invite + probe)",
+   "the default settle facilitator for subetha-exact (x402.org) was out of gas on Base Sepolia earlier the same day; the own settle facilitator needs a token that is only on the hosted machine"
+  ],
+  "coveredBy": "synthetic wire tests with the same unmodified client (tests/wire/handover-client.test.ts, handover-restart.test.ts)"
+ },
+ "topUp": {
+  "note": "test buyer topped up from the Router outbound account (an EIP-3009 authorization settled by the facilitator; the sender holds no ETH)",
+  "from": "0x8763Ce96FFacE4C7A92D40B049704632785b2b19",
+  "to": "0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D",
+  "amount": "100000",
+  "tx": "0x81d53c3d0bfb81b34779917d5320b0f6a807b10ec779b8c6c5025960fcd44a11"
+ },
+ "balancesAfter": {
+  "asset": "test USDC, atomic",
+  "buyer": "101000",
+  "routerOutbound": "19869000",
+  "handoverRecipient": "2000"
+ },
+ "nonClaims": [
+  "no finality check was made on these transactions",
+  "the Router did not see the upstream response and does not confirm delivery",
+  "with USDC the buyer signature is not cryptographically bound to the order (standard x402 level)",
+  "this file holds no key, no payment header value and no order value"
+ ]
+}
