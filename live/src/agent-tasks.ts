@@ -16,9 +16,10 @@
  *     memory), and is written for EVERY end of a task: finished, expired, shut down, or found after a crash.
  */
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 
+import { TASK_NON_CLAIMS, TASK_NOT_CHECKED } from "../../packages/protocol/src/index.js";
 import { privateDir, writePrivate, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import { EXPLORER_TX, NETWORK, USDC, type ApiChoice, type LiveConfig } from "./config.js";
 import { NO_GUARD, type OutputGuard } from "./guard.js";
@@ -36,6 +37,28 @@ const MAX_REQUESTS_PER_TASK = TASK_MAX_CALLS + 4;
 /** A tool call answers within this time; a paid call still in flight then answers `pending` (see `status`). */
 export const DEFAULT_TOOL_WAIT_MS = 45_000;
 const SWEEP_MS = 15_000;
+/** Closed tasks kept where they are served, when the configuration does not say: newest first, by count and by bytes. */
+export const DEFAULT_RETAIN_TASKS = 200;
+export const DEFAULT_RETAIN_TASK_BYTES = 50_000_000;
+/**
+ * In a task's private working directory: which paid steps were started and whether the payment status of one of them
+ * could not be established. Written BEFORE a paid step starts, so that a process that finds a task after a crash can
+ * tell "no paid step was started" (no file) from "one was in flight" (its number is still listed).
+ */
+const PAID_STEPS_FILE = "paid-steps.json";
+
+/** What the paid-steps note of a task's working directory says. A note that cannot be read says the worst. */
+function readPaidSteps(root: string): { readonly started: boolean; readonly unknown: boolean } {
+  const file = path.join(root, PAID_STEPS_FILE);
+  if (!existsSync(file)) return { started: false, unknown: false };
+  try {
+    const note = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    if (!isRecord(note) || !Array.isArray(note["inFlight"]) || typeof note["unknown"] !== "boolean") return { started: true, unknown: true };
+    return { started: true, unknown: note["unknown"] || note["inFlight"].length > 0 };
+  } catch {
+    return { started: true, unknown: true };
+  }
+}
 
 export interface AgentApiView {
   readonly id: string;
@@ -176,9 +199,16 @@ export function plain(value: unknown, max: number): string {
 /** What is known about the requester's payment for one request. `none` only when that is established. */
 export type TaskPayment = "none" | "signed" | "settlement_confirmed" | "unknown";
 
-/** One request of a task, from the moment it is accepted. `pending` until its job in the gate has ended. */
+/**
+ * One request of a task, from the moment it is accepted. `pending` until its job in the gate has ended.
+ * It is kept under its own number (`seq`), which nothing the client sends can name: a client's idempotency key is
+ * a separate lookup that points at the number (Codex re-review of the agent-mode branch, must 1).
+ */
 interface Operation {
-  readonly key: string;
+  /** The service's name for the request: `op-<seq>`. Never taken from the client. */
+  readonly name: string;
+  /** The key the client gave for this request, if any. */
+  readonly clientKey?: string;
   readonly seq: number;
   readonly api: string;
   state: "pending" | "done";
@@ -203,7 +233,18 @@ interface OpenTask {
   paidCalls: number;
   /** A paid plan-call was started: from then on only the ledger can say what was spent. */
   planAttempted: boolean;
-  readonly ops: Map<string, Operation>;
+  /**
+   * The payment status of at least one paid step could not be established. This is kept apart from what the ledger
+   * counts: a readable reservation says how much to count, not whether anything was signed. Once set it stays set
+   * until the task is closed, and the task then ends as `unknown` (Codex re-review, must 2).
+   */
+  paymentUnknown: boolean;
+  /** Paid steps that were started and have not ended (their numbers are in the task's paid-steps note). */
+  readonly paidInFlight: Set<number>;
+  /** Every accepted request, by its own number. Finalisation waits for all of them. */
+  readonly ops: Map<number, Operation>;
+  /** Client idempotency keys → the number of the request they name. */
+  readonly keys: Map<string, number>;
   finishing?: Promise<ToolResult>;
   closedBy?: ClosedBy;
 }
@@ -285,17 +326,27 @@ export class AgentTasks {
       const stored = this.record(id);
       if (stored !== undefined) {
         // The record was published and only the settlement or the clean-up was lost.
-        if (held !== undefined) this.#gate.settleTask(id, BigInt(match(isRecord(stored) && isRecord(stored["summary"]) ? stored["summary"]["spent"] : undefined, DIGITS) ?? held.toString()));
+        // An ambiguity the record states is carried into the settlement that was lost: it still counts toward the pause.
+        const storedSummary = isRecord(stored) && isRecord(stored["summary"]) ? stored["summary"] : {};
+        if (held !== undefined) this.#gate.settleTask(id, BigInt(match(storedSummary["spent"], DIGITS) ?? held.toString()), storedSummary["payment"] === "unknown" ? "unknown" : "none");
       } else {
         const dirs = dirsOf(root);
         const hadMandate = existsSync(path.join(dirs.requesterHome, "mandate.json"));
         const closed = hadMandate ? await this.#decide(dirs, undefined, id) : { verdict: undefined, consumed: undefined, reportHtml: undefined };
-        // No mandate: nothing can have been signed. A mandate whose ledger cannot be read: the whole reservation stays counted.
-        const unknown = hadMandate && closed.consumed === undefined;
-        const spent = !hadMandate ? 0n : closed.consumed ?? held ?? 0n;
-        if (unknown) this.#keepEvidence(id, dirs, { reason: "service_restarted", reserved: (held ?? 0n).toString(), countedAsSpent: spent.toString() });
-        this.#publish(id, this.#recordOf({ id, instruction: "", closedBy: "recovered", verdict: closed.verdict, answer: "", spent, origin: this.#deps.config.publicOrigin, reportHtml: closed.reportHtml, paymentUnknown: unknown }), closed.reportHtml);
-        if (held !== undefined) this.#gate.settleTask(id, spent, !hadMandate ? "none" : unknown ? "unknown" : "known");
+        // The task's own note says whether a paid step was started, and whether one was in flight or ended without
+        // saying whether it signed. The note is written before a paid step starts, so no note means no paid step.
+        const steps = readPaidSteps(root);
+        const paidStepStarted = hadMandate && steps.started;
+        // How much to count: nothing when no paid step was started; else what the ledger reserved; the whole
+        // reservation when the ledger cannot be read.
+        const ledgerUnreadable = paidStepStarted && closed.consumed === undefined;
+        const spent = !paidStepStarted ? 0n : closed.consumed ?? held ?? 0n;
+        // Whether the payment status is established is a separate question: a readable reservation does not
+        // answer it. An ambiguity noted before the crash is still an ambiguity after it.
+        const unknown = paidStepStarted && (ledgerUnreadable || steps.unknown);
+        if (unknown) this.#keepEvidence(id, dirs, { reason: "service_restarted", reserved: (held ?? 0n).toString(), countedAsSpent: spent.toString(), ledgerReadable: !ledgerUnreadable });
+        this.#publish(id, this.#recordOf({ id, instruction: "", closedBy: "recovered", verdict: closed.verdict, answer: "", spent, origin: this.#deps.config.publicOrigin, reportHtml: closed.reportHtml, paymentUnknown: unknown, ledgerUnreadable }), closed.reportHtml);
+        if (held !== undefined) this.#gate.settleTask(id, spent, !paidStepStarted ? "none" : unknown ? "unknown" : "known");
         this.#log("live: an agent task left open by an earlier process was closed from its own files");
       }
       rmSync(root, { recursive: true, force: true });
@@ -304,11 +355,60 @@ export class AgentTasks {
     for (const [id, amount] of unresolved) {
       const stored = this.record(id);
       const known = match(isRecord(stored) && isRecord(stored["summary"]) ? stored["summary"]["spent"] : undefined, DIGITS);
+      // With neither files nor a record, the task still gets a record: `decided: false`, the amount that was
+      // counted, and the statement that its history is unavailable — so that the task is known to `task_status`.
+      if (stored === undefined) {
+        this.#publish(id, this.#recordOf({ id, instruction: "", closedBy: "recovered", verdict: undefined, answer: "", spent: amount, origin: this.#deps.config.publicOrigin, reportHtml: undefined, paymentUnknown: true, historyUnavailable: true }), undefined);
+      }
       this.#gate.settleTask(id, BigInt(known ?? amount.toString()), known === undefined ? "unknown" : "known");
       this.#log("live: an agent task reservation without working files was resolved (counted as spent unless its record says otherwise)");
     }
     rmSync(this.#workDir, { recursive: true, force: true });
     privateDir(this.#workDir);
+    this.#pruneTasks();
+  }
+
+  /**
+   * Keeps the stored records of closed tasks within a count and a size, newest first. Never removed: a task that is
+   * open, and a task whose reservation is still held (its record is what settles it after a crash).
+   */
+  #pruneTasks(): void {
+    const maxCount = this.#deps.config.retainTasks ?? DEFAULT_RETAIN_TASKS;
+    const maxBytes = this.#deps.config.retainTaskBytes ?? DEFAULT_RETAIN_TASK_BYTES;
+    try {
+      const keep = new Set<string>([...this.#open.keys(), ...this.#gate.unresolvedTasks().map((entry) => entry.id)]);
+      const stored = readdirSync(this.#tasksDir)
+        .filter((entry) => TASK_ID.test(entry))
+        .map((id) => {
+          const dir = path.join(this.#tasksDir, id);
+          let bytes = 0;
+          for (const file of readdirSync(dir)) {
+            try {
+              bytes += statSync(path.join(dir, file)).size;
+            } catch {
+              // A file that went away is not counted.
+            }
+          }
+          const record = this.record(id);
+          const closedAt = isRecord(record) && typeof record["closedAt"] === "string" ? Date.parse(record["closedAt"]) : Number.NaN;
+          // A directory without a readable record is the oldest there is.
+          return { id, dir, bytes, closedAt: Number.isFinite(closedAt) ? closedAt : 0 };
+        })
+        .sort((a, b) => b.closedAt - a.closedAt || (a.id < b.id ? 1 : -1));
+      let count = 0;
+      let total = 0;
+      for (const entry of stored) {
+        const protectedEntry = keep.has(entry.id);
+        if (protectedEntry || (count < maxCount && total + entry.bytes <= maxBytes)) {
+          count += 1;
+          total += entry.bytes;
+          continue;
+        }
+        rmSync(entry.dir, { recursive: true, force: true });
+      }
+    } catch {
+      this.#log("live: stored agent task records could not be pruned");
+    }
   }
 
   apisView(): AgentApiView[] {
@@ -349,7 +449,7 @@ export class AgentTasks {
     const admitted = this.#gate.admitTask(address, id, reserved);
     if (!admitted.ok) return { ok: false, error: admitted.error, detail: admitted.detail };
     const root = path.join(this.#workDir, id);
-    const task: OpenTask = { id, address, dirs: dirsOf(root), reserved, createdAt: this.#now(), instruction: text, state: "preparing", prepared: Promise.resolve(), requests: 0, paidCalls: 0, planAttempted: false, ops: new Map() };
+    const task: OpenTask = { id, address, dirs: dirsOf(root), reserved, createdAt: this.#now(), instruction: text, state: "preparing", prepared: Promise.resolve(), requests: 0, paidCalls: 0, planAttempted: false, paymentUnknown: false, paidInFlight: new Set(), ops: new Map(), keys: new Map() };
     this.#open.set(id, task);
     const perCallMax = this.#deps.apis.map((api) => BigInt(api.perCallMax)).reduce((max, cap) => (cap > max ? cap : max), 0n);
     let ok = false;
@@ -414,8 +514,9 @@ export class AgentTasks {
     });
     await Promise.race([op.done, waited]);
     if (timer !== undefined) clearTimeout(timer);
-    if (op.state === "done" && op.result !== undefined) return { ok: true, value: { operation: op.key, ...op.result } };
-    return { ok: true, value: { operation: op.key, outcome: "pending", api: op.api, note: "The call is still running (it may be waiting for the Router's limits). Do NOT ask for it again: call task_status with this taskId until this operation is done." } };
+    const named = { operation: op.name, ...(op.clientKey === undefined ? {} : { idempotencyKey: op.clientKey }) };
+    if (op.state === "done" && op.result !== undefined) return { ok: true, value: { ...named, ...op.result } };
+    return { ok: true, value: { ...named, outcome: "pending", api: op.api, note: "The call is still running (it may be waiting for the Router's limits). Do NOT ask for it again: call task_status with this taskId until this operation is done." } };
   }
 
   /**
@@ -428,7 +529,10 @@ export class AgentTasks {
     if (task === undefined || task.state === "preparing") return this.#unknown(id);
     const key = match(idempotencyKey, IDEMPOTENCY_KEY);
     if (idempotencyKey !== undefined && key === undefined) return { ok: false, error: "bad_idempotency_key", detail: "idempotencyKey may be 1 to 64 letters, digits, dots, underscores, colons or hyphens." };
-    const earlier = key === undefined ? undefined : task.ops.get(key);
+    // A client key only ever finds a request made with that key: it is looked up in its own table, never among the
+    // service's own names, so no key can stand for (or replace) a request it was not given for.
+    const earlierSeq = key === undefined ? undefined : task.keys.get(key);
+    const earlier = earlierSeq === undefined ? undefined : task.ops.get(earlierSeq);
     // The same key again is the same operation: its state or its result, never a second request.
     if (earlier !== undefined) return this.#answer(earlier);
     if (task.state !== "open") return { ok: false, error: "task_finishing", detail: "This task is being closed and takes no more requests." };
@@ -463,7 +567,7 @@ export class AgentTasks {
       task.requests -= 1;
       return { ok: false, error: submitted.error, detail: `${submitted.detail} Nothing was requested and nothing was paid.` };
     }
-    const op: Operation = { key: key ?? `op-${seq}`, seq, api: label, state: "pending", done: Promise.resolve() };
+    const op: Operation = { name: `op-${seq}`, ...(key === undefined ? {} : { clientKey: key }), seq, api: label, state: "pending", done: Promise.resolve() };
     op.done = submitted.done.then(
       (value) => {
         op.result = value;
@@ -471,11 +575,14 @@ export class AgentTasks {
       },
       () => {
         // The job itself broke: nothing is known about this request beyond what the ledger will say at the end.
+        if (api !== undefined) task.paymentUnknown = true;
         op.result = { api: label, outcome: "failed", reason: "internal_error", ...(api === undefined ? { paid: false, payment: "none" } : { paid: true, payment: "unknown", note: "Payment status unknown: the amount stays counted until the requester's ledger is read." }) };
         op.state = "done";
       },
     );
-    task.ops.set(op.key, op);
+    // Under its own number, which is unique for the task: an accepted request is never replaced by a later one.
+    task.ops.set(seq, op);
+    if (key !== undefined) task.keys.set(key, seq);
     return this.#answer(op);
   }
 
@@ -501,6 +608,14 @@ export class AgentTasks {
     if (!gate.ok) return notStarted(label, gate.reason);
     const startedAt = Date.now();
     const before = (await this.#consumed(task.dirs)) ?? 0n;
+    // The paid step is noted in the task's own files BEFORE it starts: a process that finds this task after a crash
+    // then knows a paid step was in flight. If the note cannot be written, nothing is paid.
+    task.paidInFlight.add(seq);
+    if (!this.#notePaidSteps(task)) {
+      task.paidInFlight.delete(seq);
+      this.#gate.closeCall(session);
+      return notStarted(label, "books_unavailable");
+    }
     // From here only the requester's ledger can say that nothing was paid.
     task.planAttempted = true;
     const planned = await this.#deps.steps.planCall(task.dirs, this.#deps.config.trust, { method: "GET", host: api.host, path: api.path }).catch(() => ({ ok: false }) as StepResult);
@@ -515,6 +630,11 @@ export class AgentTasks {
       const saysNotSigned = plan["signed"] === false && typeof plan["stage"] === "string";
       // The ledger reserves before signing, so an unchanged ledger proves that nothing was signed.
       const payment: TaskPayment = saysSigned ? "signed" : after === undefined ? (saysNotSigned ? "none" : "unknown") : after === before || saysNotSigned ? "none" : "unknown";
+      // Whether anything was signed is its own fact, kept until the task is closed. What the ledger counts for this
+      // step says how much to count, never that the question was answered.
+      if (payment === "unknown") task.paymentUnknown = true;
+      task.paidInFlight.delete(seq);
+      this.#notePaidSteps(task);
       if (payment === "none") this.#gate.closeCall(session);
       const refusedByPolicy = plan["stage"] === "policy" && payment === "none";
       const note =
@@ -525,6 +645,9 @@ export class AgentTasks {
             : "Nothing was signed and no funds moved.";
       return { api: label, outcome: refusedByPolicy ? "refused_before_payment" : "failed", reason, paid: payment !== "none", payment, note };
     }
+    // The plan was handed over: this step's payment is established (signed), and the step is no longer in flight.
+    task.paidInFlight.delete(seq);
+    this.#notePaidSteps(task);
     const callNumber = plan["callNumber"];
     const amounts = isRecord(plan["amounts"]) ? plan["amounts"] : {};
     const total = match(amounts["total"], DIGITS) ?? api.perCallMax;
@@ -564,6 +687,17 @@ export class AgentTasks {
     };
   }
 
+  /** Writes the task's paid-steps note (durably). False when it could not be written. */
+  #notePaidSteps(task: OpenTask): boolean {
+    try {
+      writePrivateJson(path.join(task.dirs.root, PAID_STEPS_FILE), { inFlight: [...task.paidInFlight], unknown: task.paymentUnknown });
+      return true;
+    } catch {
+      this.#log("live: the paid-steps note of an agent task could not be written");
+      return false;
+    }
+  }
+
   /** The state of a task: its operations (pending or done, with their results), or the record of a closed task. */
   async status(taskId: unknown): Promise<ToolResult> {
     const { task, id } = this.#lookup(taskId);
@@ -571,7 +705,10 @@ export class AgentTasks {
       const stored = id === undefined ? undefined : this.record(id);
       return isRecord(stored) ? { ok: true, value: { state: "closed", record: stored } } : this.#unknown(id);
     }
-    const operations = [...task.ops.values()].map((op) => (op.state === "done" && op.result !== undefined ? { operation: op.key, state: "done", ...op.result } : { operation: op.key, state: "pending", api: op.api }));
+    const operations = [...task.ops.values()].map((op) => {
+      const named = { operation: op.name, ...(op.clientKey === undefined ? {} : { idempotencyKey: op.clientKey }) };
+      return op.state === "done" && op.result !== undefined ? { ...named, state: "done", ...op.result } : { ...named, state: "pending", api: op.api };
+    });
     return { ok: true, value: { taskId: task.id, state: task.state === "open" ? "open" : task.state, paidCalls: task.paidCalls, paidCallsLeft: Math.max(0, TASK_MAX_CALLS - task.paidCalls), operations, note: operations.some((op) => op.state === "pending") ? "An operation is still running. Call task_status again in a few seconds." : "No operation is running." } };
   }
 
@@ -633,14 +770,17 @@ export class AgentTasks {
     // after the last of them.
     await Promise.all([...task.ops.values()].map((op) => op.done));
     const closed = await this.#decide(task.dirs, doc, task.id);
-    // Nothing reserved in the ledger proves nothing signed. An unreadable ledger after a paid step was started
-    // proves nothing: the whole reservation stays counted.
-    const unknown = task.planAttempted && closed.consumed === undefined;
+    // Two separate questions. How much to count: what the ledger reserved (nothing when no paid step was started;
+    // the whole reservation when the ledger cannot be read). Whether the payment status is established: not when
+    // the ledger cannot be read, and not when a paid step ended without saying whether it signed — a readable
+    // reservation does not answer that, so the task still ends as `unknown` and counts toward the pause.
+    const ledgerUnreadable = task.planAttempted && closed.consumed === undefined;
+    const unknown = task.planAttempted && (ledgerUnreadable || task.paymentUnknown || task.paidInFlight.size > 0);
     const spent = !task.planAttempted ? 0n : closed.consumed ?? task.reserved;
     const origin = this.#deps.config.publicOrigin || callerOrigin;
-    const record = this.#recordOf({ id: task.id, instruction: task.instruction, closedBy: how, verdict: closed.verdict, answer: typeof doc?.["answer"] === "string" ? doc["answer"] : "", spent, origin, reportHtml: closed.reportHtml, paymentUnknown: unknown });
+    const record = this.#recordOf({ id: task.id, instruction: task.instruction, closedBy: how, verdict: closed.verdict, answer: typeof doc?.["answer"] === "string" ? doc["answer"] : "", spent, origin, reportHtml: closed.reportHtml, paymentUnknown: unknown, ledgerUnreadable });
     // What there is of a task whose payment status could not be established is kept, privately, for the operator.
-    if (unknown) this.#keepEvidence(task.id, task.dirs, { reason: `task_${how}`, reserved: task.reserved.toString(), countedAsSpent: spent.toString(), requests: task.requests });
+    if (unknown) this.#keepEvidence(task.id, task.dirs, { reason: `task_${how}`, reserved: task.reserved.toString(), countedAsSpent: spent.toString(), requests: task.requests, ledgerReadable: !ledgerUnreadable });
     // Order: the public record first (durably), then the budget, then the private files. A crash in between is
     // found by `recover()` with the record on disk.
     const stored = this.#publish(task.id, record, closed.reportHtml);
@@ -648,6 +788,7 @@ export class AgentTasks {
     this.#open.delete(task.id);
     // The private working files (call keys, the hand-off with the payment credential) are not kept.
     rmSync(task.dirs.root, { recursive: true, force: true });
+    this.#pruneTasks();
     return { ok: true, value: stored };
   }
 
@@ -664,8 +805,20 @@ export class AgentTasks {
   }
 
   /** The public record of a closed task. Calls, counts and amounts come from the requester's verdict (its ledger). */
-  #recordOf(input: { readonly id: string; readonly instruction: string; readonly closedBy: ClosedBy; readonly verdict: Record<string, unknown> | undefined; readonly answer: string; readonly spent: bigint; readonly origin: string; readonly reportHtml: string | undefined; readonly paymentUnknown?: boolean }): Record<string, unknown> {
+  #recordOf(input: { readonly id: string; readonly instruction: string; readonly closedBy: ClosedBy; readonly verdict: Record<string, unknown> | undefined; readonly answer: string; readonly spent: bigint; readonly origin: string; readonly reportHtml: string | undefined; readonly paymentUnknown?: boolean; readonly ledgerUnreadable?: boolean; readonly historyUnavailable?: boolean }): Record<string, unknown> {
     const verdict = input.verdict;
+    // What the result leaves open is said with EVERY record, whether or not a verdict could be produced: from the
+    // protocol's own lists when the verdict has none to give.
+    const stated = (value: unknown, max: number, fallback: readonly string[]): string[] => {
+      const lines = Array.isArray(value) ? value.slice(0, max).map((line) => plain(line, 400)).filter((line) => line !== "") : [];
+      return lines.length > 0 ? lines : [...fallback];
+    };
+    const unknownNote =
+      input.historyUnavailable === true
+        ? "This task's working files were not found after the service restarted: its history is unavailable, and its whole reservation is counted as spent."
+        : input.ledgerUnreadable === false
+          ? "The payment status of at least one paid step could not be established: what the requester's ledger reserved for it is counted as spent."
+          : "The requester's ledger could not be read after a paid step was started: the whole reservation is counted as spent.";
     const summary = verdict !== undefined && isRecord(verdict["summary"]) ? verdict["summary"] : {};
     const list = (value: unknown, max: number): unknown[] => (Array.isArray(value) ? value.slice(0, max) : []);
     const calls = list(verdict?.["calls"], 20).map((entry) => {
@@ -703,6 +856,7 @@ export class AgentTasks {
       closedAt: new Date(this.#now()).toISOString(),
       // `decided: false` means the requester's verdict could not be produced: the lists below are then empty and say nothing.
       decided: verdict !== undefined,
+      ...(input.historyUnavailable === true ? { history: "unavailable" } : {}),
       quotes: match(summary["quotes"], /^(all_matched|some_matched|none_matched)$/) ?? "none_matched",
       summary: {
         paidCalls: verdict === undefined ? 0 : count(summary["paidCalls"]),
@@ -711,7 +865,7 @@ export class AgentTasks {
         backedClaims: count(summary["backedClaims"]),
         uncheckedSentences: count(summary["uncheckedSentences"]),
         spent: input.spent.toString(),
-        ...(input.paymentUnknown === true ? { payment: "unknown", note: "The requester's ledger could not be read after a paid step was started: the whole reservation is counted as spent." } : {}),
+        ...(input.paymentUnknown === true ? { payment: "unknown", note: unknownNote } : {}),
       },
       // From the requester's ledger and verdicts, never from this process's memory.
       calls,
@@ -724,8 +878,8 @@ export class AgentTasks {
       uncheckedSentences: list(verdict?.["uncheckedSentences"], 40).map((value) => plain(value, 300)),
       answer: answerOf["present"] === true ? plain(answerOf["text"], 2000) : plain(input.answer, 2000),
       // What the quote check leaves open, next to its result. Then the full list of what a task verdict does not say.
-      notChecked: list(verdict?.["notChecked"], 8).map((value) => plain(value, 400)),
-      nonClaims: list(verdict?.["nonClaims"], 20).map((value) => plain(value, 400)),
+      notChecked: stated(verdict?.["notChecked"], 8, TASK_NOT_CHECKED),
+      nonClaims: stated(verdict?.["nonClaims"], 20, TASK_NON_CLAIMS),
       ...(input.reportHtml === undefined ? {} : { reportUrl: `${input.origin}/tasks/${input.id}/report` }),
       recordUrl: `${input.origin}/tasks/${input.id}`,
       whatThisMeans: WHAT_A_TASK_RESULT_MEANS,
@@ -740,9 +894,10 @@ export class AgentTasks {
       this.#log("live: the record of an agent task was withheld by the output guard before it was stored");
       // A fresh projection of fields that carry no text from the tools, the worker or the visitor.
       const summary = isRecord(record["summary"]) ? record["summary"] : {};
-      out = { taskId: id, closedBy: match(record["closedBy"], /^[a-z]{1,20}$/) ?? "finished", closedAt: new Date(this.#now()).toISOString(), decided: false, withheld: true, summary: { spent: match(summary["spent"], DIGITS) ?? "0" }, calls: [], refusals: [], claims: [], whatThisMeans: WHAT_A_TASK_RESULT_MEANS };
+      // What a result leaves open goes with every projection, from the protocol's own constants.
+      out = { taskId: id, closedBy: match(record["closedBy"], /^[a-z]{1,20}$/) ?? "finished", closedAt: new Date(this.#now()).toISOString(), decided: false, withheld: true, summary: { spent: match(summary["spent"], DIGITS) ?? "0" }, calls: [], refusals: [], claims: [], notChecked: [...TASK_NOT_CHECKED], nonClaims: [...TASK_NON_CLAIMS], whatThisMeans: WHAT_A_TASK_RESULT_MEANS };
       report = undefined;
-      if (!this.#guard.clean(JSON.stringify(out))) out = { taskId: id, decided: false, withheld: true };
+      if (!this.#guard.clean(JSON.stringify(out))) out = { taskId: id, decided: false, withheld: true, notChecked: [...TASK_NOT_CHECKED], nonClaims: [...TASK_NON_CLAIMS] };
     }
     const dir = path.join(this.#tasksDir, id);
     // The exact text that is written is checked once more. When no representation of the task is clean (even its
@@ -751,7 +906,7 @@ export class AgentTasks {
     if (!this.#guard.clean(text)) {
       this.#log("live: no representation of an agent task passed the output guard; nothing of it is published");
       rmSync(dir, { recursive: true, force: true });
-      return { decided: false, withheld: true };
+      return { decided: false, withheld: true, notChecked: [...TASK_NOT_CHECKED], nonClaims: [...TASK_NON_CLAIMS] };
     }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     // Durable write (temporary file, fsync, rename): a reader sees the whole report or none.

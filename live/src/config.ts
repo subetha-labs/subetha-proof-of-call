@@ -59,6 +59,10 @@ export interface LiveConfig {
   /** A reverse proxy on this host is in front: on loopback connections the last `X-Forwarded-For` hop is the client address. */
   readonly trustProxy: boolean;
   readonly retainRuns: number;
+  /** Closed agent tasks kept where they are served: at most this many (newest first) … */
+  readonly retainTasks?: number;
+  /** … and at most this many bytes of records and reports together. */
+  readonly retainTaskBytes?: number;
   readonly apis: readonly ApiChoice[];
   readonly trust: "mozilla" | "lab-fixture-ca";
   readonly pacing: PacingLimits;
@@ -180,6 +184,8 @@ export function configOf(env: Env, repoRoot: string): LiveConfig {
     maxQueue: int(env, "LIVE_MAX_QUEUE", 8, 1000),
     trustProxy,
     retainRuns: int(env, "LIVE_RETAIN_RUNS", 200, 100_000),
+    retainTasks: int(env, "LIVE_RETAIN_TASKS", 200, 100_000),
+    retainTaskBytes: int(env, "LIVE_RETAIN_TASK_BYTES", 50_000_000, 10_000_000_000),
     apis: apisOf(env),
     trust,
     pacing: {

@@ -175,6 +175,8 @@ The service itself (all optional):
 | `LIVE_PUBLISH_RESPONSE_ETH_SNAPSHOT`, `LIVE_PUBLISH_RESPONSE_HELLO` | on | publish the proven response body of a verified call (at most 8 KB, checked by the output guard, served as plain text with `nosniff`); set `0` for an API whose content must not be shown |
 | `LIVE_MAX_QUEUE` | `8` | runs that may wait |
 | `LIVE_RETAIN_RUNS` | `200` | finished runs kept on disk |
+| `LIVE_RETAIN_TASKS` | `200` | closed agent tasks kept on disk (records and reports), newest first |
+| `LIVE_RETAIN_TASK_BYTES` | `50000000` | and at most this many bytes of them together; an open task, or one whose reservation is still held, is never removed |
 | `LIVE_TRUST_PROXY` | unset | `1` = a reverse proxy on this host is in front: on loopback connections the client address is the last `X-Forwarded-For` entry. Needs a loopback `LIVE_HOST` |
 | `LIVE_PROFILE_ETH_SNAPSHOT`, `LIVE_PROFILE_HELLO` | `priv-a-x402-get`, `priv-3p-x402-get` | the Router's private profile ids |
 | `LIVE_STEP_TIMEOUT_SECONDS` | `150` | limit for one tool invocation |

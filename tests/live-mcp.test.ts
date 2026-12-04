@@ -215,6 +215,11 @@ function rawPost(headers: Record<string, string>, body = "{}"): Promise<{ status
 }
 
 const remaining = (service: LiveService = live): string => service.status().remainingTodayAtomic;
+/** What the budget file itself says was spent today, and which reservations are still held. */
+const booksSpent = (): { spentToday: unknown; reservations: unknown } => {
+  const saved = JSON.parse(readFileSync(path.join(root, "budget.json"), "utf8")) as Record<string, unknown>;
+  return { spentToday: saved["spentToday"], reservations: saved["reservations"] };
+};
 const usage = (): string => (existsSync(path.join(root, "router-usage.log")) ? readFileSync(path.join(root, "router-usage.log"), "utf8") : "");
 
 beforeEach(() => {
@@ -546,8 +551,10 @@ describe("one execution gate for scenario runs and agent tasks", () => {
     expect((await tool("start_task", {})).value.error).toBe("demo_stopping");
     gate.resolve();
     await live.idle();
-    const state = (await tasks.status(taskId)) as { ok: true; value: { operations: { operation: string; state: string; outcome: string; reason?: string; paid?: unknown }[] } };
-    const byKey = new Map(state.value.operations.map((op) => [op.operation, op]));
+    const state = (await tasks.status(taskId)) as { ok: true; value: { operations: { operation: string; idempotencyKey?: string; state: string; outcome: string; reason?: string; paid?: unknown }[] } };
+    // The service's own names for the two requests, and the client's keys next to them.
+    expect(state.value.operations.map((op) => op.operation)).toEqual(["op-1", "op-2"]);
+    const byKey = new Map(state.value.operations.map((op) => [op.idempotencyKey, op]));
     expect(byKey.get("in-flight")).toMatchObject({ state: "done", outcome: "verified" });
     expect(byKey.get("queued")).toMatchObject({ state: "done", outcome: "failed", reason: "service_stopping", paid: false, payment: "none" });
     expect(world.router.counts.sign).toBe(1);
@@ -659,12 +666,13 @@ describe("a call that outlasts the tool call: pending, task_status, and no secon
     const gate = defer();
     hooks.beforePlan = () => gate.promise;
     const first = await tool("call_paid_api", { taskId, apiId: "eth-snapshot", idempotencyKey: "eth-1" });
-    expect(first.value).toMatchObject({ operation: "eth-1", outcome: "pending" });
+    // The operation has the service's own name; the client's key is carried next to it.
+    expect(first.value).toMatchObject({ operation: "op-1", idempotencyKey: "eth-1", outcome: "pending" });
     expect(first.value.note).toContain("task_status");
     // The client timed out and asks again with the same key: the same operation, not a second request.
     const again = await tool("call_paid_api", { taskId, apiId: "eth-snapshot", idempotencyKey: "eth-1" });
-    expect(again.value).toMatchObject({ operation: "eth-1", outcome: "pending" });
-    expect((await tool("task_status", { taskId })).value.operations).toEqual([{ operation: "eth-1", state: "pending", api: "GET https://api.example.com/v1/eth/snapshot" }]);
+    expect(again.value).toMatchObject({ operation: "op-1", idempotencyKey: "eth-1", outcome: "pending" });
+    expect((await tool("task_status", { taskId })).value.operations).toEqual([{ operation: "op-1", idempotencyKey: "eth-1", state: "pending", api: "GET https://api.example.com/v1/eth/snapshot" }]);
     expect(hooks.plans).toBe(1);
     gate.resolve();
     await until(() => world.router.counts.record >= 1 || world.router.counts.attest >= 1);
@@ -673,17 +681,17 @@ describe("a call that outlasts the tool call: pending, task_status, and no secon
       await new Promise((resolve) => setTimeout(resolve, 5));
       state = await tool("task_status", { taskId });
     }
-    expect(state.value.operations[0]).toMatchObject({ operation: "eth-1", state: "done", outcome: "verified", callNumber: 1, paid: "11000" });
+    expect(state.value.operations[0]).toMatchObject({ operation: "op-1", idempotencyKey: "eth-1", state: "done", outcome: "verified", callNumber: 1, paid: "11000" });
     expect(state.value.operations[0].response.text).toContain("1548.2");
     // The same key once more: the finished result, and still one payment.
     const after = await tool("call_paid_api", { taskId, apiId: "eth-snapshot", idempotencyKey: "eth-1" });
-    expect(after.value).toMatchObject({ operation: "eth-1", outcome: "verified", callNumber: 1 });
+    expect(after.value).toMatchObject({ operation: "op-1", idempotencyKey: "eth-1", outcome: "verified", callNumber: 1 });
     expect(world.router.counts.sign).toBe(1);
     expect(hooks.plans).toBe(1);
     // A different key is a different request.
     hooks.beforePlan = undefined;
     const other = await tool("call_paid_api", { taskId, apiId: "sol-snapshot", idempotencyKey: "sol-1" });
-    expect(other.value).toMatchObject({ operation: "sol-1" });
+    expect(other.value).toMatchObject({ operation: "op-2", idempotencyKey: "sol-1" });
     await until(() => world.router.counts.sign === 2);
   });
 });
@@ -759,7 +767,8 @@ describe("every end of a task leaves a ledger-derived record and a settled reser
     await tool("call_paid_api", { taskId, apiId: "eth-snapshot" });
     guards.at(-1)!.add(taskId);
     const finished = await tasks.finish(taskId, "The price is 1548.2.", [{ text: "The price is 1548.2", callNumber: 1, quote: "1548.2" }]);
-    expect(finished).toEqual({ ok: true, value: { decided: false, withheld: true } });
+    // Nothing of the task is in the answer; what any result leaves open still is (fixed text of the protocol).
+    expect(finished).toEqual({ ok: true, value: { decided: false, withheld: true, notChecked: [...TASK_NOT_CHECKED], nonClaims: [...TASK_NON_CLAIMS] } });
     expect(tasks.record(taskId)).toBeUndefined();
     expect(existsSync(path.join(root, "tasks", taskId))).toBe(false);
     expect((await fetch(`${base}/tasks/${taskId}`)).status).toBe(404);
@@ -782,6 +791,175 @@ describe("every end of a task leaves a ledger-derived record and a settled reser
     expect((await fetch(`${base}/tasks/${taskId}/report`)).status).toBe(404);
     expect(existsSync(path.join(root, "tasks", taskId, "report.html"))).toBe(false);
     expect(remaining()).toBe(String(600_000 - 11_000));
+  });
+});
+
+describe("every accepted request is tracked under its own number (Codex re-review, must 1)", () => {
+  it("a client key that looks like the service's next name replaces nothing: closing waits for the request it was given for", async () => {
+    await boot({}, { toolWaitMs: 30 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    const gate = defer();
+    hooks.beforePlan = () => gate.promise;
+    // The first request names itself with what the service would call the NEXT request.
+    const first = await tool("call_paid_api", { taskId, apiId: "eth-snapshot", idempotencyKey: "op-2" });
+    expect(first.value).toMatchObject({ operation: "op-1", idempotencyKey: "op-2", outcome: "pending" });
+    await until(() => hooks.plans === 1);
+    // The second request has no key: it gets the service's name op-2, and waits in the queue behind the first.
+    const second = await tool("call_paid_api", { taskId, apiId: "sol-snapshot" });
+    expect(second.value).toMatchObject({ operation: "op-2", outcome: "pending" });
+    expect(second.value.idempotencyKey).toBeUndefined();
+    // Both are tracked; the client's key still finds the request it was given for, and asks for nothing new.
+    expect((await tool("task_status", { taskId })).value.operations.map((op: { operation: string; idempotencyKey?: string }) => [op.operation, op.idempotencyKey])).toEqual([["op-1", "op-2"], ["op-2", undefined]]);
+    expect((await tool("call_paid_api", { taskId, apiId: "eth-snapshot", idempotencyKey: "op-2" })).value).toMatchObject({ operation: "op-1", outcome: "pending" });
+    expect(hooks.plans).toBe(1);
+    // The service stops: the queued second request is cancelled while the first is still inside its paid step.
+    live.stop();
+    const closing = tasks.stop();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    // Closing waits for the first request: no verdict yet, nothing settled, the working files are still there.
+    expect(hooks.finishes).toBe(0);
+    expect(tasks.record(taskId)).toBeUndefined();
+    expect(existsSync(path.join(root, "agent-work", taskId))).toBe(true);
+    expect(remaining()).toBe(String(600_000 - 24_000));
+    gate.resolve();
+    await closing;
+    await live.idle();
+    // The history was taken after the first request ended: its paid call is in it.
+    expect(tasks.record(taskId)).toMatchObject({ closedBy: "shutdown", summary: { paidCalls: 1, spent: "11000" } });
+    expect(remaining()).toBe(String(600_000 - 11_000));
+    expect(world.router.counts.sign).toBe(1);
+    expect(existsSync(path.join(root, "agent-work", taskId))).toBe(false);
+  });
+});
+
+describe("whether a payment was made is kept apart from how much is counted (Codex re-review, must 2)", () => {
+  it("a readable ledger does not answer whether a lost plan-call signed: such tasks end as unknown and trip the same pause", async () => {
+    await boot({ ambiguousLimit: 2 });
+    for (let round = 0; round < 2; round += 1) {
+      const taskId: string = (await tool("start_task", {})).value.taskId;
+      hooks.planAnswerLost = true;
+      expect((await tool("call_paid_api", { taskId, apiId: "eth-snapshot" })).value).toMatchObject({ outcome: "failed", payment: "unknown" });
+      hooks.planAnswerLost = false;
+      // The ledger can be read: what it reserved is the amount counted. The payment status is still not established.
+      const finished = await tool("finish", { taskId, answer: "x", claims: [] });
+      expect(finished.value.summary).toMatchObject({ spent: "11000", payment: "unknown" });
+      expect(finished.value.summary.note).toContain("could not be established");
+      // The evidence is kept for the operator, privately.
+      expect(JSON.parse(readFileSync(path.join(root, "evidence", taskId, "state.json"), "utf8"))).toMatchObject({ kind: "agent-task", countedAsSpent: "11000", ledgerReadable: true });
+      expect(existsSync(path.join(root, "evidence", taskId, "ledger.jsonl"))).toBe(true);
+    }
+    // Two such endings in a row: paid work is paused, for tasks and for runs alike.
+    expect(live.status().paidRunsOff).toBe("paid_runs_paused");
+    expect((await tool("start_task", {})).value.error).toBe("paid_runs_paused");
+    expect(live.create({ scenario: "verified", api: "eth-snapshot" }, "198.51.100.7")).toMatchObject({ ok: false, error: "paid_runs_paused" });
+  });
+
+  it("an ambiguity noted before a crash is still one after it: recovery does not read a reservation as 'known'", async () => {
+    await boot({ ambiguousLimit: 1 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    hooks.planAnswerLost = true;
+    await tool("call_paid_api", { taskId, apiId: "eth-snapshot" });
+    hooks.planAnswerLost = false;
+    // The process dies before the task is closed. Its own note says a paid step ended without saying whether it signed.
+    expect(JSON.parse(readFileSync(path.join(root, "agent-work", taskId, "paid-steps.json"), "utf8"))).toEqual({ inFlight: [], unknown: true });
+    const next = build({ ambiguousLimit: 1 });
+    await next.tasks.recover();
+    expect(next.tasks.record(taskId)).toMatchObject({ closedBy: "recovered", summary: { spent: "11000", payment: "unknown" } });
+    expect(existsSync(path.join(root, "evidence", taskId, "state.json"))).toBe(true);
+    // The books (the status shows no remaining budget while paid work is paused, so the file is read).
+    expect(booksSpent()).toEqual({ spentToday: "11000", reservations: {} });
+    expect(next.live.status().paidRunsOff).toBe("paid_runs_paused");
+  });
+
+  it("a paid step that was in flight at a crash is unknown; a task that never started one is not", async () => {
+    await boot({ ambiguousLimit: 1 });
+    const inFlight: string = (await tool("start_task", {})).value.taskId;
+    const idle: string = (await tool("start_task", {})).value.taskId;
+    // What the service writes before a paid step starts, as a crash in the middle of that step leaves it.
+    writePrivateJson(path.join(root, "agent-work", inFlight, "paid-steps.json"), { inFlight: [1], unknown: false });
+    const next = build({ ambiguousLimit: 1 });
+    await next.tasks.recover();
+    // Nothing reserved in the readable ledger: nothing is counted. Whether the step signed is not known.
+    expect(next.tasks.record(inFlight)).toMatchObject({ closedBy: "recovered", summary: { spent: "0", payment: "unknown" } });
+    // No note, no paid step: nothing counted, nothing ambiguous.
+    const idleRecord = next.tasks.record(idle) as { summary: Record<string, unknown> };
+    expect(idleRecord.summary).toMatchObject({ spent: "0" });
+    expect(idleRecord.summary["payment"]).toBeUndefined();
+    expect(booksSpent()).toEqual({ spentToday: "0", reservations: {} });
+    expect(next.live.status().paidRunsOff).toBe("paid_runs_paused");
+  });
+
+  it("without the ambiguity, the same crash recovery leaves paid work on", async () => {
+    await boot({ ambiguousLimit: 1 });
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    await tool("call_paid_api", { taskId, apiId: "eth-snapshot" });
+    const next = build({ ambiguousLimit: 1 });
+    await next.tasks.recover();
+    expect((next.tasks.record(taskId) as { summary: Record<string, unknown> }).summary["payment"]).toBeUndefined();
+    expect(next.live.status().paidRunsOff).toBeUndefined();
+  });
+});
+
+describe("what is kept of closed tasks, and what every record says (Codex re-review, should 3 to 5)", () => {
+  it("closed tasks are kept within a count, newest first", async () => {
+    await boot({ retainTasks: 2 });
+    const ids: string[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      const started = await tasks.start(undefined, `203.0.113.${index}`);
+      const id = (started as { ok: true; value: { taskId: string } }).value.taskId;
+      await tasks.finish(id, "Nothing.", []);
+      ids.push(id);
+      clock.ms += 1_000;
+    }
+    expect(readdirSync(path.join(root, "tasks")).sort()).toEqual([ids[2]!, ids[3]!].sort());
+    expect(tasks.record(ids[0]!)).toBeUndefined();
+    expect(tasks.record(ids[3]!)).toMatchObject({ closedBy: "finished" });
+  });
+
+  it("closed tasks are kept within a size; a task whose reservation is still held is never removed", async () => {
+    await boot({ retainTaskBytes: 1 });
+    // A task whose record is on disk while its reservation is still held (the record was published, the settlement
+    // was not yet made): that record is what settles it after a crash.
+    const held = ((await tasks.start(undefined, "203.0.113.1")) as { ok: true; value: { taskId: string } }).value.taskId;
+    privateDir(path.join(root, "tasks", held));
+    writePrivateJson(path.join(root, "tasks", held, "record.json"), { taskId: held, closedBy: "finished", closedAt: new Date(clock.ms - 60_000).toISOString(), summary: { spent: "0" } });
+    const other = ((await tasks.start(undefined, "203.0.113.2")) as { ok: true; value: { taskId: string } }).value.taskId;
+    await tasks.finish(other, "Nothing.", []);
+    // One byte allows no record at all: the closed task's is gone, the held one's is still there.
+    expect(readdirSync(path.join(root, "tasks"))).toEqual([held]);
+  });
+
+  it("a reservation found with neither working files nor a record still gets a record: not decided, amount counted, history unavailable", async () => {
+    await boot();
+    const gone: string = (await tool("start_task", {})).value.taskId;
+    rmSync(path.join(root, "agent-work", gone), { recursive: true, force: true });
+    const next = build();
+    await next.tasks.recover();
+    const record = next.tasks.record(gone) as Record<string, unknown>;
+    expect(record).toMatchObject({ taskId: gone, closedBy: "recovered", decided: false, history: "unavailable", summary: { spent: "24000", payment: "unknown" }, calls: [] });
+    expect((record["summary"] as { note: string }).note).toContain("history is unavailable");
+    expect(record["notChecked"]).toEqual([...TASK_NOT_CHECKED]);
+    expect(record["nonClaims"]).toEqual([...TASK_NON_CLAIMS]);
+    // The task is known to task_status, and its reservation stays counted.
+    expect(await next.tasks.status(gone)).toMatchObject({ ok: true, value: { state: "closed", record: { history: "unavailable" } } });
+    expect(remaining(next.live)).toBe(String(600_000 - 24_000));
+  });
+
+  it("a record without a verdict, and a record replaced by the guard, still say what a result leaves open", async () => {
+    await boot();
+    const undecided: string = (await tool("start_task", {})).value.taskId;
+    hooks.finishFails = true;
+    const failed = await tool("finish", { taskId: undecided, answer: "x", claims: [] });
+    hooks.finishFails = false;
+    expect(failed.value).toMatchObject({ decided: false });
+    expect(failed.value.notChecked).toEqual([...TASK_NOT_CHECKED]);
+    expect(failed.value.nonClaims).toEqual([...TASK_NON_CLAIMS]);
+    const guarded: string = (await tool("start_task", {})).value.taskId;
+    await tool("finish", { taskId: guarded, answer: `x ${FORBIDDEN}`, claims: [] });
+    const stored = tasks.record(guarded) as Record<string, unknown>;
+    expect(stored).toMatchObject({ withheld: true, decided: false });
+    expect(stored["notChecked"]).toEqual([...TASK_NOT_CHECKED]);
+    expect(stored["nonClaims"]).toEqual([...TASK_NON_CLAIMS]);
   });
 });
 
