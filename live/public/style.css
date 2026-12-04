@@ -127,14 +127,14 @@ footer { margin-top: 40px; color: var(--muted); font-size: 0.88rem; }
 .substeps li { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; padding: 4px 0; font-size: 0.92rem; }
 .hire-records { margin: 12px 0; }
 .hire-records summary { cursor: pointer; font-weight: 650; }
-.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .compare h3, #outcome h3 { font-family: var(--serif); font-size: 1.25rem; margin: 0 0 4px; }
 #outcome { margin-top: 12px; }
 .answer-text { margin: 10px 0; padding: 10px 14px; border-left: 3px solid var(--line-strong); background: #fffefb; display: flex; flex-direction: column; gap: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .claims { list-style: none; margin: 10px 0; padding: 0; }
 .claims li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 0.92rem; overflow-wrap: anywhere; }
 @media (max-width: 640px) {
-  .compare { grid-template-columns: 1fr; }
+  .compare { grid-template-columns: minmax(0, 1fr); }
   .timeline > li { grid-template-columns: 1fr; gap: 4px; }
   .name-row { grid-template-columns: 1fr; }
 }
