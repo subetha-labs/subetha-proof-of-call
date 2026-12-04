@@ -14,4 +14,18 @@ The specification, prompt and review artifacts used to direct AI tools, as the e
 
 Local absolute paths in the review artifacts were replaced by `<router>`, `<zktls-lab>`, `<local-path>` or `<repo>` (this repository's root); nothing else was edited.
 
-The specifications of the Router's credential-handover entry (a separate, parallel change made in the Router repository during the event) live in that repository under `docs/credential-handover-*.md`.
+## Router credential handover (`router-credential-handover/`)
+
+The Router's credential-handover entry was specified and built in the Router repository during the event (branch `task/credential-handover`). Its specification and review artifacts are copied here so that the whole spec-driven record is in the submission repository. The source of truth stays in the Router repository under `docs/credential-handover-*.md`.
+
+| File | What |
+|---|---|
+| `router-credential-handover/credential-handover-requirements.md` | Requirements v2.4 (Japanese, as written) |
+| `router-credential-handover/credential-handover-design.md` | Design v3.1 (Japanese, as written) |
+| `router-credential-handover/reviews/ch-req-review1..5(-prompt).md` | Five rounds of independent requirements review (Codex CLI, `gpt-6-astra`): prompts and outputs |
+| `router-credential-handover/reviews/ch-design-review1..4(-prompt).md` | Four rounds of design review: prompts and outputs |
+| `router-credential-handover/reviews/ch-tasks-review1(-prompt).md` | Task breakdown review |
+| `router-credential-handover/reviews/ch-impl-review1(-prompt).md` | Implementation review 1 (config, store, vault, adapters, rail) |
+| `router-credential-handover/reviews/impl-brief.md` | The brief given to the implementation agents |
+
+Local absolute paths in these copies were replaced by `<router-repo>` or `<local-path>`; nothing else was edited.
