@@ -34,6 +34,13 @@ blocks the step; "should" is follow-up.
 
 Rounds 14 to 18 reviewed work in pull requests #2 and #3, both merged on 2026-12-04.
 
+Later rounds (2026-12-05):
+
+| # | Subject | Files | Verdict | must / should | What happened to the findings |
+|---|---|---|---|---|---|
+| 19 | What the Router's Verifier sees in proxy mode (wording across docs, specs and the landing page) | `verifier-wording-review1(-prompt).md` | REVISE | 2 / 2 (+1 nit) | All applied |
+| 20 | The same, after fixes | `verifier-wording-review2(-prompt).md` | APPROVE WITH CHANGES | 0 / 1 | Applied |
+
 In numbers: 14 review rounds on this repository's requirements, design and code (plus four on the video material and
 one demo consultation); two ended in APPROVE and two in APPROVE WITH CHANGES; the rounds with counted findings
 (all but round 1) raised 28 must and 45 should findings, all applied; and two blind outside-judge tests.

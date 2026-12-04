@@ -62,7 +62,7 @@ v1 は Codex（`gpt-6-astra`、CLI、`.claude_workflow/local/ad-req-review1.md`�
 | **Provider** | — | 既存のまま（有料要求に 200 と領収） |
 
 - **Router の API を呼ぶのは A だけ**。B は Router の principal も `ownerKey` も持たない。B が触れるのは Verifier の loopback の接続先だけ。
-- **読めるもの**: 要求（GET なので公開の骨格だけ）と応答の平文は B が読む（実行者なので避けられない）。Router は読まない。A は bundle を自分の鍵で復号して読む。
+- **読めるもの**: 要求全体（支払いヘッダを含む）と応答の平文は B が読む（実行者なので避けられない）。Router の Verifier は要求全体（支払いヘッダを含む）と TLS のメタデータを見るが、応答本文は見ない。A は bundle を自分の鍵で復号して読む。
 - この割り方は、既存の 1 当事者の手順（`tools/private-payer.ts`）を「鍵と Router の操作 = A」「TLS セッションと証明 = B」に切るだけで、Router の core・lab のバイナリは変えない【提案】。
 
 ### 3.2 1 回の API 呼び出しの流れ

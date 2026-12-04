@@ -12,8 +12,8 @@ the hackathon) or **[planned]** (described, not built yet). The marks are update
 | **SubEtha Router** | Reads the upstream price with an unpaid request, quotes upstream price plus fee, takes A's payment, and issues one payment credential the upstream accepts. In the zkTLS private purchase used here it does not call the upstream API itself; it runs the Verifier. | Its own outbound signing key and balance. |
 | **SubEtha Coordinator** | For zUSDC payments: prepares a receiving address per order, binds the order to the buyer's signed authorization, confirms the payment from the mined receipt. Sends no transaction. | The provider's POS key. |
 | **Settle facilitator** (x402 sense) | Broadcasts the buyer's signed authorization and pays the gas. | A broadcaster key. |
-| **Upstream provider** | A paid API that accepts x402. Sees a normal x402 payment from the Router's address and a request from B's network address. | — |
-| **zkTLS Verifier** (run by the Router) | Takes part in, or relays, the TLS session between B and the provider without being able to read it, and records what was publicly revealed: host, path, method, the payment header it issued, status line and receipt header. | No TLS plaintext. |
+| **Upstream provider** | A paid API that accepts x402. Sees a normal x402 payment from the Router's address and, in proxy mode, a connection from the Router's network address. | — |
+| **zkTLS Verifier** (run by the Router) | Witnesses the TLS session between B and the provider (in proxy mode it connects to the provider and relays the traffic). It sees the full GET request, including the payment header the Router issued, and the TLS metadata, and records host, path, method, status line and receipt header. It does not see the response body, which is bound to the session. A decrypts the response from the proof bundle with its own key. | The request and TLS metadata; not the response body. |
 
 ## Money
 
