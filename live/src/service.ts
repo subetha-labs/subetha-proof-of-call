@@ -980,6 +980,19 @@ export class LiveService {
     }
   }
 
+  /**
+   * The paid gate of work whose orchestration runs OUTSIDE the shared scheduler (the sponsored `/hire` requester,
+   * witness design 4.5 and 10): whether paid work may go on right now (the service is not stopping, paid work is not
+   * paused after ambiguous endings, the budget can be accounted for). Takes no lab ticket: the witness gateway's own
+   * executions take theirs, and a requester that held one while waiting for its own execution would deadlock.
+   */
+  paidGate(): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+    if (this.#stopping) return { ok: false, reason: "service_stopping" };
+    if (this.#config.disabled) return { ok: false, reason: "demo_paused" };
+    const off = this.#paidOff(this.#now());
+    return off === undefined ? { ok: true } : { ok: false, reason: off.error };
+  }
+
   /** True when a shared scheduler is bound and has been fenced: no lab step can run, so nothing may be paid for one. */
   labFenced(): boolean {
     return this.#lab?.fenced === true;

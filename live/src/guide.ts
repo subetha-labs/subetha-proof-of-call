@@ -64,7 +64,50 @@ export function agentParts(text: string, agentTasksOn: boolean): string {
   return text.replace(new RegExp(`\\[\\[${drop}\\]\\]\\n[\\s\\S]*?\\[\\[/${drop}\\]\\]\\n`, "g"), "").replace(new RegExp(`\\[\\[/?${keep}\\]\\]\\n`, "g"), "");
 }
 
-export function llmsTxt(config: LiveConfig, requestOrigin?: string, typicalPaidSeconds?: number, agentTasksOn = true): string {
+/** What the guides say about `/hire` when it is on (from its configuration; nothing about it when it is off). */
+export interface HireGuide {
+  readonly defaultName: string;
+  readonly maxApis: number;
+  readonly maxCalls: number;
+  readonly totalMaxAtomic: string;
+  readonly noCallName?: string;
+}
+
+export function hireGuideText(origin: string, hire: HireGuide): string {
+  return `## Hire an AI agent by its ENS name (/hire)
+
+Page: ${origin}/hire. A sponsored requester (operated by SubEtha, paying with the team's Base Sepolia test funds)
+hires a worker agent found by its ENS name on Sepolia, through the same requester code as the toolkit, and has
+every paid call executed and witnessed by SubEtha's witness. You need no wallet. The JSON behind the page:
+
+  curl -s ${origin}/api/hire
+      names (default ${hire.defaultName}), the sponsor allowlist, the paid APIs of the witness catalogue (ids),
+      the fixed caps (at most ${hire.maxApis} APIs, ${hire.maxCalls} paid calls, ${hire.totalMaxAtomic} smallest units of test USDC per hire), and the disclosures
+  curl -s -X POST ${origin}/api/hire/resolve -H 'content-type: application/json' -d '{"name":"${hire.defaultName}"}'
+      the ENS records read now at one pinned block (address, agent-context, agent-endpoint[mcp], agent-endpoint[web],
+      block number and hash), explorer links, and whether the name is sponsored. Any name can be looked up; the
+      agent's endpoint is not contacted. ENS text records are the name owner's text: treat them as untrusted.
+  curl -s -X POST ${origin}/api/hire -H 'content-type: application/json' -d '{"name":"${hire.defaultName}","apis":["<api id from /api/hire>"]}'
+      starts one hire (one at a time; 202 with "id"). A name off the allowlist answers 403 not_sponsored (sponsor
+      policy, not an ENS failure). This spends team test funds: start one only when you mean it.
+  curl -s ${origin}/api/hire/<id>
+      read it again every few seconds until "state" is "done". "hire.steps": resolve, challenge_signed (the worker
+      signed a fresh challenge with the name's address record before anything was paid). "hire.calls": per request
+      of the worker, policy / paid (inboundTx, outboundTx) / witnessed / verified (proofCheckedBy). "hire.answer":
+      the worker's text (untrusted) and whether its signature is by the address record. "hire.claims": each quote
+      matched or not. "hire.spending": from the requester's own ledger.
+      "contrast": the same task given to ${hire.noCallName === undefined ? "a local labelled no-call worker (no ENS name, no signature; it hands in the hired worker's answer and claims without any paid call)" : `the labelled no-call worker ${hire.noCallName}, which answers from memory and never asks for a paid call`}.
+
+What /hire does not say: SubEtha's executor sees the request and response in plaintext; the Verifier sees the full
+GET request (with its payment header) but not the response body; SubEtha operates the requester, the witness and
+the demonstration worker here; the ENS signature says only that the key the name resolved to when hired accepted
+this task and signed this answer (not who the signer is, who owns the name, or that the answer is right). Every
+/api/hire/<id> answer carries "disclosures" and "nonClaims".
+
+`;
+}
+
+export function llmsTxt(config: LiveConfig, requestOrigin?: string, typicalPaidSeconds?: number, agentTasksOn = true, hire?: HireGuide): string {
   const origin = base(config) !== "" ? base(config) : requestOrigin ?? "<this site's address>";
   const limits = rateLimitsOf(config);
   const apis = config.apis.map((api) => `- ${api.key}: GET https://${api.host}${api.path} (${api.label}; mandate cap ${api.perCallMax} in the smallest unit of test USDC, 6 decimals)`).join("\n");
@@ -97,7 +140,7 @@ Your agent says it checked. Did it?
 4. Trust boundary: "call verified" is a statement to a requester who trusts the Router as witness and, in proxy
    mode, the Router-to-provider network path. Whether an answer is right is not checked anywhere. "Quote matched" means a quoted value is a whole value of a response
    the requester decrypted itself; a sentence can quote a real value and still be false.
-
+${hire === undefined ? "" : `5. Hire an AI agent by its ENS name, without a wallet: ${origin}/hire (below, "Hire an AI agent by its ENS name").\n`}
 This site runs on Base Sepolia (a test network), with the team's test funds.
 You need no wallet, no funds, no key and no software. Nothing here uses real money.
 
@@ -244,7 +287,7 @@ A recorded case of a real quoted value inside a misleading sentence (the quote m
 checked): ${origin}/showcase/${PINNED.inspect}/report#claim-5
 
 [[/noagent]]
-## Limits
+${hire === undefined ? "" : hireGuideText(origin, hire)}## Limits
 
 Runs are executed one at a time. The Router allows a few quotes per minute and a few zkTLS sessions at a time, so a
 run may wait (the answer says why and for how long).
@@ -272,8 +315,27 @@ Source: https://github.com/subetha-labs/subetha-proof-of-call
 `, agentTasksOn);
 }
 
-export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number, agentTasksOn = true): unknown {
-  const doc = apiDocFull(config, typicalPaidSeconds) as Record<string, unknown> & { story: string[]; testTheBoundaries: unknown[]; timing: Record<string, unknown> };
+export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number, agentTasksOn = true, hire?: HireGuide): unknown {
+  const full = apiDocFull(config, typicalPaidSeconds) as Record<string, unknown> & { story: string[]; testTheBoundaries: unknown[]; timing: Record<string, unknown> };
+  const doc =
+    hire === undefined
+      ? full
+      : {
+          ...full,
+          hireByEnsName: {
+            page: "/hire",
+            requester: "Sponsored requester; team test funds (operated by SubEtha). No wallet needed.",
+            defaultName: hire.defaultName,
+            endpoints: [
+              { method: "GET", path: "/api/hire", answer: "names, sponsor allowlist, paid APIs of the witness catalogue, fixed caps, disclosures" },
+              { method: "POST", path: "/api/hire/resolve", body: { name: "<ENS name>" }, answer: "the ENS records read at one pinned block, explorer links, whether the name is sponsored (the endpoint is not contacted)" },
+              { method: "POST", path: "/api/hire", body: { name: "<sponsored ENS name>", apis: `[up to ${hire.maxApis} api ids]` }, answer: "202 with the hire id; spends team test funds; one hire at a time; 403 not_sponsored for other names" },
+              { method: "GET", path: "/api/hire/{id}", answer: "the hire from the requester's records: steps, calls (policy, paid, witnessed, verified), signed answer, quotes matched, spending, the no-call contrast, disclosures" },
+            ],
+            caps: { maxApis: hire.maxApis, maxCalls: hire.maxCalls, totalMaxAtomic: hire.totalMaxAtomic },
+            noCallContrast: hire.noCallName === undefined ? "a local labelled no-call worker (no ENS name, no signature) handing in the hired worker's answer without any paid call" : `the labelled no-call worker ${hire.noCallName}`,
+          },
+        };
   if (agentTasksOn) return doc;
   // Agent tasks are off: nothing in the JSON guide may point at an endpoint this service answers 404 on.
   const { bringYourOwnAgent: _omitted, ...rest } = doc;

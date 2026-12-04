@@ -11,8 +11,9 @@ import { FEE_NOTE, RELAYER_NOTE } from "../../agents/requester/src/report.js";
 import { NON_CLAIMS } from "../../packages/protocol/src/index.js";
 import { isTaskId, type AgentTasks } from "./agent-tasks.js";
 import { rateLimitsOf, type LiveConfig } from "./config.js";
-import { apiDoc, llmsTxt, WHAT_VERIFIED_MEANS, WHO_IS_TRUSTED } from "./guide.js";
+import { apiDoc, llmsTxt, WHAT_VERIFIED_MEANS, WHO_IS_TRUSTED, type HireGuide } from "./guide.js";
 import type { OutputGuard } from "./guard.js";
+import { hireNoscript, isHireId, type HireDesk } from "./hire.js";
 import { handleMcp, mcpAccessOf, mcpRefusal } from "./mcp.js";
 import type { QueueView, RunRecord } from "./model.js";
 import { isRunId, type CreateInput, type LiveService } from "./service.js";
@@ -74,6 +75,16 @@ export interface ServerDeps {
   readonly log?: (line: string) => void;
   /** Test seam: the deadline for a request body. */
   readonly bodyDeadlineMs?: number;
+  /** `/hire` (the sponsored requester hiring an agent by ENS name). Absent (HIRE_ENABLED is not 1): `/hire` answers 404 and no page mentions it. */
+  readonly hire?: HireDesk;
+}
+
+/** Where the server puts the no-JavaScript view of a hire in `hire.html`. */
+export const HIRE_NOSCRIPT_MARK = "<!--hire-noscript-->";
+
+/** The page without the parts marked as being about `/hire` (`<!--hire:start-->…<!--hire:end-->`). */
+export function withoutHireParts(html: string): string {
+  return html.replace(/<!--hire:start-->[\s\S]*?<!--hire:end-->/g, "");
 }
 
 function linksOf(id: string, hasReport: boolean, hasResponse = false): Record<string, string> {
@@ -235,6 +246,20 @@ export function createLiveServer(deps: ServerDeps): Server {
   // A service without agent tasks (LIVE_AGENT_TASKS=0) answers 404 on /mcp, so its pages do not offer it either.
   const agentTasksOn = deps.advertiseAgentTasks ?? deps.tasks !== undefined;
   if (!agentTasksOn) for (const route of ["/", "/run"]) statics.set(route, { type: statics.get(route)!.type, body: withoutAgentParts(statics.get(route)!.body) });
+  // `/hire` only exists when it is configured on (HIRE_ENABLED=1); otherwise no page links to it.
+  const hire = deps.hire;
+  if (hire === undefined) for (const route of ["/", "/run"]) statics.set(route, { type: statics.get(route)!.type, body: withoutHireParts(statics.get(route)!.body) });
+  const hireGuide: HireGuide | undefined =
+    hire === undefined
+      ? undefined
+      : { defaultName: hire.config.defaultName, maxApis: hire.config.maxApis, maxCalls: hire.config.maxCalls, totalMaxAtomic: hire.config.totalMaxAtomic.toString(), ...(hire.config.noCallName === undefined ? {} : { noCallName: hire.config.noCallName }) };
+  const hirePages =
+    hire === undefined
+      ? undefined
+      : {
+          page: { type: "text/html; charset=utf-8", body: agentTasksOn ? readFileSync(path.join(deps.publicDir, "hire.html"), "utf8") : withoutAgentParts(readFileSync(path.join(deps.publicDir, "hire.html"), "utf8")) },
+          script: { type: "text/javascript; charset=utf-8", body: readFileSync(path.join(deps.publicDir, "hire.js"), "utf8") },
+        };
   const pinned = loadPinnedRecords(deps.showcaseDir ?? path.join(deps.publicDir, "..", "..", "showcase"));
   let streams = 0;
   const streamsBy = new Map<string, number>();
@@ -396,6 +421,31 @@ export function createLiveServer(deps: ServerDeps): Server {
         return start(response, input as CreateInput, addressOf(request));
       }
 
+      if ((route === "/api/hire" || route === "/api/hire/resolve") && method === "POST") {
+        if (hire === undefined) return fail(response, 404, "not_found", "/hire is not enabled on this service.");
+        // A visitor's browser may be made to send this from another site; it would spend the team's funds. Refused
+        // (a JSON body already needs a CORS preflight, which this service never grants).
+        if ((request.headers["sec-fetch-site"] ?? "same-origin") === "cross-site") return fail(response, 403, "cross_site", "Start a hire from this site's /hire page or with curl.");
+        if (!(request.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return fail(response, 415, "json_only", "Send content-type: application/json.");
+        const body = await readBody(request);
+        if (body === "too_large") return fail(response, 413, "body_too_large", `The request body may be at most ${MAX_BODY} bytes.`, { connection: "close" });
+        if (body === "too_slow") {
+          fail(response, 408, "body_too_slow", "The request body did not arrive in time.", { connection: "close" });
+          request.destroy();
+          return;
+        }
+        let input: unknown;
+        try {
+          input = JSON.parse(body.text) as unknown;
+        } catch {
+          return fail(response, 400, "bad_json", "The request body is not JSON.");
+        }
+        const answer = route === "/api/hire" ? await hire.start(input, addressOf(request)) : await hire.resolve(input, addressOf(request));
+        if (answer.ok) return json(response, answer.status, answer.body);
+        const retry = answer.retryAfterSeconds;
+        return json(response, answer.status, { error: answer.error, detail: answer.detail, ...(retry === undefined ? {} : { retryAfterSeconds: retry }) }, retry === undefined ? {} : { "retry-after": String(retry) });
+      }
+
       if (route === "/mcp") {
         // Streamable HTTP, stateless: every message is one POST with a JSON answer. No server-to-client stream.
         if (deps.tasks === undefined) return fail(response, 404, "not_found", "Agent tasks are not enabled on this service.");
@@ -436,11 +486,31 @@ export function createLiveServer(deps: ServerDeps): Server {
         // Without a configured public origin, the commands in the guide use the address the reader asked for only when
         // that is this machine itself (local use). Any other Host is a name the sender chose: it is never written into
         // a command someone may copy, and the guide then says "<this site's address>". X-Forwarded-Host is not read.
-        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, localOriginOf(request.headers.host), service.typicalPaidSeconds(), agentTasksOn));
+        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, localOriginOf(request.headers.host), service.typicalPaidSeconds(), agentTasksOn, hireGuide));
       }
-      if (route === "/api") return json(response, 200, apiDoc(config, service.typicalPaidSeconds(), agentTasksOn));
+      if (route === "/api") return json(response, 200, apiDoc(config, service.typicalPaidSeconds(), agentTasksOn, hireGuide));
       if (route === "/api/status") return json(response, 200, { ...service.status(), rateLimits: rateLimitsOf(config), parties: { ...(config.parties ?? {}), howToReadTheInboundTransaction: RELAYER_NOTE }, routerFee: FEE_NOTE });
       if (route === "/api/runs") return json(response, 200, { runs: service.list(30).map(summaryOf) });
+
+      if (route === "/hire" || route === "/hire.js" || route === "/api/hire" || route.startsWith("/hire/") || route.startsWith("/api/hire/")) {
+        if (hire === undefined || hirePages === undefined) return fail(response, 404, "not_found", "/hire is not enabled on this service.");
+        if (route === "/hire") return send(response, 200, hirePages.page.type, hirePages.page.body);
+        if (route === "/hire.js") return send(response, 200, hirePages.script.type, hirePages.script.body);
+        if (route === "/api/hire") return json(response, 200, await hire.info());
+        if (route === "/api/hire/resolve") return fail(response, 405, "post_only", "Resolve with POST /api/hire/resolve and a JSON body {\"name\": ...}.", { allow: "POST" });
+        const apiHire = /^\/api\/hire\/([0-9a-f]{24})$/.exec(route);
+        if (apiHire !== null && isHireId(apiHire[1]!)) {
+          const view = hire.view(apiHire[1]!);
+          return view === undefined ? fail(response, 404, "not_found", "No such hire.") : json(response, 200, view);
+        }
+        const pageHire = /^\/hire\/([0-9a-f]{24})$/.exec(route);
+        if (pageHire !== null && isHireId(pageHire[1]!)) {
+          const view = hire.view(pageHire[1]!);
+          if (view === undefined) return fail(response, 404, "not_found", "No such hire.");
+          return send(response, 200, hirePages.page.type, hirePages.page.body.replace(HIRE_NOSCRIPT_MARK, hireNoscript(view)));
+        }
+        return fail(response, 404, "not_found", "Nothing here. See /llms.txt.");
+      }
 
       if (route === "/api/start") return fail(response, 405, "post_only", "Runs are started with POST /api/runs and a JSON body, never with GET. See /llms.txt.", { allow: "POST" });
 

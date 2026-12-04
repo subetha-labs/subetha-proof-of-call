@@ -1,0 +1,1126 @@
+/**
+ * `/hire` (witness design 10, requirements H-1..H-4, N-5): a walletless visitor hires an AI agent found by its ENS name
+ * and watches the requester's own record of the hire.
+ *
+ * The requester here is the SPONSORED requester: an R that pays with the team's test funds and is operated by SubEtha.
+ * It runs the same requester code a user's toolkit runs (`ensHireSeam` → `hireEns` → the hire orchestrator, the
+ * witness transport against the witness gateway, the pinned transport to the worker), against the witness origin over
+ * its public URL. Its orchestration runs outside the shared scheduler (design 4.5): it takes no lab ticket.
+ *
+ * Spending controls reuse the live service's gate: the per-address and global rate limits and the durable budget
+ * reservation of `admitTask` (on disk before anything is signed), the pause after ambiguous endings, the kill switch,
+ * and a settlement to what the requester's own ledgers say. On top: a sponsor allowlist of ENS names (N-5: any other
+ * valid name is resolved and shown, then `not_sponsored`), one hire at a time, at most two APIs from the witness's
+ * catalogue under fixed caps, a fixed instruction (the visitor chooses no text the worker reads), its own rate limits,
+ * a quote pacing, and the paid gate checked again before every quote and every signature.
+ *
+ * Everything shown comes from R's records (hire record, ledger, per-call verdicts and execution records, task verdict),
+ * built from named fields with checked shapes. ENS text records and the worker's answer are attacker-controllable: they
+ * are cut, stripped of control and bidirectional-formatting characters, labelled untrusted, and never used as a link.
+ */
+import { randomBytes } from "node:crypto";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import path from "node:path";
+
+import { hireEns, resolveForHire, type EnsResolutionPort, type WorkerConnection } from "../../agents/requester/src/hire-ens.js";
+import { readHire, type HireApi } from "../../agents/requester/src/hire.js";
+import { appendLedger, readLedger, summarize, type LedgerLine } from "../../agents/requester/src/ledger.js";
+import type { RouterPort } from "../../agents/requester/src/router.js";
+import { decideTaskVerdict } from "../../agents/requester/src/task-verdict.js";
+import { callDirFor, readExecution, type RequesterTransport } from "../../agents/requester/src/transport-local.js";
+import { normalizeEnsName } from "../../packages/identity/src/ens.js";
+import { AGENT_ANSWER_VERSION, MANDATE_VERSION, parseMandate, TASK_NON_CLAIMS, type AllowedApi, type Mandate } from "../../packages/protocol/src/index.js";
+import { privateDir, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
+import type { Lab } from "../../packages/runtime/src/lab.js";
+import { ConfigError, EXPLORER_TX, NETWORK, USDC } from "./config.js";
+import type { OutputGuard } from "./guard.js";
+import { RateLimiter } from "./limits.js";
+
+// ---------------------------------------------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface HireConfig {
+  /** The name pre-filled on the page (normalized; on the sponsor allowlist). */
+  readonly defaultName: string;
+  /** Names the sponsored requester hires with team funds (N-5). */
+  readonly sponsoredNames: readonly string[];
+  /** Names whose worker service SubEtha operates (H-3: the common operator is disclosed for these). */
+  readonly operatedNames: readonly string[];
+  /** The labelled no-call worker's ENS name (K-8, H-2). Absent: the contrast is the local labelled no-call worker. */
+  readonly noCallName?: string;
+  /** The witness origin the sponsored requester uses (its public URL; the 7.3 `witness` line). */
+  readonly witnessOrigin: string;
+  /** `sponsored:<live origin>` (design 7.1 `requester` line). */
+  readonly requesterId: string;
+  readonly maxApis: number;
+  readonly maxCalls: number;
+  readonly perCallMaxAtomic: bigint;
+  readonly totalMaxAtomic: bigint;
+  readonly mandateMinutes: number;
+  readonly instruction: string;
+  readonly hires: { readonly perIpPerHour: number; readonly perIpPerDay: number; readonly globalPerHour: number };
+  readonly resolves: { readonly perIpPerHour: number; readonly perIpPerDay: number; readonly globalPerHour: number };
+  readonly quotesPerMinute: number;
+  readonly retain: number;
+  readonly trust: "mozilla" | "lab-fixture-ca";
+}
+
+/** The fixed task the sponsored requester gives every hired worker. The visitor chooses no text the worker reads. */
+export const DEFAULT_INSTRUCTION =
+  "Use the paid APIs of this task to report what they return right now. Call each API you need once, then answer in two or three sentences and add one claim per value you state, quoting the value exactly as the response gives it.";
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+const value = (env: Env, name: string): string | undefined => {
+  const text = (env[name] ?? "").trim();
+  return text === "" ? undefined : text;
+};
+function intOf(env: Env, name: string, fallback: number, min: number, max: number): number {
+  const text = value(env, name);
+  if (text === undefined) return fallback;
+  if (!/^[0-9]{1,9}$/.test(text) || Number(text) < min || Number(text) > max) throw new ConfigError(`${name} must be a whole number from ${min} to ${max}`);
+  return Number(text);
+}
+function atomicOf(env: Env, name: string, fallback: string): bigint {
+  const text = value(env, name) ?? fallback;
+  if (!/^[1-9][0-9]{0,17}$/.test(text)) throw new ConfigError(`${name} must be a positive whole number in the asset's smallest unit`);
+  return BigInt(text);
+}
+function namesOf(env: Env, name: string): string[] | undefined {
+  const text = value(env, name);
+  if (text === undefined) return undefined;
+  const out: string[] = [];
+  for (const entry of text.split(",").map((part) => part.trim()).filter((part) => part !== "")) {
+    const normalized = normalizeEnsName(entry);
+    if (normalized === undefined || normalized !== entry) throw new ConfigError(`${name} must list normalized ENS names`);
+    if (!out.includes(normalized)) out.push(normalized);
+  }
+  return out;
+}
+
+/**
+ * `/hire`'s configuration, or `undefined` when it is off (`HIRE_ENABLED` is not `1`; off by default). Throws a
+ * `ConfigError` naming a variable (never its value) when it is on and incomplete.
+ *
+ *   HIRE_ENABLED=1                    turn /hire on (default off)
+ *   HIRE_DEFAULT_NAME                 the name pre-filled on the page; must be sponsored
+ *   HIRE_SPONSORED_NAMES              comma-separated sponsor allowlist (default: HIRE_DEFAULT_NAME)
+ *   HIRE_OPERATED_NAMES               names whose worker SubEtha operates (default: the sponsored names)
+ *   HIRE_NOCALL_NAME                  ENS name of the labelled no-call worker (optional; else a local labelled worker)
+ *   HIRE_WITNESS_ORIGIN               the witness origin (default: WITNESS_ORIGIN)
+ *   HIRE_MAX_CALLS                    paid calls per hire (default 2, at most 4)
+ *   HIRE_PER_CALL_MAX_ATOMIC          per-call cap incl. the Router fee (default 20000 = 0.02 test USDC)
+ *   HIRE_TOTAL_MAX_ATOMIC             cap per hire (default 40000)
+ *   HIRE_MANDATE_MINUTES              mandate lifetime (default 20)
+ *   HIRE_PER_IP_PER_HOUR / _PER_DAY   hires one address may start (default 2 / 4)
+ *   HIRE_PER_HOUR                     hires everyone together may start an hour (default 10)
+ *   HIRE_RESOLVES_PER_IP_PER_HOUR     ENS look-ups one address may make an hour (default 30; a day: 10x)
+ *   HIRE_RESOLVES_PER_HOUR            ENS look-ups everyone together may make an hour (default 600)
+ *   HIRE_QUOTES_PER_MINUTE            quotes the sponsored requester asks the witness Router for (default 4)
+ *   HIRE_RETAIN                       finished hires kept (default 50)
+ * The secret and access variables (`HIRE_ROUTER_*`, `HIRE_PAYER_PRIVATE_KEY`, `ENS_RPC_URL`) are read by
+ * `hireRuntimeFromEnv`, never here.
+ */
+export function hireConfigOf(env: Env, live: { readonly publicOrigin: string; readonly trust: "mozilla" | "lab-fixture-ca" }): HireConfig | undefined {
+  if (value(env, "HIRE_ENABLED") !== "1") return undefined;
+  if (!/^https:\/\/[A-Za-z0-9.-]{1,253}$/.test(live.publicOrigin)) throw new ConfigError("HIRE_ENABLED=1 needs LIVE_PUBLIC_ORIGIN to be an https origin (it names the sponsored requester)");
+  const defaultName = value(env, "HIRE_DEFAULT_NAME");
+  const normalized = defaultName === undefined ? undefined : normalizeEnsName(defaultName);
+  if (normalized === undefined || normalized !== defaultName) throw new ConfigError("HIRE_DEFAULT_NAME must be a normalized ENS name");
+  const sponsoredNames = namesOf(env, "HIRE_SPONSORED_NAMES") ?? [normalized];
+  if (!sponsoredNames.includes(normalized)) throw new ConfigError("HIRE_DEFAULT_NAME must be on HIRE_SPONSORED_NAMES");
+  const operatedNames = namesOf(env, "HIRE_OPERATED_NAMES") ?? sponsoredNames;
+  const noCall = namesOf(env, "HIRE_NOCALL_NAME");
+  if (noCall !== undefined && noCall.length !== 1) throw new ConfigError("HIRE_NOCALL_NAME must be one ENS name");
+  const witnessOrigin = value(env, "HIRE_WITNESS_ORIGIN") ?? value(env, "WITNESS_ORIGIN");
+  if (witnessOrigin === undefined || !/^https:\/\/[A-Za-z0-9.-]{1,253}$/.test(witnessOrigin)) throw new ConfigError("HIRE_ENABLED=1 needs HIRE_WITNESS_ORIGIN (or WITNESS_ORIGIN) as an https origin");
+  const maxCalls = intOf(env, "HIRE_MAX_CALLS", 2, 1, 4);
+  const perCallMaxAtomic = atomicOf(env, "HIRE_PER_CALL_MAX_ATOMIC", "20000");
+  const totalMaxAtomic = atomicOf(env, "HIRE_TOTAL_MAX_ATOMIC", "40000");
+  if (perCallMaxAtomic > totalMaxAtomic) throw new ConfigError("HIRE_PER_CALL_MAX_ATOMIC must not exceed HIRE_TOTAL_MAX_ATOMIC");
+  if (totalMaxAtomic > 1_000_000n) throw new ConfigError("HIRE_TOTAL_MAX_ATOMIC must be at most 1000000 (1 test USDC)");
+  const perIpPerHour = intOf(env, "HIRE_PER_IP_PER_HOUR", 2, 1, 1000);
+  const resolvesPerIpPerHour = intOf(env, "HIRE_RESOLVES_PER_IP_PER_HOUR", 30, 1, 100_000);
+  return {
+    defaultName: normalized,
+    sponsoredNames,
+    operatedNames,
+    ...(noCall === undefined ? {} : { noCallName: noCall[0]! }),
+    witnessOrigin,
+    requesterId: `sponsored:${live.publicOrigin}`,
+    maxApis: 2,
+    maxCalls,
+    perCallMaxAtomic,
+    totalMaxAtomic,
+    mandateMinutes: intOf(env, "HIRE_MANDATE_MINUTES", 20, 5, 60),
+    instruction: DEFAULT_INSTRUCTION,
+    hires: { perIpPerHour, perIpPerDay: intOf(env, "HIRE_PER_IP_PER_DAY", 4, 1, 10_000), globalPerHour: intOf(env, "HIRE_PER_HOUR", 10, 1, 10_000) },
+    resolves: { perIpPerHour: resolvesPerIpPerHour, perIpPerDay: resolvesPerIpPerHour * 10, globalPerHour: intOf(env, "HIRE_RESOLVES_PER_HOUR", 600, 1, 1_000_000) },
+    quotesPerMinute: intOf(env, "HIRE_QUOTES_PER_MINUTE", 4, 1, 60),
+    retain: intOf(env, "HIRE_RETAIN", 50, 1, 10_000),
+    trust: live.trust,
+  };
+}
+
+/** Names (never values) of the variables `/hire` reads that must never appear in anything the service emits. */
+export const HIRE_SECRET_ENV_NAMES: readonly string[] = ["HIRE_ROUTER_TOKEN", "HIRE_PAYER_PRIVATE_KEY", "ENS_RPC_URL"];
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fixed texts
+// ---------------------------------------------------------------------------------------------------------------
+
+/** What every /hire view states (requirements sections 5-6, H-1, H-3). Also printed on the page. */
+export const HIRE_DISCLOSURES = Object.freeze({
+  sponsoredRequester: "Sponsored requester; team test funds. On /hire the requester that pays, approves each call and keeps the record is operated by SubEtha, with the team's Base Sepolia test USDC. You need no wallet.",
+  commonOperator:
+    "Common operator: SubEtha runs the witness (gateway, executor, Router and Verifier), this sponsored requester, and the demonstration worker(s) named as operated by SubEtha. What this page shows is the protocol and the record, not independence of those parties.",
+  executorSeesPlaintext: "SubEtha's executor sees the request and the response in plaintext: it runs the TLS client. The requester decrypts its own copy, but that hides nothing from SubEtha.",
+  verifierSees: "The Verifier sees the full GET request, including its payment header, and the status line and receipt header. It does not see the response body through the protocol.",
+  trust: "Call verification trusts SubEtha as the witness and, in proxy mode, its provider-facing network path. It is a statement to a requester who trusts SubEtha, not a portable or trustless proof.",
+  ensSignature:
+    "The ENS signature says only that the key this name resolved to when hired accepted this task and signed this answer. It does not establish who the signer is, who owns the name, who ran the TLS session, or that the answer is correct.",
+  answer: "The answer's correctness is not checked. A sentence without a matched quote is not checked at all, and a real value can be quoted inside a false sentence.",
+  noRefund: "A paid call can end without a proof bundle (the executor failed, a restart, a deadline). The payment is not refunded and the call is recorded as not verified.",
+  plaintextHandling: "Removing the executor's plaintext after each execution is an operational control, not a cryptographic guarantee.",
+});
+
+export const LOCAL_NOCALL_LABEL =
+  "Local labelled no-call worker (no ENS name, no signature, run by this service): it hands in the hired worker's answer and claims word for word, without asking for any paid call.";
+
+// ---------------------------------------------------------------------------------------------------------------
+// Untrusted text and links
+// ---------------------------------------------------------------------------------------------------------------
+
+/** C0/C1 controls (newline kept where allowed), and the bidirectional-formatting and zero-width characters. */
+const CONTROLS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
+const CONTROLS_NO_NEWLINE = /[\u0000-\u001f\u007f-\u009f]/g;
+/** Code point ranges removed from untrusted text: bidirectional formatting, zero-width and interlinear characters. */
+const INVISIBLE_RANGES: readonly (readonly [number, number])[] = [
+  [0x061c, 0x061c],
+  [0x180e, 0x180e],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x2064],
+  [0x2066, 0x206f],
+  [0xfeff, 0xfeff],
+  [0xfff9, 0xfffb],
+];
+const isInvisible = (code: number): boolean => INVISIBLE_RANGES.some(([low, high]) => code >= low && code <= high);
+
+/** Untrusted text (an ENS record, the worker's answer) for display: invisible characters removed, cut to `max`. */
+export function untrustedText(text: unknown, max: number, newlines = false): string {
+  if (typeof text !== "string") return "";
+  const cleaned = Array.from(text.replace(newlines ? CONTROLS : CONTROLS_NO_NEWLINE, ""))
+    .filter((char) => !isInvisible(char.codePointAt(0)!))
+    .join("");
+  return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
+}
+
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const HASH = /^0x[0-9a-fA-F]{64}$/;
+const BLOCK = /^[0-9]{1,12}$/;
+const ENS_NAME = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*\.eth$/;
+
+/** Explorer links, only from values of checked shape. Endpoint URLs of ENS records are never made into links. */
+export function ensLinks(snapshot: { readonly ensName?: unknown; readonly address?: unknown; readonly blockNumber?: unknown }): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof snapshot.ensName === "string" && ENS_NAME.test(snapshot.ensName)) out["ensApp"] = `https://sepolia.app.ens.domains/${snapshot.ensName}`;
+  if (typeof snapshot.address === "string" && ADDRESS.test(snapshot.address)) out["address"] = `https://sepolia.etherscan.io/address/${snapshot.address}`;
+  if (typeof snapshot.blockNumber === "string" && BLOCK.test(snapshot.blockNumber)) out["block"] = `https://sepolia.etherscan.io/block/${snapshot.blockNumber}`;
+  return out;
+}
+const txLink = (ref: unknown): string | undefined => (typeof ref === "string" && HASH.test(ref) ? `${EXPLORER_TX}${ref}` : undefined);
+
+function isRecord(item: unknown): item is Record<string, unknown> {
+  return typeof item === "object" && item !== null && !Array.isArray(item);
+}
+const str = (item: unknown, pattern: RegExp): string | undefined => (typeof item === "string" && pattern.test(item) ? item : undefined);
+const DIGITS = /^[0-9]{1,30}$/;
+const CODE = /^[A-Za-z0-9_:.-]{1,120}$/;
+
+/** The snapshot as shown: every record field, untrusted text cleaned, links only from checked values. */
+export function snapshotView(snapshot: { readonly ensName: string; readonly chainId: number; readonly address: string; readonly blockNumber: string; readonly blockHash: string; readonly agentContext: string; readonly endpoints: { readonly mcp: string; readonly web?: string } }, extra: { readonly pinnedAddress?: string } = {}): Record<string, unknown> {
+  return {
+    ensName: untrustedText(snapshot.ensName, 255),
+    chainId: snapshot.chainId,
+    records: {
+      address: untrustedText(snapshot.address, 42),
+      "agent-context": { untrusted: true, text: untrustedText(snapshot.agentContext, 4000, true) },
+      "agent-endpoint[mcp]": { untrusted: true, text: untrustedText(snapshot.endpoints.mcp, 300) },
+      ...(snapshot.endpoints.web === undefined ? {} : { "agent-endpoint[web]": { untrusted: true, text: untrustedText(snapshot.endpoints.web, 300) } }),
+    },
+    block: { number: untrustedText(snapshot.blockNumber, 20), hash: untrustedText(snapshot.blockHash, 66) },
+    ...(extra.pinnedAddress === undefined ? {} : { pinnedAddress: untrustedText(extra.pinnedAddress, 45) }),
+    links: ensLinks(snapshot),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The desk
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The live service's gate (a `LiveService` subset). */
+export interface HireGate {
+  admitTask(address: string, id: string, cap: bigint): { readonly ok: true } | { readonly ok: false; readonly status: 429 | 503; readonly error: string; readonly detail: string };
+  settleTask(id: string, spent: bigint, payment?: "none" | "known" | "unknown"): boolean;
+  unresolvedTasks(): { readonly id: string; readonly amount: bigint }[];
+  paidGate(): { readonly ok: true } | { readonly ok: false; readonly reason: string };
+}
+
+/** A paid API of the witness catalogue (structurally the requester MCP server's `Provider`). */
+export interface HireProvider {
+  readonly id: string;
+  readonly description: string;
+  readonly method: "GET";
+  readonly host: string;
+  readonly path: string;
+  readonly profileId: string;
+  readonly upstream: AllowedApi["upstream"];
+}
+
+export type CatalogueOutcome = { readonly ok: true; readonly version: string; readonly providers: readonly HireProvider[] } | { readonly ok: false; readonly reason: string };
+
+export interface HireRequester {
+  readonly router: RouterPort;
+  readonly lab: Lab;
+  readonly transportFor: (home: string) => RequesterTransport;
+  /** Tests only: let a loopback TLS worker through the pinned transport. */
+  readonly connection?: WorkerConnection;
+}
+
+export interface HireDeskDeps {
+  readonly config: HireConfig;
+  readonly dataDir: string;
+  readonly gate: HireGate;
+  readonly resolve: EnsResolutionPort;
+  readonly catalogue: () => Promise<CatalogueOutcome>;
+  readonly requester: HireRequester;
+  readonly guard: OutputGuard;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly log?: (line: string) => void;
+  /** Tests: the requester's idle timeout toward the worker. */
+  readonly idleTimeoutMs?: number;
+}
+
+export type DeskAnswer = { readonly ok: true; readonly status: number; readonly body: unknown } | { readonly ok: false; readonly status: number; readonly error: string; readonly detail: string; readonly retryAfterSeconds?: number };
+
+const HIRE_ID = /^[0-9a-f]{24}$/;
+export const isHireId = (id: string): boolean => HIRE_ID.test(id);
+const API_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+interface JobMeta {
+  readonly version: "subetha-live-hire-v1";
+  readonly id: string;
+  readonly createdAt: string;
+  readonly name: string;
+  readonly apiIds: readonly string[];
+  readonly reserved: string;
+  readonly contrast: "ens" | "local";
+  readonly noCallName?: string;
+}
+
+interface PartOutcome {
+  readonly error?: string;
+  readonly ended?: string;
+}
+
+interface Job {
+  readonly meta: JobMeta;
+  readonly apis: readonly HireProvider[];
+  phase: "main" | "contrast" | "closing" | "done";
+  main?: PartOutcome;
+  contrast?: PartOutcome;
+}
+
+/** Hires one at a time; every hire is admitted through the live service's gate. */
+export class HireDesk {
+  readonly #deps: HireDeskDeps;
+  readonly #config: HireConfig;
+  readonly #now: () => number;
+  readonly #sleep: (ms: number) => Promise<void>;
+  readonly #log: (line: string) => void;
+  readonly #root: string;
+  readonly #hireRate: RateLimiter;
+  readonly #resolveRate: RateLimiter;
+  readonly #jobs = new Map<string, Job>();
+  #running: Promise<void> | undefined;
+  #resolving = 0;
+  #viewCache: { readonly id: string; readonly at: number; readonly view: unknown } | undefined;
+  #quotes: number[] = [];
+  #stopping = false;
+
+  constructor(deps: HireDeskDeps) {
+    this.#deps = deps;
+    this.#config = deps.config;
+    this.#now = deps.now ?? Date.now;
+    this.#sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.#log = deps.log ?? (() => undefined);
+    this.#root = privateDir(path.join(deps.dataDir, "hire"));
+    this.#hireRate = new RateLimiter(this.#config.hires);
+    this.#resolveRate = new RateLimiter(this.#config.resolves);
+  }
+
+  get config(): HireConfig {
+    return this.#config;
+  }
+
+  #dir(id: string): string {
+    return path.join(this.#root, id);
+  }
+  #home(id: string, part: "main" | "contrast"): string {
+    return path.join(this.#dir(id), part, `task-${id}`, "requester-home");
+  }
+
+  /** `GET /api/hire`: what the page needs before anything is asked: names, caps, the catalogue, the disclosures. */
+  async info(): Promise<unknown> {
+    const catalogue = await this.#catalogue();
+    const gate = this.#deps.gate.paidGate();
+    return {
+      enabled: true,
+      accepting: !this.#stopping && gate.ok && catalogue.ok,
+      ...(gate.ok ? {} : { paidWorkOff: gate.reason }),
+      busy: this.#running !== undefined,
+      defaultName: this.#config.defaultName,
+      sponsoredNames: this.#config.sponsoredNames,
+      operatedBySubEtha: this.#config.operatedNames,
+      noCallContrast: this.#config.noCallName === undefined ? { kind: "local", label: LOCAL_NOCALL_LABEL } : { kind: "ens", name: this.#config.noCallName, operatedBySubEtha: this.#config.operatedNames.includes(this.#config.noCallName) },
+      requester: { id: this.#config.requesterId, label: "Sponsored requester; team test funds", operatedBy: "SubEtha" },
+      witness: this.#config.witnessOrigin,
+      caps: { maxApis: this.#config.maxApis, maxCalls: this.#config.maxCalls, perCallMaxAtomic: this.#config.perCallMaxAtomic.toString(), totalMaxAtomic: this.#config.totalMaxAtomic.toString(), asset: "test USDC (6 decimals)", network: NETWORK },
+      instruction: this.#config.instruction,
+      apis: catalogue.ok ? catalogue.providers.map((provider) => apiView(provider)) : [],
+      ...(catalogue.ok ? { catalogueVersion: untrustedText(catalogue.version, 100) } : { catalogueUnavailable: catalogue.reason }),
+      rateLimits: { hires: this.#config.hires, resolves: this.#config.resolves },
+      disclosures: HIRE_DISCLOSURES,
+    };
+  }
+
+  async #catalogue(): Promise<CatalogueOutcome> {
+    try {
+      const outcome = await this.#deps.catalogue();
+      if (!outcome.ok) return outcome;
+      // Under this page's per-call cap only; at most 16 shown.
+      const providers = outcome.providers.filter((provider) => API_ID.test(provider.id) && DIGITS.test(provider.upstream.maxAmount) && BigInt(provider.upstream.maxAmount) < this.#config.perCallMaxAtomic).slice(0, 16);
+      return providers.length === 0 ? { ok: false, reason: "witness_catalogue_above_ceiling" } : { ok: true, version: outcome.version, providers };
+    } catch {
+      return { ok: false, reason: "witness_catalogue_unavailable" };
+    }
+  }
+
+  /** `POST /api/hire/resolve`: a fresh read at one pinned block. Nothing is contacted but the ENS RPC. */
+  async resolve(input: unknown, address: string): Promise<DeskAnswer> {
+    const raw = isRecord(input) ? input["name"] : undefined;
+    if (typeof raw !== "string" || raw.length > 255) return { ok: false, status: 400, error: "bad_name", detail: "Send {\"name\": \"<an ENS name ending in .eth>\"}." };
+    const name = normalizeEnsName(raw);
+    if (name === undefined) return { ok: false, status: 400, error: "ens_name_invalid", detail: "That is not an ENS name this page accepts (letters, digits and dashes, ending in .eth)." };
+    const now = this.#now();
+    const rate = this.#resolveRate.check(address, now);
+    if (!rate.ok) return { ok: false, status: 429, error: rate.reason, detail: "Too many ENS look-ups for now.", retryAfterSeconds: rate.retryAfterSeconds };
+    if (this.#resolving >= 2) return { ok: false, status: 503, error: "resolve_busy", detail: "Other look-ups are in progress. Try again in a few seconds.", retryAfterSeconds: 3 };
+    this.#resolveRate.record(address, now);
+    this.#resolving += 1;
+    let outcome: Awaited<ReturnType<EnsResolutionPort>>;
+    try {
+      outcome = await this.#deps.resolve(name);
+    } catch {
+      outcome = { ok: false, reason: "ens_unreachable" };
+    } finally {
+      this.#resolving -= 1;
+    }
+    if (!outcome.ok) return { ok: false, status: 422, error: untrustedText(outcome.reason, 60), detail: "The name does not resolve to a hireable worker (fixed reason code). Nothing was contacted or paid." };
+    const sponsored = this.#config.sponsoredNames.includes(outcome.snapshot.ensName);
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        resolution: snapshotView(outcome.snapshot),
+        sponsored,
+        ...(sponsored ? {} : { notSponsored: "not_sponsored: this name resolves, but the sponsored requester hires only the names on its allowlist with team funds. This is sponsor policy, not an ENS failure." }),
+        operatedBySubEtha: this.#config.operatedNames.includes(outcome.snapshot.ensName),
+        note: "Read now at one pinned Sepolia block (CCIP-Read off). The worker's endpoint was not contacted. A hire resolves the name again and records its own snapshot; the worker must sign its acceptance with the address record before anything is paid.",
+        whatTheSignatureSays: HIRE_DISCLOSURES.ensSignature,
+      },
+    };
+  }
+
+  /** `POST /api/hire`: admits and starts one hire. Answers at once; the hire runs in the background. */
+  async start(input: unknown, address: string): Promise<DeskAnswer> {
+    if (this.#stopping) return { ok: false, status: 503, error: "demo_stopping", detail: "The service is stopping and starts no new hire.", retryAfterSeconds: 120 };
+    if (!isRecord(input)) return { ok: false, status: 400, error: "bad_json", detail: "Send {\"name\": \"<ENS name>\", \"apis\": [\"<api id>\", ...]}." };
+    const rawName = input["name"];
+    if (typeof rawName !== "string" || rawName.length > 255) return { ok: false, status: 400, error: "bad_name", detail: "name must be an ENS name." };
+    const name = normalizeEnsName(rawName);
+    if (name === undefined) return { ok: false, status: 400, error: "ens_name_invalid", detail: "That is not an ENS name this page accepts." };
+    // N-5: sponsor policy, not an ENS failure. Nothing is resolved, contacted or reserved for another name.
+    if (!this.#config.sponsoredNames.includes(name)) return { ok: false, status: 403, error: "not_sponsored", detail: "The sponsored requester hires only the names on its allowlist with team funds. Use the resolve step to see any other name's records." };
+    const rawApis = input["apis"];
+    if (!Array.isArray(rawApis) || rawApis.length === 0 || rawApis.length > this.#config.maxApis || rawApis.some((entry) => typeof entry !== "string" || !API_ID.test(entry)) || new Set(rawApis).size !== rawApis.length) {
+      return { ok: false, status: 400, error: "bad_apis", detail: `apis must list 1 to ${this.#config.maxApis} different API ids from GET /api/hire.` };
+    }
+    // Cheap refusals first (nothing fetched): busy, then the hire rate limit. Both are checked again after the
+    // catalogue read, with no await between that re-check and the reservation (two POSTs at once: one wins).
+    const refusal = this.#busyOrLimited(address);
+    if (refusal !== undefined) return refusal;
+    const catalogue = await this.#catalogue();
+    if (!catalogue.ok) return { ok: false, status: 503, error: "catalogue_unavailable", detail: "The witness's catalogue of paid APIs cannot be read right now; nothing was started." };
+    const apis = (rawApis as string[]).map((id) => catalogue.providers.find((provider) => provider.id === id));
+    if (apis.some((api) => api === undefined)) return { ok: false, status: 400, error: "api_not_in_catalogue", detail: "Every API id must be one of the witness catalogue's (GET /api/hire)." };
+    const again = this.#busyOrLimited(address);
+    if (again !== undefined) return again;
+    const now = this.#now();
+
+    const id = randomBytes(12).toString("hex");
+    const contrast = this.#config.noCallName === undefined ? "local" : "ens";
+    // The whole cap of every hire that may run is held (the no-call worker's hire is a hire under the same mandate
+    // terms: it asks for no call, but a reservation never assumes what a worker will do).
+    const reserved = this.#config.totalMaxAtomic * (contrast === "ens" ? 2n : 1n);
+    const meta: JobMeta = { version: "subetha-live-hire-v1", id, createdAt: new Date(now).toISOString(), name, apiIds: rawApis as string[], reserved: reserved.toString(), contrast, ...(this.#config.noCallName === undefined ? {} : { noCallName: this.#config.noCallName }) };
+    // The directory and its note exist before the reservation, so a restart can tell this reservation is a hire's.
+    try {
+      privateDir(this.#dir(id));
+      writePrivateJson(path.join(this.#dir(id), "job.json"), meta);
+    } catch {
+      return { ok: false, status: 503, error: "hire_not_created", detail: "The hire's files could not be written; nothing was started." };
+    }
+    const admitted = this.#deps.gate.admitTask(address, id, reserved);
+    if (!admitted.ok) {
+      rmSync(this.#dir(id), { recursive: true, force: true });
+      return { ok: false, status: admitted.status, error: admitted.error, detail: admitted.detail };
+    }
+    this.#hireRate.record(address, now);
+    const job: Job = { meta, apis: apis as HireProvider[], phase: "main" };
+    this.#jobs.set(id, job);
+    this.#running = this.#run(job).finally(() => {
+      this.#running = undefined;
+    });
+    return { ok: true, status: 202, body: { id, state: "running", links: { self: `/api/hire/${id}`, page: `/hire/${id}` }, next: `Read /api/hire/${id} until state is "done".` } };
+  }
+
+  #busyOrLimited(address: string): DeskAnswer | undefined {
+    if (this.#stopping) return { ok: false, status: 503, error: "demo_stopping", detail: "The service is stopping and starts no new hire.", retryAfterSeconds: 120 };
+    if (this.#running !== undefined) return { ok: false, status: 503, error: "hire_busy", detail: "One hire runs at a time. Watch it, or try again in a few minutes.", retryAfterSeconds: 60 };
+    const rate = this.#hireRate.check(address, this.#now());
+    if (rate.ok) return undefined;
+    return { ok: false, status: 429, error: rate.reason, detail: rate.reason === "rate_limited_address" ? `This address has started the allowed number of hires for now (${this.#config.hires.perIpPerHour} an hour, ${this.#config.hires.perIpPerDay} a day).` : `The page has reached its hourly number of hires (${this.#config.hires.globalPerHour}).`, retryAfterSeconds: rate.retryAfterSeconds };
+  }
+
+  /** The Router port the sponsored requester uses: the paid gate and the quote pacing before every quote and signature. */
+  #gatedRouter(): RouterPort {
+    const router = this.#deps.requester.router;
+    const gateOrThrow = (): void => {
+      const gate = this.#deps.gate.paidGate();
+      if (this.#stopping || !gate.ok) throw new Error("paid_work_off");
+    };
+    return {
+      privateQuote: async (input) => {
+        for (let round = 0; round < 8; round += 1) {
+          const now = this.#now();
+          this.#quotes = this.#quotes.filter((at) => at > now - 60_000);
+          if (this.#quotes.length < this.#config.quotesPerMinute) break;
+          await this.#sleep(Math.max(1_000, this.#quotes[0]! + 60_000 - now));
+        }
+        const now = this.#now();
+        this.#quotes = this.#quotes.filter((at) => at > now - 60_000);
+        if (this.#quotes.length >= this.#config.quotesPerMinute) return { ok: false, error: "paced" };
+        const gate = this.#deps.gate.paidGate();
+        if (this.#stopping || !gate.ok) return { ok: false, error: "paid_work_off" };
+        this.#quotes.push(now);
+        return router.privateQuote(input);
+      },
+      privatePurchase: (input) => router.privatePurchase(input),
+      privateAttest: (input) => router.privateAttest(input),
+      privateRecord: (input) => router.privateRecord(input),
+      status: (paymentId, ownerKey) => router.status(paymentId, ownerKey),
+      signInbound: async (offer) => {
+        gateOrThrow();
+        return router.signInbound(offer);
+      },
+      ...(router.signPersonal === undefined ? {} : { signPersonal: (text: string) => router.signPersonal!(text) }),
+      envelopeBytes: (order, outbound, inbound) => router.envelopeBytes(order, outbound, inbound),
+    };
+  }
+
+  /**
+   * One hire (the main one, or the no-call contrast) through the requester code a user's toolkit runs: the name is
+   * resolved afresh and its endpoint pinned (a refusal writes nothing), the mandate is written into a fresh requester
+   * home, then `hireEns` runs the hire orchestrator with the witness transport and the pinned worker transport.
+   */
+  async #part(job: Job, part: "main" | "contrast", name: string): Promise<PartOutcome> {
+    const connection = this.#deps.requester.connection ?? {};
+    try {
+      const resolved = await resolveForHire(this.#deps.resolve, name, connection);
+      if (!resolved.ok) return { error: untrustedText(resolved.reason, 80) };
+      const first = job.apis[0];
+      if (first === undefined) return { error: "bad_mandate" };
+      const taskId = `task-${job.meta.id}`;
+      const now = this.#now();
+      const mandate = parseMandate({
+        version: MANDATE_VERSION,
+        taskId,
+        worker: "ens-worker",
+        profileId: first.profileId,
+        inbound: { network: NETWORK, asset: USDC },
+        allow: job.apis.map((api) => ({ method: api.method, host: api.host, path: api.path, upstream: api.upstream, ...(api.profileId === first.profileId ? {} : { profileId: api.profileId }) })),
+        perCallMaxTotal: this.#config.perCallMaxAtomic.toString(),
+        totalMax: this.#config.totalMaxAtomic.toString(),
+        maxCalls: this.#config.maxCalls,
+        acceptTlsModes: ["proxy"],
+        createdAtMs: now,
+        expiresAtMs: now + this.#config.mandateMinutes * 60_000,
+      });
+      if (!mandate.ok) return { error: "bad_mandate" };
+      const dir = privateDir(path.join(this.#dir(job.meta.id), part, taskId));
+      const home = privateDir(path.join(dir, "requester-home"));
+      const handoffDir = privateDir(path.join(dir, "handoff"));
+      writePrivateJson(path.join(home, "mandate.json"), mandate.value);
+      appendLedger(path.join(home, "ledger.jsonl"), { type: "mandate_created", taskId }, this.#now);
+      const apis: HireApi[] = job.apis.map((api) => ({ id: api.id, description: api.description, target: { method: "GET", host: api.host, path: api.path } }));
+      const result = await hireEns(
+        { router: this.#gatedRouter(), lab: this.#deps.requester.lab, transport: this.#deps.requester.transportFor(home), resolve: this.#deps.resolve, connection, now: this.#now, sleep: this.#sleep, log: this.#log },
+        { home, handoffDir, trust: this.#config.trust, requester: this.#config.requesterId, name, resolved: resolved.worker, instruction: this.#config.instruction, apis, ...(this.#deps.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: this.#deps.idleTimeoutMs }) },
+      );
+      if (!result.ok) return { error: untrustedText(result.reason, 80) };
+      return { ended: untrustedText(result.ended, 40) };
+    } catch {
+      return { error: "internal" };
+    }
+  }
+
+  async #run(job: Job): Promise<void> {
+    try {
+      job.main = await this.#part(job, "main", job.meta.name);
+      if (job.meta.contrast === "ens" && job.meta.noCallName !== undefined && !this.#stopping) {
+        job.phase = "contrast";
+        job.contrast = await this.#part(job, "contrast", job.meta.noCallName);
+      }
+    } finally {
+      job.phase = "closing";
+      this.#close(job.meta, { main: job.main, contrast: job.contrast });
+      job.phase = "done";
+    }
+  }
+
+  /** Settles the reservation to what the requester's ledgers say, and publishes the final view. */
+  #close(meta: JobMeta, outcomes: { readonly main?: PartOutcome | undefined; readonly contrast?: PartOutcome | undefined }, interrupted = false): boolean {
+    const held = BigInt(meta.reserved);
+    let spent = 0n;
+    let payment: "none" | "known" | "unknown" = "none";
+    for (const part of ["main", "contrast"] as const) {
+      const home = this.#home(meta.id, part);
+      let lines: LedgerLine[];
+      try {
+        lines = readLedger(path.join(home, "ledger.jsonl"));
+      } catch {
+        // A ledger that cannot be read: the whole reservation counts as spent, and the payment status is unknown.
+        spent = held;
+        payment = "unknown";
+        break;
+      }
+      spent += summarize(lines).consumed;
+      const ambiguity = paymentOf(lines);
+      if (ambiguity === "unknown" || (ambiguity === "known" && payment === "none")) payment = ambiguity;
+    }
+    if (spent > held) spent = held;
+    const view = this.#viewOf(meta, outcomes, "done", interrupted);
+    const text = JSON.stringify(view);
+    try {
+      writePrivateJson(path.join(this.#dir(meta.id), "view.json"), this.#deps.guard.clean(text) ? view : { id: meta.id, state: "done", withheld: true, detail: "The service withheld this hire's details." });
+    } catch {
+      this.#log("live: hire: the final view could not be written");
+    }
+    const settled = this.#deps.gate.settleTask(meta.id, spent, payment);
+    if (!settled) this.#log("live: hire: the reservation could not be settled; its files are kept");
+    this.#prune();
+    return settled;
+  }
+
+  #prune(): void {
+    let entries: { id: string; at: number }[];
+    try {
+      entries = readdirSync(this.#root)
+        .filter((entry) => HIRE_ID.test(entry) && existsSync(path.join(this.#root, entry, "view.json")))
+        .map((entry) => ({ id: entry, at: statSync(path.join(this.#root, entry, "view.json")).mtimeMs }));
+    } catch {
+      return;
+    }
+    const open = new Set(this.#deps.gate.unresolvedTasks().map((entry) => entry.id));
+    entries.sort((a, b) => b.at - a.at);
+    for (const entry of entries.slice(this.#config.retain)) {
+      const phase = this.#jobs.get(entry.id)?.phase;
+      if (open.has(entry.id) || (phase !== undefined && phase !== "done")) continue;
+      rmSync(path.join(this.#root, entry.id), { recursive: true, force: true });
+      this.#jobs.delete(entry.id);
+    }
+  }
+
+  /**
+   * Call once at start, before the agent tasks' recovery: a hire an earlier process left open is not resumed (nothing
+   * is ever bought again); its reservation is settled from its own ledgers (the whole reservation when they cannot be
+   * read), and its view is published as interrupted.
+   */
+  recover(): void {
+    const unresolved = new Map(this.#deps.gate.unresolvedTasks().map((entry) => [entry.id, entry.amount]));
+    let entries: string[];
+    try {
+      entries = readdirSync(this.#root).filter((entry) => HIRE_ID.test(entry));
+    } catch {
+      return;
+    }
+    for (const id of entries) {
+      if (existsSync(path.join(this.#dir(id), "view.json"))) {
+        // Published; only the settlement may have been lost.
+        if (unresolved.has(id)) this.#settleFromFiles(id, unresolved.get(id)!);
+        continue;
+      }
+      const meta = readMeta(path.join(this.#dir(id), "job.json"));
+      if (meta === undefined || meta.id !== id) {
+        if (unresolved.has(id)) this.#deps.gate.settleTask(id, unresolved.get(id)!, "unknown");
+        continue;
+      }
+      if (!unresolved.has(id)) {
+        // Never admitted (the reservation was refused) or already settled: nothing to account for.
+        rmSync(this.#dir(id), { recursive: true, force: true });
+        continue;
+      }
+      this.#close(meta, {}, true);
+      this.#log("live: a hire left open by an earlier process was closed from its own files (not resumed)");
+    }
+  }
+
+  #settleFromFiles(id: string, held: bigint): void {
+    const meta = readMeta(path.join(this.#dir(id), "job.json"));
+    if (meta === undefined) {
+      this.#deps.gate.settleTask(id, held, "unknown");
+      return;
+    }
+    let spent = 0n;
+    let payment: "none" | "known" | "unknown" = "none";
+    for (const part of ["main", "contrast"] as const) {
+      try {
+        const lines = readLedger(path.join(this.#home(id, part), "ledger.jsonl"));
+        spent += summarize(lines).consumed;
+        const each = paymentOf(lines);
+        if (each === "unknown" || (each === "known" && payment === "none")) payment = each;
+      } catch {
+        spent = held;
+        payment = "unknown";
+        break;
+      }
+    }
+    this.#deps.gate.settleTask(id, spent > held ? held : spent, payment);
+  }
+
+  /** `GET /api/hire/{id}`. */
+  view(id: string): unknown {
+    if (!HIRE_ID.test(id)) return undefined;
+    const job = this.#jobs.get(id);
+    if (job !== undefined && job.phase !== "done") {
+      // A running hire's view is rebuilt from its files at most once a second, however often it is polled.
+      const now = this.#now();
+      const cached = this.#viewCache;
+      if (cached !== undefined && cached.id === id && now - cached.at < 1_000 && now >= cached.at) return cached.view;
+      const view = this.#viewOf(job.meta, { main: job.main, contrast: job.contrast }, "running", false, job.phase);
+      this.#viewCache = { id, at: now, view };
+      return view;
+    }
+    const saved = readJson(path.join(this.#dir(id), "view.json"), 2 * 1024 * 1024);
+    return isRecord(saved) && saved["id"] === id ? saved : undefined;
+  }
+
+  /** Resolves when no hire is running (tests). */
+  async idle(): Promise<void> {
+    while (this.#running !== undefined) await this.#running;
+  }
+
+  /** No new hire; resolves when the running one has ended (its paid steps stop at the gate, which is off by now). */
+  async stop(): Promise<void> {
+    this.#stopping = true;
+    await this.#running;
+  }
+
+  #viewOf(meta: JobMeta, outcomes: { readonly main?: PartOutcome | undefined; readonly contrast?: PartOutcome | undefined }, state: "running" | "done", interrupted: boolean, phase?: Job["phase"]): Record<string, unknown> {
+    const apis = new Map(this.#jobs.get(meta.id)?.apis.map((api) => [api.id, api]) ?? []);
+    // The main hire runs first; once the desk is past it (contrast, closing, done) it will not move any more.
+    const mainMode: PartMode = state === "running" && phase === "main" ? "active" : "terminal";
+    const contrastMode: PartMode = state !== "running" || phase === "closing" ? "terminal" : phase === "contrast" ? "active" : "waiting";
+    const main = partView(this.#home(meta.id, "main"), apis, this.#config.operatedNames, outcomes.main, mainMode);
+    let contrast: Record<string, unknown>;
+    if (meta.contrast === "ens") {
+      contrast = { kind: "ens", label: "Labelled no-call worker, found by its ENS name: it answers from memory and never asks for a paid call. Same task, same caps, same requester.", ...partView(this.#home(meta.id, "contrast"), apis, this.#config.operatedNames, outcomes.contrast, contrastMode) };
+    } else {
+      contrast = localContrast(this.#home(meta.id, "main"));
+    }
+    return {
+      id: meta.id,
+      state,
+      ...(phase === undefined || state === "done" ? {} : { phase }),
+      ...(interrupted ? { interrupted: "The service restarted during this hire. It was not resumed (nothing is bought again); the record below is what the requester had written." } : {}),
+      createdAt: meta.createdAt,
+      name: meta.name,
+      apis: meta.apiIds.map((apiId) => {
+        const api = apis.get(apiId);
+        return api === undefined ? { id: apiId } : apiView(api);
+      }),
+      caps: { maxCalls: this.#config.maxCalls, perCallMaxAtomic: this.#config.perCallMaxAtomic.toString(), totalMaxAtomic: this.#config.totalMaxAtomic.toString() },
+      requester: { id: this.#config.requesterId, label: "Sponsored requester; team test funds", operatedBy: "SubEtha" },
+      instruction: this.#config.instruction,
+      hire: main,
+      contrast,
+      disclosures: HIRE_DISCLOSURES,
+      nonClaims: TASK_NON_CLAIMS,
+      links: { self: `/api/hire/${meta.id}`, page: `/hire/${meta.id}` },
+      ...(state === "running" ? { next: `Read /api/hire/${meta.id} again until state is "done".` } : {}),
+    };
+  }
+}
+
+function readMeta(file: string): JobMeta | undefined {
+  const raw = readJson(file, 16 * 1024);
+  if (!isRecord(raw) || raw["version"] !== "subetha-live-hire-v1" || typeof raw["id"] !== "string" || typeof raw["name"] !== "string" || !Array.isArray(raw["apiIds"]) || typeof raw["reserved"] !== "string" || !DIGITS.test(raw["reserved"])) return undefined;
+  return raw as unknown as JobMeta;
+}
+
+/**
+ * What the requester knows about a SIGNED call's inbound payment, from the last purchase outcome it recorded (one
+ * mapping for the display and the accounting):
+ * - `paid`: the Router handed over the session (`awaiting_session`, and `finalize_failed` after it) or reported a
+ *   paid purchase whose data is unavailable (`paid_data_unavailable`);
+ * - `refused_by_router`: the credential was refused before or by the Router with a definite answer;
+ * - `uncertain`: everything else — no answer recorded, a lost or unreadable answer (`response_lost`, `unknown`,
+ *   `uncertain`) or any outcome this code does not know. Uncertain is never shown as paid or as refused.
+ */
+export function signedPaymentOf(outcome: string | undefined): "paid" | "refused_by_router" | "uncertain" {
+  if (outcome === "awaiting_session" || outcome === "finalize_failed" || outcome === "paid_data_unavailable") return "paid";
+  if (outcome === "rejected" || outcome === "payment_required" || outcome === "not_approved" || outcome === "approval_mismatch" || outcome === "resource_mismatch") return "refused_by_router";
+  return "uncertain";
+}
+
+function lastPurchase(lines: readonly LedgerLine[], callNumber: number): { readonly outcome?: string; readonly reason?: string } | undefined {
+  return lines.filter((line) => line.type === "call_purchase" && (line as { callNumber: number }).callNumber === callNumber).pop() as { outcome?: string; reason?: string } | undefined;
+}
+
+/** Whether a ledger shows a signature whose payment outcome is not established (feeds the service's pause). */
+function paymentOf(lines: readonly LedgerLine[]): "none" | "known" | "unknown" {
+  const signed = lines.filter((line) => line.type === "call_signed").map((line) => (line as { callNumber: number }).callNumber);
+  if (signed.length === 0) return "none";
+  for (const callNumber of signed) if (signedPaymentOf(lastPurchase(lines, callNumber)?.outcome) === "uncertain") return "unknown";
+  return "known";
+}
+
+function apiView(provider: HireProvider): Record<string, unknown> {
+  return { id: provider.id, description: untrustedText(provider.description, 200), url: `https://${provider.host}${provider.path}`, upstreamMaxAtomic: provider.upstream.maxAmount };
+}
+
+/**
+ * Whether a hire part is running now (`active`), has not started yet (`waiting`), or will not move any more
+ * (`terminal`: finished, refused, or interrupted by a restart and not resumed). A terminal part never shows a state as
+ * pending: what did not happen is shown as not reached, not signed, without a bundle, or not verified.
+ */
+type PartMode = "active" | "waiting" | "terminal";
+const openState = (mode: PartMode, terminal: string): string => (mode === "active" ? "running" : mode === "waiting" ? "pending" : terminal);
+
+/** One requester home (one hire) as shown: from its records only. */
+function partView(home: string, apis: ReadonlyMap<string, HireProvider>, operated: readonly string[], outcome: PartOutcome | undefined, mode: PartMode): Record<string, unknown> {
+  const record = readHire(home);
+  let ledger: LedgerLine[] = [];
+  let ledgerReadable = true;
+  try {
+    ledger = readLedger(path.join(home, "ledger.jsonl"));
+  } catch {
+    ledgerReadable = false;
+  }
+  const verdictRaw = readJson(path.join(home, "task-verdict.json"), 1024 * 1024);
+  const verdict = isRecord(verdictRaw) ? verdictRaw : undefined;
+  const answerRaw = readJson(path.join(home, "worker-answer.json"), 64 * 1024);
+  const answer = isRecord(answerRaw) && answerRaw["version"] === AGENT_ANSWER_VERSION ? answerRaw : undefined;
+  const worker = record?.worker.kind === "ens" ? record.worker : undefined;
+
+  const steps: Record<string, unknown>[] = [];
+  steps.push({ step: "resolve", state: worker !== undefined ? "done" : outcome?.error !== undefined ? "failed" : openState(mode, "not_reached"), ...(worker === undefined && outcome?.error !== undefined ? { reason: outcome.error } : {}) });
+  const acceptance = record?.acceptance;
+  steps.push({
+    step: "challenge_signed",
+    state: acceptance === undefined ? (worker === undefined && mode === "active" ? "pending" : openState(mode, "not_reached")) : acceptance.valid ? "pass" : "fail",
+    detail: "The worker signed a fresh challenge (nonce) for this task; the requester rebuilt the text from its own values and checked the signer against the name's address record, before anything was quoted or paid.",
+    ...(worker === undefined ? {} : { expectedSigner: worker.address }),
+  });
+
+  const calls = (record?.seqs ?? []).map((seq) => {
+    const last = seq.history[seq.history.length - 1];
+    const planned = [...seq.history].reverse().find((entry) => entry.state === "planning" || entry.state === "call_ended") as { callNumber?: number } | undefined;
+    const callNumber = planned?.callNumber;
+    const refused = seq.history.find((entry) => entry.state === "refused") as { reason?: string } | undefined;
+    const api = apis.get(seq.apiId);
+    const base: Record<string, unknown> = { seq: seq.seq, apiId: untrustedText(seq.apiId, 64), ...(api === undefined ? {} : { url: `https://${api.host}${api.path}` }), lastState: last?.state ?? "received" };
+    if (refused !== undefined) return { ...base, policy: { state: "refused", reason: untrustedText(refused.reason, 120) }, paid: { state: "none" }, witnessed: { state: "none" }, verified: { state: "none" } };
+    if (callNumber === undefined) {
+      const later = openState(mode === "active" ? "waiting" : mode, "not_reached");
+      return { ...base, policy: { state: openState(mode, "not_reached") }, paid: { state: later }, witnessed: { state: later }, verified: { state: later } };
+    }
+    return { ...base, callNumber, ...callView(home, ledger, callNumber, mode) };
+  });
+
+  const result = record?.result;
+  const claimsRaw = Array.isArray(verdict?.["claims"]) ? (verdict!["claims"] as unknown[]) : [];
+  const summary = isRecord(verdict?.["summary"]) ? (verdict!["summary"] as Record<string, unknown>) : undefined;
+  const verdictWorker = isRecord(verdict?.["worker"]) ? (verdict!["worker"] as Record<string, unknown>) : undefined;
+  const ledgerSummary = ledgerReadable ? summarize(ledger) : undefined;
+  // Calls whose inbound payment the Router confirmed (handover or a paid outcome), as opposed to calls reserved.
+  const confirmedPaid = calls.filter((call) => isRecord((call as Record<string, unknown>)["paid"]) && ((call as Record<string, unknown>)["paid"] as Record<string, unknown>)["state"] === "paid").length;
+  return {
+    ...(worker === undefined ? {} : { worker: { ...snapshotView(worker, { pinnedAddress: worker.pinnedAddress }), operatedBySubEtha: operated.includes(worker.ensName) } }),
+    ...(outcome?.error === undefined ? {} : { refused: { reason: outcome.error, note: "The hire did not run past this point. Nothing was paid after the refusal." } }),
+    ...(outcome?.ended === undefined ? {} : { ended: outcome.ended }),
+    steps,
+    calls,
+    answer:
+      answer === undefined
+        ? { present: false, ...(result === undefined ? {} : { signature: { valid: result.valid, ...(result.reason === undefined ? {} : { reason: untrustedText(result.reason, 60) }) } }) }
+        : {
+            present: true,
+            untrusted: true,
+            text: untrustedText(answer["answer"], 4000, true),
+            signature: {
+              checkedAgainst: worker?.address,
+              valid: result?.valid === true,
+              ...(result?.reason === undefined ? {} : { reason: untrustedText(result.reason, 60) }),
+              meaning: HIRE_DISCLOSURES.ensSignature,
+            },
+          },
+    claims: claimsRaw.filter(isRecord).slice(0, 20).map((claim) => ({
+      text: untrustedText(claim["text"], 500),
+      callNumber: typeof claim["callNumber"] === "number" ? claim["callNumber"] : null,
+      quote: untrustedText(claim["quote"], 200),
+      status: untrustedText(claim["status"], 40),
+      matched: claim["status"] === "backed",
+    })),
+    ...(summary === undefined
+      ? {}
+      : {
+          summary: {
+            // `reservedCalls`: every call the requester reserved budget for (the task verdict's call records);
+            // `paidCalls`: those whose inbound payment the Router confirmed; `verifiedCalls`: verified by the requester.
+            reservedCalls: summary["paidCalls"],
+            paidCalls: confirmedPaid,
+            verifiedCalls: summary["verifiedCalls"],
+            claims: summary["claims"],
+            matchedQuotes: summary["backedClaims"],
+            quotes: untrustedText(summary["quotes"], 30),
+            uncheckedSentences: summary["uncheckedSentences"],
+          },
+        }),
+    ...(verdictWorker === undefined ? {} : { workerChecks: { acceptanceValid: verdictWorker["acceptanceValid"] === true, answerSignatureValid: verdictWorker["answerSignatureValid"] === true, ...(typeof verdictWorker["reason"] === "string" ? { reason: untrustedText(verdictWorker["reason"], 60) } : {}) } }),
+    spending: ledgerSummary === undefined ? { readable: false } : { fromRequesterLedger: true, committedAtomic: ledgerSummary.consumed.toString(), reservedCalls: ledgerSummary.calls, routerConfirmedPaidCalls: confirmedPaid, note: SPENDING_NOTE },
+  };
+}
+
+/** What the ledger figure is, and is not (requirements section 5). */
+export const SPENDING_NOTE =
+  "Committed against the cap: every call the requester reserved budget for before signing, from its own ledger, whether or not the payment settled. It is not a statement that every reserved amount was paid on chain.";
+
+/** One paid call's evidence, step by step, from the ledger, the execution record and the per-call verdict. */
+function callView(home: string, ledger: readonly LedgerLine[], callNumber: number, mode: PartMode): Record<string, unknown> {
+  const active = mode === "active";
+  const terminal = mode === "terminal";
+  const mine = ledger.filter((line) => (line as { callNumber?: number }).callNumber === callNumber);
+  const reserved = mine.find((line) => line.type === "call_reserved") as Extract<LedgerLine, { type: "call_reserved" }> | undefined;
+  const signed = mine.some((line) => line.type === "call_signed");
+  const purchase = lastPurchase(ledger, callNumber);
+  const execution = readExecution(callDirFor(home, callNumber));
+  const verdictRaw = readJson(path.join(callDirFor(home, callNumber), "verdict.json"), 256 * 1024);
+  const verdict = isRecord(verdictRaw) && verdictRaw["callNumber"] === callNumber ? verdictRaw : undefined;
+  const router = isRecord(verdict?.["router"]) ? (verdict!["router"] as Record<string, unknown>) : {};
+  const proofCheck = isRecord(verdict?.["proofCheck"]) ? (verdict!["proofCheck"] as Record<string, unknown>) : undefined;
+  const pending = active ? "running" : "pending";
+  const lastExec = execution?.lastState;
+  // Not signed: either the record says so, or the hire will not move any more (a reservation that was never signed).
+  const paidState = !signed
+    ? reserved === undefined
+      ? terminal ? "not_reached" : pending
+      : purchase?.outcome === "not_signed" || terminal ? "not_signed" : pending
+    : purchase === undefined
+      ? active ? "running" : "uncertain"
+      : signedPaymentOf(purchase.outcome);
+  // A terminal part whose session never produced a bundle shows that, not "pending".
+  const witnessedState =
+    lastExec === undefined
+      ? paidState === "paid" ? (terminal ? "no_bundle" : pending) : "none"
+      : lastExec === "bundle_ready" ? "pass" : /^(failed|expired|refused:)/.test(lastExec) ? "fail" : terminal ? "no_bundle" : pending;
+  return {
+    policy: reserved === undefined ? { state: terminal ? "not_reserved" : pending } : { state: "pass", detail: "Inside the mandate (API, per-call and total caps); reserved in the requester's ledger before signing.", totalAtomic: str(reserved.total, DIGITS), upstreamAtomic: str(reserved.upstream, DIGITS), routerFeeAtomic: str(reserved.routerFee, DIGITS) },
+    paid: {
+      state: paidState,
+      ...(purchase?.outcome === undefined ? {} : { routerOutcome: untrustedText(purchase.outcome, 40) }),
+      ...(txLink(router["inboundTxRef"]) === undefined ? {} : { inboundTx: txLink(router["inboundTxRef"]) }),
+      ...(txLink(router["outboundTxRef"]) === undefined ? {} : { outboundTx: txLink(router["outboundTxRef"]) }),
+    },
+    witnessed: { state: witnessedState, ...(lastExec === undefined ? {} : { executionState: untrustedText(lastExec, 60) }) },
+    verified:
+      verdict === undefined
+        ? terminal
+          ? { state: "fail", reason: reserved === undefined || paidState === "not_signed" ? "not_paid" : "interrupted_no_verdict" }
+          : { state: witnessedState === "fail" || paidState === "uncertain" || paidState === "refused_by_router" || paidState === "not_signed" ? "pending_verdict" : pending }
+        : {
+            state: verdict["verified"] === true ? "pass" : "fail",
+            ...(verdict["verified"] === true ? {} : { reason: str(verdict["unverifiedReason"], CODE) ?? "not_verified" }),
+            ...(proofCheck?.["by"] === "requester" || proofCheck?.["by"] === "router" ? { proofCheckedBy: proofCheck["by"] } : {}),
+          },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The no-JavaScript rendering
+// ---------------------------------------------------------------------------------------------------------------
+
+const escapeHtml = (text: unknown): string => String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const SAFE_LINK = /^https:\/\/(sepolia\.app\.ens\.domains\/[a-z0-9.-]{1,255}|sepolia\.etherscan\.io\/(address\/0x[0-9a-fA-F]{40}|block\/[0-9]{1,12})|sepolia\.basescan\.org\/tx\/0x[0-9a-fA-F]{64})$/;
+const safeLink = (href: unknown, text: string): string => (typeof href === "string" && SAFE_LINK.test(href) ? `<a href="${escapeHtml(href)}" rel="noopener noreferrer">${escapeHtml(text)}</a>` : "");
+
+/**
+ * The essentials of a hire as plain HTML, for a reader without JavaScript. Every value is escaped; the only links are
+ * explorer links of checked shape. ENS records and the worker's answer are untrusted text and are never links.
+ */
+export function hireNoscript(view: unknown): string {
+  const v = isRecord(view) ? view : {};
+  const part = isRecord(v["hire"]) ? v["hire"] : {};
+  const worker = isRecord(part["worker"]) ? part["worker"] : undefined;
+  const records = isRecord(worker?.["records"]) ? (worker!["records"] as Record<string, unknown>) : {};
+  const block = isRecord(worker?.["block"]) ? (worker!["block"] as Record<string, unknown>) : {};
+  const links = isRecord(worker?.["links"]) ? (worker!["links"] as Record<string, unknown>) : {};
+  const rows: string[] = [];
+  const row = (label: string, html: string): void => void rows.push(`<li><strong>${escapeHtml(label)}:</strong> ${html}</li>`);
+  const textOf = (record: unknown): string => (isRecord(record) ? escapeHtml(record["text"]) : escapeHtml(record));
+  row("Hire", `<code>${escapeHtml(v["id"])}</code> (${escapeHtml(v["state"])})`);
+  row("Requester", "Sponsored requester; team test funds (operated by SubEtha)");
+  row("ENS name", `<code>${escapeHtml(v["name"])}</code> ${safeLink(links["ensApp"], "ENS app")}`);
+  if (worker !== undefined) {
+    row("Address record (the worker's signing key)", `<code>${escapeHtml(records["address"])}</code> ${safeLink(links["address"], "Etherscan")}`);
+    row("Read at block", `${escapeHtml(block["number"])} (hash <code>${escapeHtml(block["hash"])}</code>) ${safeLink(links["block"], "Etherscan")}`);
+    row("agent-context (untrusted text)", textOf(records["agent-context"]));
+    row("agent-endpoint[mcp] (untrusted text)", `<code>${textOf(records["agent-endpoint[mcp]"])}</code>`);
+    if (records["agent-endpoint[web]"] !== undefined) row("agent-endpoint[web] (untrusted text)", `<code>${textOf(records["agent-endpoint[web]"])}</code>`);
+  }
+  const steps = Array.isArray(part["steps"]) ? part["steps"].filter(isRecord) : [];
+  for (const step of steps) row(`Step ${String(step["step"])}`, escapeHtml(step["state"]));
+  const calls = Array.isArray(part["calls"]) ? part["calls"].filter(isRecord) : [];
+  for (const call of calls) {
+    const paid = isRecord(call["paid"]) ? call["paid"] : {};
+    const stateOf = (key: string): string => escapeHtml(isRecord(call[key]) ? (call[key] as Record<string, unknown>)["state"] : "");
+    row(`Request ${String(call["seq"])} (${escapeHtml(call["apiId"])})`, `policy ${stateOf("policy")}, paid ${stateOf("paid")}, witnessed ${stateOf("witnessed")}, verified ${stateOf("verified")} ${safeLink(paid["inboundTx"], "requester → Router tx")} ${safeLink(paid["outboundTx"], "Router credential → API tx")}`);
+  }
+  const answer = isRecord(part["answer"]) ? part["answer"] : {};
+  if (answer["present"] === true) {
+    const signature = isRecord(answer["signature"]) ? answer["signature"] : {};
+    row("Worker's answer (untrusted text)", escapeHtml(answer["text"]));
+    row("Answer signature by the address record", signature["valid"] === true ? "valid" : `not valid${signature["reason"] === undefined ? "" : ` (${escapeHtml(signature["reason"])})`}`);
+  }
+  const summary = isRecord(part["summary"]) ? part["summary"] : undefined;
+  if (summary !== undefined) row("Quotes and calls", `${escapeHtml(summary["matchedQuotes"])} of ${escapeHtml(summary["claims"])} quotes matched (${escapeHtml(summary["quotes"])}); calls: ${escapeHtml(summary["reservedCalls"])} reserved, ${escapeHtml(summary["paidCalls"])} paid as the Router confirmed, ${escapeHtml(summary["verifiedCalls"])} verified`);
+  const spending = isRecord(part["spending"]) ? part["spending"] : undefined;
+  if (spending?.["committedAtomic"] !== undefined) row("Committed against the cap (requester's ledger)", `${escapeHtml(spending["committedAtomic"])} smallest units of test USDC. ${escapeHtml(SPENDING_NOTE)}`);
+  const contrast = isRecord(v["contrast"]) ? v["contrast"] : {};
+  const contrastSummary = isRecord(contrast["summary"]) ? contrast["summary"] : undefined;
+  const contrastAnswer = isRecord(contrast["answer"]) ? contrast["answer"] : undefined;
+  row("No-call contrast", `${escapeHtml(contrast["label"])}${contrastAnswer?.["present"] === true ? ` Its answer (untrusted text): ${escapeHtml(contrastAnswer["text"])}` : ""}${contrastSummary === undefined ? "" : ` Quotes matched: ${escapeHtml(contrastSummary["matchedQuotes"])} of ${escapeHtml(contrastSummary["claims"])}; calls reserved: ${escapeHtml(contrastSummary["reservedCalls"])}.`}`);
+  row("As JSON", `<a href="/api/hire/${escapeHtml(isHireId(String(v["id"])) ? v["id"] : "")}">/api/hire/${escapeHtml(isHireId(String(v["id"])) ? v["id"] : "")}</a>`);
+  return `<noscript><section class="panel"><h2>Hire ${escapeHtml(v["id"])}</h2><p>This page updates itself with JavaScript. Without it, this is the hire as the service has it right now (reload to see it change):</p><ul>${rows.join("")}</ul></section></noscript>`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Production wiring
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * The sponsored requester of this host, from the environment (secrets are read here and passed to the requester code
+ * only; nothing of them is returned or logged):
+ *
+ *   ENS_RPC_URL, ENS_UNIVERSAL_RESOLVER   the Sepolia ENS reads (design 8)
+ *   HIRE_ROUTER_URL                       the witness Router as a remote requester reaches it (default: the witness origin)
+ *   HIRE_ROUTER_PRINCIPAL, HIRE_ROUTER_TOKEN   the witness Router access of the sponsored requester
+ *   HIRE_ROUTER_RECIPIENT                 the witness Router's inbound recipient (EIP-55): an offer paying anyone else is
+ *                                         refused before the key is read, and the witness must describe itself with it
+ *   HIRE_PAYER_PRIVATE_KEY                the sponsored requester's Base Sepolia funding key (team test funds)
+ *   SUBETHA_ZKTLS_DELIVERY_BIN / _LAB_DIR, SUBETHA_ZKTLS_SRS_DAT   the requester-side lab binary (D2-A)
+ */
+export async function hireDeskFromEnv(env: Env, config: HireConfig, live: { readonly dataDir: string; readonly guard: OutputGuard; readonly gate: HireGate; readonly log: (line: string) => void }): Promise<HireDesk> {
+  const { ensResolutionFromEnv } = await import("../../agents/requester/src/hire-ens.js");
+  const { routerFromAccess } = await import("../../agents/requester/src/router.js");
+  const { WitnessTransport } = await import("../../agents/requester/src/transport-witness.js");
+  const { labFromEnv } = await import("../../packages/runtime/src/lab.js");
+  const { fetchWitnessDescription, providersOfCatalogue } = await import("../../packages/toolkit/src/witness-client.js");
+  const { isChecksumAddress } = await import("../../packages/protocol/src/index.js");
+  const ens = ensResolutionFromEnv(env);
+  if (!ens.ok) throw new ConfigError("HIRE_ENABLED=1 needs ENS_RPC_URL (https) for the Sepolia ENS reads");
+  const principalId = value(env, "HIRE_ROUTER_PRINCIPAL");
+  const token = value(env, "HIRE_ROUTER_TOKEN");
+  if (principalId === undefined || token === undefined) throw new ConfigError("HIRE_ENABLED=1 needs HIRE_ROUTER_PRINCIPAL and HIRE_ROUTER_TOKEN");
+  const routerUrl = value(env, "HIRE_ROUTER_URL") ?? config.witnessOrigin;
+  if (!/^https:\/\/[A-Za-z0-9.-]{1,253}(\/[A-Za-z0-9._~\/-]{0,100})?$/.test(routerUrl)) throw new ConfigError("HIRE_ROUTER_URL must be an https URL");
+  const recipient = value(env, "HIRE_ROUTER_RECIPIENT");
+  if (!isChecksumAddress(recipient)) throw new ConfigError("HIRE_ROUTER_RECIPIENT must be the witness Router's inbound recipient (EIP-55)");
+  if (!/^0x[0-9a-fA-F]{64}$/.test(value(env, "HIRE_PAYER_PRIVATE_KEY") ?? "")) throw new ConfigError("HIRE_PAYER_PRIVATE_KEY must be a 32-byte hex key");
+  const lab = labFromEnv(env);
+  if (!lab.ok) throw new ConfigError("HIRE_ENABLED=1 needs the requester-side lab binary (SUBETHA_ZKTLS_DELIVERY_BIN or SUBETHA_ZKTLS_LAB_DIR, and SUBETHA_ZKTLS_SRS_DAT)");
+  // The key is read from the environment at signing time only, and only for an offer that pays the trusted recipient.
+  const router = routerFromAccess({ baseUrl: routerUrl, principalId, token }, () => value(env, "HIRE_PAYER_PRIVATE_KEY"), { payTo: recipient, network: NETWORK, asset: USDC });
+  const signText = (text: string): Promise<string> => router.signPersonal!(text);
+  let cached: { readonly at: number; readonly outcome: CatalogueOutcome } | undefined;
+  // One refresh at a time: concurrent readers share the fetch in flight (no stampede on the witness).
+  let refreshing: Promise<CatalogueOutcome> | undefined;
+  const refresh = async (): Promise<CatalogueOutcome> => {
+    const described = await fetchWitnessDescription(config.witnessOrigin);
+    let outcome: CatalogueOutcome;
+    if (!described.ok) outcome = { ok: false, reason: described.reason };
+    else if (described.value.routerRecipient !== recipient) outcome = { ok: false, reason: "witness_recipient_mismatch" };
+    else {
+      const providers = providersOfCatalogue(described.value, config.perCallMaxAtomic);
+      outcome = providers.ok ? { ok: true, version: described.value.catalogue.version, providers: providers.providers } : { ok: false, reason: providers.reason };
+    }
+    cached = { at: Date.now(), outcome };
+    return outcome;
+  };
+  const catalogue = (): Promise<CatalogueOutcome> => {
+    if (cached !== undefined && Date.now() - cached.at < (cached.outcome.ok ? 60_000 : 10_000)) return Promise.resolve(cached.outcome);
+    refreshing ??= refresh().finally(() => {
+      refreshing = undefined;
+    });
+    return refreshing;
+  };
+  return new HireDesk({
+    config,
+    dataDir: live.dataDir,
+    gate: live.gate,
+    resolve: ens.resolve,
+    catalogue,
+    requester: { router, lab: lab.lab, transportFor: (home) => new WitnessTransport({ home, witnessOrigin: config.witnessOrigin, access: { principalId, token }, signText }) },
+    guard: live.guard,
+    log: live.log,
+  });
+}
+
+/** The local labelled no-call worker: the hired worker's answer and claims, with no call, judged by the same rules. */
+function localContrast(mainHome: string): Record<string, unknown> {
+  const base = { kind: "local", label: LOCAL_NOCALL_LABEL };
+  const answerRaw = readJson(path.join(mainHome, "worker-answer.json"), 64 * 1024);
+  const mandateRaw = readJson(path.join(mainHome, "mandate.json"), 64 * 1024);
+  if (!isRecord(answerRaw) || answerRaw["version"] !== AGENT_ANSWER_VERSION || !isRecord(mandateRaw) || !Array.isArray(answerRaw["claims"]) || typeof answerRaw["answer"] !== "string") {
+    return { ...base, available: false, detail: "The hired worker handed in no answer, so there is nothing to copy." };
+  }
+  try {
+    const mandate = mandateRaw as unknown as Mandate;
+    const verdict = decideTaskVerdict({ mandate, ledger: [], calls: [], answer: answerRaw as never });
+    return {
+      ...base,
+      available: true,
+      answer: { present: true, untrusted: true, text: untrustedText(answerRaw["answer"], 4000, true), signature: { valid: false, reason: "no_signature_local_worker" } },
+      calls: [],
+      claims: verdict.claims.slice(0, 20).map((claim) => ({ text: untrustedText(claim.text, 500), callNumber: claim.callNumber, quote: untrustedText(claim.quote, 200), status: claim.status, matched: claim.status === "backed" })),
+      summary: { reservedCalls: verdict.summary.paidCalls, paidCalls: 0, verifiedCalls: verdict.summary.verifiedCalls, claims: verdict.summary.claims, matchedQuotes: verdict.summary.backedClaims, quotes: verdict.summary.quotes, uncheckedSentences: verdict.summary.uncheckedSentences },
+      spending: { fromRequesterLedger: true, committedAtomic: "0", reservedCalls: 0, routerConfirmedPaidCalls: 0, note: "This worker asked for no call: nothing was reserved or paid for it." },
+    };
+  } catch {
+    return { ...base, available: false, detail: "The contrast could not be computed." };
+  }
+}

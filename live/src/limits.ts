@@ -121,7 +121,7 @@ export type InitResult = { readonly ok: true } | { readonly ok: false; readonly 
 export function initializeBudget(dataDir: string, nowMs: number, write: (file: string, state: BudgetState) => void = writePrivateJson): InitResult {
   const file = path.join(dataDir, "budget.json");
   if (existsSync(file)) return { ok: false, reason: "budget_exists" };
-  for (const name of ["runs", "work", "evidence", "recovery", "agent-work", "tasks"]) {
+  for (const name of ["runs", "work", "evidence", "recovery", "agent-work", "tasks", "hire"]) {
     const dir = path.join(dataDir, name);
     try {
       if (existsSync(dir) && readdirSync(dir).length > 0) return { ok: false, reason: "data_directory_in_use" };
