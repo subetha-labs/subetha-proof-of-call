@@ -50,18 +50,26 @@ const AFTER_BLOCKS = /[A-Za-z0-9]/;
  * found in `1548.2`, `27.1` is not found in `-27.1`, and `1548` is not found in `1548.2`.
  */
 export function occursAsToken(haystack: string, needle: string): boolean {
-  if (needle.length === 0) return false;
-  for (let from = 0; ; ) {
-    const at = haystack.indexOf(needle, from);
-    if (at === -1) return false;
+  return tokenAt(haystack, needle, 0) !== -1;
+}
+
+/**
+ * Where `needle` first occurs in `haystack` as a whole token at or after `from` (the rule of `occursAsToken`), or -1.
+ * The report pages use this to mark a matched quote in the answer, so a mark never covers part of a longer value.
+ */
+export function tokenAt(haystack: string, needle: string, from: number): number {
+  if (needle.length === 0) return -1;
+  for (let start = from; ; ) {
+    const at = haystack.indexOf(needle, start);
+    if (at === -1) return -1;
     const before = at === 0 ? "" : haystack[at - 1]!;
     const after = haystack[at + needle.length] ?? "";
     const next = haystack[at + needle.length + 1] ?? "";
     const startsWithSign = needle[0] === "-" || needle[0] === "+";
     const beforeOk = before === "" || !(startsWithSign ? /[A-Za-z0-9.]/ : BEFORE_BLOCKS).test(before);
     const afterOk = after === "" || (!AFTER_BLOCKS.test(after) && !(after === "." && /[0-9]/.test(next)));
-    if (beforeOk && afterOk) return true;
-    from = at + 1;
+    if (beforeOk && afterOk) return at;
+    start = at + 1;
   }
 }
 
@@ -267,7 +275,8 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
   const verifiedCalls = input.calls.filter((call) => call.verified).length;
   const backedClaims = claims.filter((claim) => claim.status === "backed").length;
   // A statement about the submitted quotes and nothing else: the answer's text and each claim's meaning stay unchecked.
-  const quotes = backedClaims === 0 ? "none_matched" : backedClaims === claims.length ? "all_matched" : "some_matched";
+  // No claim at all is its own case: nothing was compared, which is not "quotes were submitted and none matched".
+  const quotes = claims.length === 0 ? "none_submitted" : backedClaims === 0 ? "none_matched" : backedClaims === claims.length ? "all_matched" : "some_matched";
   const matched = claims.filter((claim) => claim.status === "backed").map((claim) => claim.quote.trim());
   const uncheckedSentences = answer === undefined ? [] : sentencesOf(answer.answer).filter((sentence) => !matched.some((quote) => occursAsToken(sentence, quote)));
   const calls: TaskVerdictCall[] = input.calls.map((call) => ({

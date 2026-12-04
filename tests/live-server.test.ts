@@ -33,7 +33,7 @@ async function boot(overrides: Parameters<typeof testConfig>[1] = {}, forbidden:
   fake = doubles(clock);
   const config = testConfig(root, overrides);
   live = new LiveService({ config, steps: fake.steps, now: () => clock.ms, sleep });
-  server = createLiveServer({ config, service: live, guard: outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken, ...forbidden]), publicDir });
+  server = createLiveServer({ config, service: live, guard: outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken, ...forbidden]), publicDir, advertiseAgentTasks: true });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
@@ -64,7 +64,7 @@ afterEach(async () => {
 describe("pages and guides", () => {
   it("serves the page, its script and style, the plain-text guide and the JSON guide with the security headers", async () => {
     await boot();
-    const page = await get("/");
+    const page = await get("/run");
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toContain("text/html");
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
@@ -83,7 +83,7 @@ describe("pages and guides", () => {
     expect(guide).toContain(`-d '{"scenario":"refused","api":"eth-snapshot","askHost":"api.example.org","askPath":"/v1/price"}'`);
     expect(guide).not.toContain("/api/start");
     expect(guide).not.toContain("confirm=yes");
-    expect(llmsTxt(testConfig(root))).toContain("curl -s -X POST <this site>/api/runs");
+    expect(llmsTxt(testConfig(root))).toContain("curl -s -X POST <this site's address>/api/runs");
     expect(guide).toContain("GET https://api.example.com/v1/price");
     const doc = (await (await get("/api")).json()) as { scenarios: Record<string, string>; apis: { key: string }[]; whatVerifiedMeans: string };
     expect(Object.keys(doc.scenarios)).toEqual(["refused", "verified", "skipped-api"]);
@@ -99,7 +99,7 @@ describe("pages and guides", () => {
     await boot();
     const script = await (await get("/app.js")).text();
     const guide = await (await get("/llms.txt")).text();
-    const page = await (await get("/")).text();
+    const page = await (await get("/run")).text();
     for (const text of [script, guide, page]) {
       expect(text).not.toContain("the API was not paid");
       expect(text).not.toContain("the API was never paid");

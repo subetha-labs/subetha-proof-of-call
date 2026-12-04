@@ -3,7 +3,7 @@
  * it is sent; every response carries the security headers; request sizes are capped.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 
@@ -64,6 +64,13 @@ export interface ServerDeps {
   readonly tasks?: AgentTasks;
   /** Directory of the static page files. */
   readonly publicDir: string;
+  /**
+   * Test seam: whether the pages and guides speak of connected agents. In the service this is never set, and they do
+   * so exactly when `tasks` is present (so a service started with LIVE_AGENT_TASKS=0 does not advertise `/mcp`).
+   */
+  readonly advertiseAgentTasks?: boolean;
+  /** Directory of the pinned showcase records (`<slug>/record.json`, `<slug>/report.html`). Default: `showcase/` of the repository. */
+  readonly showcaseDir?: string;
   readonly log?: (line: string) => void;
   /** Test seam: the deadline for a request body. */
   readonly bodyDeadlineMs?: number;
@@ -136,20 +143,99 @@ function summaryOf(record: RunRecord): unknown {
   return { id: record.id, scenario: record.scenario, api: record.api.key, createdAt: record.createdAt, state: record.state, ...(record.result === undefined ? {} : { outcome: record.result.outcome }), links: linksOf(record.id, record.result?.reportPath !== undefined) };
 }
 
-/** Where the server puts the no-JavaScript view of a run in the page. On the front page it stays an inert comment. */
+/** Where the server puts the no-JavaScript view of a run in the page. On the run page itself it stays an inert comment. */
 export const NOSCRIPT_MARK = "<!--run-noscript-->";
+
+/**
+ * The body tag of `showcase.html` as it is in the file (so the file also works opened from disk), and the one the
+ * service sends instead: record pages under `/showcase/<slug>/report`, the run form at `/run`, and the MCP command
+ * with the configured public origin (empty: the page uses the address it was loaded from).
+ */
+export const SHOWCASE_BODY_FILE = '<body data-report-base="../../showcase/" data-fresh-run-href="./" data-mcp-origin="https://demo.subethalabs.com">';
+export function showcaseBodyServed(publicOrigin: string | undefined): string {
+  const origin = publicOrigin !== undefined && /^https?:\/\/[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(publicOrigin) ? publicOrigin : "";
+  return `<body data-report-base="/showcase/" data-report-suffix="/report" data-fresh-run-href="/run" data-mcp-origin="${origin}">`;
+}
+
+/** Anchors of `showcase.html` as they are in the file (they work from disk), and as the service sends them. */
+export const SHOWCASE_LINKS: readonly (readonly [string, string])[] = [
+  ['<a class="primary" id="fresh-link" href="./">', '<a class="primary" id="fresh-link" href="/run">'],
+  ['<a id="refused-link" href="#">', '<a id="refused-link" href="/showcase/refused-before-payment/report">'],
+];
+
+/** The page without the parts marked as being about connected agents (`<!--agent:start-->…<!--agent:end-->`). */
+export function withoutAgentParts(html: string): string {
+  return html.replace(/<!--agent:start-->[\s\S]*?<!--agent:end-->/g, "");
+}
+
+/** `http://<host>` when the Host header names this machine itself (`127.0.0.1`, `localhost`, with an optional port); otherwise nothing. */
+export function localOriginOf(host: string | undefined): string | undefined {
+  return host !== undefined && /^(127\.0\.0\.1|localhost)(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : undefined;
+}
+
+const SLUG = /^[a-z0-9][a-z0-9-]{0,59}$/;
+export interface PinnedRecord {
+  readonly json: string;
+  readonly report: string;
+}
+/**
+ * The pinned showcase records, read once at start. Only directories whose name is a plain slug and that hold both
+ * files are taken; a request can only ever name a key of this map, never a path.
+ */
+export function loadPinnedRecords(dir: string): ReadonlyMap<string, PinnedRecord> {
+  const out = new Map<string, PinnedRecord>();
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return out;
+  }
+  for (const name of names.sort()) {
+    if (!SLUG.test(name)) continue;
+    try {
+      const json = readFileSync(path.join(dir, name, "record.json"), "utf8");
+      const report = readFileSync(path.join(dir, name, "report.html"), "utf8");
+      if (json.length > 512 * 1024 || report.length > 512 * 1024) continue;
+      const parsed = JSON.parse(json) as { slug?: unknown };
+      if (parsed.slug === name) out.set(name, { json: `${JSON.stringify(parsed, null, 2)}\n`, report });
+    } catch {
+      // not a record directory
+    }
+  }
+  return out;
+}
 
 export function createLiveServer(deps: ServerDeps): Server {
   const { config, service, guard } = deps;
   const log = deps.log ?? (() => undefined);
   const statics = new Map<string, { readonly type: string; readonly body: string }>();
+  // `/` is the showcase (recorded runs, no request needed to understand it); the run form lives at `/run`.
   for (const [route, file, type] of [
-    ["/", "index.html", "text/html; charset=utf-8"],
+    ["/", "showcase.html", "text/html; charset=utf-8"],
+    ["/run", "index.html", "text/html; charset=utf-8"],
     ["/app.js", "app.js", "text/javascript; charset=utf-8"],
     ["/style.css", "style.css", "text/css; charset=utf-8"],
+    ["/showcase.css", "showcase.css", "text/css; charset=utf-8"],
+    ["/showcase.js", "showcase.js", "text/javascript; charset=utf-8"],
+    ["/showcase-data.js", "showcase-data.js", "text/javascript; charset=utf-8"],
   ] as const) {
     statics.set(route, { type, body: readFileSync(path.join(deps.publicDir, file), "utf8") });
   }
+  {
+    const page = statics.get("/")!;
+    // The links of the page are right in the HTML that is sent, not only after its script ran: a reader without
+    // JavaScript (or whose script failed) still gets to the run form and to the recorded refusal.
+    let body = page.body;
+    for (const [inFile, served] of [[SHOWCASE_BODY_FILE, showcaseBodyServed(config.publicOrigin)], ...SHOWCASE_LINKS] as const) {
+      if (!body.includes(inFile)) throw new Error("live: showcase.html does not carry an expected tag");
+      body = body.replace(inFile, served);
+    }
+    statics.set("/", { type: page.type, body });
+  }
+  // A service without agent tasks (LIVE_AGENT_TASKS=0) answers 404 on /mcp, so its pages do not offer it either.
+  const agentTasksOn = deps.advertiseAgentTasks ?? deps.tasks !== undefined;
+  if (!agentTasksOn) for (const route of ["/", "/run"]) statics.set(route, { type: statics.get(route)!.type, body: withoutAgentParts(statics.get(route)!.body) });
+  const pinned = loadPinnedRecords(deps.showcaseDir ?? path.join(deps.publicDir, "..", "..", "showcase"));
   let streams = 0;
   const streamsBy = new Map<string, number>();
   const inFlight = new Map<string, number>();
@@ -347,11 +433,12 @@ export function createLiveServer(deps: ServerDeps): Server {
       if (route === "/healthz") return json(response, 200, { ok: true });
       if (route === "/robots.txt") return send(response, 200, "text/plain; charset=utf-8", "User-agent: *\nDisallow: /api/\n");
       if (route === "/llms.txt") {
-        // Without a configured public origin, the commands in the guide use the host the reader asked for (shape-checked).
-        const host = request.headers.host ?? "";
-        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, /^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$/.test(host) ? `http://${host}` : undefined, service.typicalPaidSeconds()));
+        // Without a configured public origin, the commands in the guide use the address the reader asked for only when
+        // that is this machine itself (local use). Any other Host is a name the sender chose: it is never written into
+        // a command someone may copy, and the guide then says "<this site's address>". X-Forwarded-Host is not read.
+        return send(response, 200, "text/plain; charset=utf-8", llmsTxt(config, localOriginOf(request.headers.host), service.typicalPaidSeconds(), agentTasksOn));
       }
-      if (route === "/api") return json(response, 200, apiDoc(config, service.typicalPaidSeconds()));
+      if (route === "/api") return json(response, 200, apiDoc(config, service.typicalPaidSeconds(), agentTasksOn));
       if (route === "/api/status") return json(response, 200, { ...service.status(), rateLimits: rateLimitsOf(config), parties: { ...(config.parties ?? {}), howToReadTheInboundTransaction: RELAYER_NOTE }, routerFee: FEE_NOTE });
       if (route === "/api/runs") return json(response, 200, { runs: service.list(30).map(summaryOf) });
 
@@ -371,7 +458,7 @@ export function createLiveServer(deps: ServerDeps): Server {
         const found = service.get(id);
         if (found === undefined) return fail(response, 404, "not_found", "No such run.");
         // The page's script draws the run; a reader without JavaScript gets the essential result in the page itself.
-        if (pageRun[2] === undefined) return send(response, 200, "text/html; charset=utf-8", statics.get("/")!.body.replace(NOSCRIPT_MARK, runNoscript(found.record)));
+        if (pageRun[2] === undefined) return send(response, 200, "text/html; charset=utf-8", statics.get("/run")!.body.replace(NOSCRIPT_MARK, runNoscript(found.record)));
         if (pageRun[2] === "/response") {
           // The exact bytes the requester decrypted, so that anyone can recompute the hash. Served as plain text
           // that no browser may interpret (nosniff, no script, no framing), whatever the API sent.
@@ -392,6 +479,15 @@ export function createLiveServer(deps: ServerDeps): Server {
         }
         const report = service.report(id);
         return report === undefined ? fail(response, 404, "no_report", "This run has no report (yet).") : send(response, 200, "text/html; charset=utf-8", report, { "x-report": "1" });
+      }
+
+      // Pinned records of earlier testnet runs (the showcase). Read-only; the slug is looked up in a map, never used as a path.
+      if (route === "/showcase" || route === "/showcase/") return json(response, 200, { records: [...pinned.keys()].map((slug) => ({ slug, record: `/showcase/${slug}`, report: `/showcase/${slug}/report` })), note: "Records of earlier testnet runs, arranged to show one thing each. Nothing here is live." });
+      const pinnedRoute = /^\/showcase\/([a-z0-9][a-z0-9-]{0,59})(\/report(?:\.html)?)?$/.exec(route);
+      if (pinnedRoute !== null) {
+        const record = pinned.get(pinnedRoute[1]!);
+        if (record === undefined) return fail(response, 404, "not_found", "No such pinned record.");
+        return pinnedRoute[2] === undefined ? send(response, 200, "application/json; charset=utf-8", record.json) : send(response, 200, "text/html; charset=utf-8", record.report, { "x-report": "1" });
       }
 
       const taskRoute = /^\/tasks\/([0-9a-f]{24})(\/report)?$/.exec(route);

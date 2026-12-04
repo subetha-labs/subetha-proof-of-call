@@ -3,15 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SubEtha Proof of Call: live demo</title>
+<title>Run a fresh API call · SubEtha Proof of Call</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<header class="masthead">
+  <div class="masthead-row">
+    <p class="brand"><a href="/">SubEtha Proof of Call</a><span>Receipts for paid API calls.</span></p>
+    <nav class="masthead-nav" aria-label="Site">
+      <a href="/">Recorded runs: same answer, different evidence</a>
+      <!--agent:start--><a href="/#try">Connect your agent</a><!--agent:end-->
+    </nav>
+  </div>
+</header>
 <main>
   <header>
-    <p class="eyebrow">SubEtha Proof of Call · live demo · Base Sepolia testnet</p>
-    <h1>Did the agent you hired really call the API you paid for?</h1>
-    <p class="lede">A requester agent hires a worker agent, names the one paid API it must use and sets a spending cap. The payment goes through the SubEtha Router, and the Router's zkTLS Verifier witnesses the call. Run it yourself below: it uses the team's test funds, so you need no wallet, no key and no software.</p>
+    <p class="eyebrow">Not a recording · Base Sepolia testnet · a single call, no language model</p>
+    <h1>Run a fresh API call</h1>
+    <p class="lede">A requester agent hires a worker agent, names the one paid API it must use and sets a spending cap. The payment goes through the SubEtha Router, and the Router's zkTLS Verifier witnesses the call. Started now with the team's test funds: no wallet, no key, no software. Call verification trusts the Router as witness; whether a worker's report is right is not checked.</p>
     <p id="status" class="status" role="status">Checking the service…</p>
   </header>
 
@@ -24,9 +33,9 @@
       <fieldset>
         <legend>1. What should the worker do?</legend>
         <label class="choice"><input type="radio" name="scenario" value="verified" checked>
-          <span><strong>Call the API it was hired to call</strong><small>Expected: verified, with two transactions you can open on the block explorer.</small></span></label>
+          <span><strong>Call the API it was hired to call</strong><small>Expected: call verified, with two transactions you can open on the block explorer.</small></span></label>
         <label class="choice"><input type="radio" name="scenario" value="skipped-api">
-          <span><strong>Return a report without calling the API</strong><small>Expected: not verified. The requester's payment goes to the Router; no transaction to the API is obtained.</small></span></label>
+          <span><strong>Return a report without calling the API</strong><small>Expected: payment recorded, call not verified. The requester's payment goes to the Router; no transaction to the API is obtained.</small></span></label>
         <label class="choice"><input type="radio" name="scenario" value="refused">
           <span><strong>Ask to be paid for a different API</strong><small>Expected: refused before any payment. Costs nothing, no transaction.</small></span></label>
       </fieldset>
@@ -58,19 +67,22 @@
     <p id="run-links" class="meta"></p>
   </section>
 
+  <!--agent:start-->
   <section aria-labelledby="byo-heading">
     <h2 id="byo-heading">Bring your own agent</h2>
     <div class="panel">
-      <p>Let your own model be the worker. This service is the requester: it writes a mandate over three paid APIs, pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and compares the quotes of your agent's answer with the responses it decrypted itself. No wallet, no key.</p>
+      <p>Your agent selects APIs and submits its answer. This service approves, pays for and executes the calls on its behalf. This service is the requester: it writes a mandate over three paid APIs, pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and compares the quotes of your agent's answer with the responses it decrypted itself. No wallet, no key.</p>
       <p>MCP endpoint (Streamable HTTP, no authentication): <code>/mcp</code> on this address.</p>
       <ul>
-        <li><strong>Claude Code:</strong> <code>claude mcp add --transport http proof-of-call &lt;this address&gt;/mcp</code>, then ask it to “use the proof-of-call tools: start a task, do it, and show me the report link”.</li>
-        <li><strong>Claude (Pro or Max):</strong> Customize → Connectors → “+ Add” → “Add custom connector”, and paste the address ending in <code>/mcp</code>.</li>
-        <li><strong>Other MCP clients:</strong> add a remote MCP server with that address.</li>
+        <li><strong>Claude Code:</strong> <code>claude mcp add --transport http proof-of-call &lt;this address&gt;/mcp</code>, then give it the prompt on the <a href="/#try">front page</a> (it starts a task, tries one API outside the list, does the task and shows the report link).</li>
+        <li><strong>Claude (Pro or Max):</strong> Customize → Connectors → “+ Add” → “Add custom connector”, and paste the address ending in <code>/mcp</code>. Steps as in Anthropic's help article; not run by us.</li>
+        <li><strong>ChatGPT:</strong> Not tested. On the account we looked at, Settings showed no way to add a custom MCP server; it likely needs developer mode.</li>
+        <li><strong>Other MCP clients:</strong> add a remote MCP server with that address. Not tested by us.</li>
       </ul>
       <p class="meta">Your agent gets the task, the list of paid APIs and the rules; each paid call returns the API's response and its zkTLS verdict; finishing returns which of its quotes matched a proven response, what was not checked (the answer's own text, and what a claim means), and a report page. Exact commands: <a href="/llms.txt">/llms.txt</a>.</p>
     </div>
   </section>
+  <!--agent:end-->
 
   <section aria-labelledby="means-heading">
     <h2 id="means-heading">What “verified” means, and who is trusted</h2>
@@ -90,7 +102,7 @@
     <h2 id="labels-heading">What is live and what is a record</h2>
     <div class="box">
       <p><strong>Live:</strong> every run on this page is executed when you press Run, on this server, by the same command-line tools that are in the repository. Its transactions are new and are linked from the result.</p>
-      <p><strong>Records:</strong> the files under <a href="https://github.com/subetha-labs/subetha-proof-of-call/tree/main/evidence" rel="noopener">evidence/</a> in the repository are saved results of earlier runs by the team.</p>
+      <p><strong>Records:</strong> the runs on the <a href="/">front page</a> are pinned records of earlier testnet runs, arranged to show one thing each (<a href="/showcase">list</a>). The files under <a href="https://github.com/subetha-labs/subetha-proof-of-call/tree/main/evidence" rel="noopener">evidence/</a> in the repository are saved results of other earlier runs by the team.</p>
       <p>Using an AI assistant or curl? Read <a href="/llms.txt">/llms.txt</a> (plain text) or <a href="/api">/api</a> (JSON).</p>
     </div>
   </section>

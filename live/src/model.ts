@@ -96,7 +96,7 @@ export interface RunRecord {
  * itself, or a range when it has measured nothing yet. Never a fixed figure nobody measured here.
  */
 export function paidRunTakes(typicalSeconds: number | undefined): string {
-  return typicalSeconds === undefined ? "typically 20–90 seconds depending on the host" : `about ${typicalSeconds} seconds on this host (the median of its recent verified runs)`;
+  return typicalSeconds === undefined ? "typically 20–90 seconds depending on the host" : `about ${typicalSeconds} seconds on this host (the median of its last few verified runs)`;
 }
 
 export interface QueueView {

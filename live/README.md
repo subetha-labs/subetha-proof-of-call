@@ -139,7 +139,8 @@ receives a key, a token or a payment header. Turn it off with `LIVE_AGENT_TASKS=
 |---|---|
 | Claude Code | `claude mcp add --transport http proof-of-call <origin>/mcp` (checked with Claude Code 2.1.334) |
 | Claude (web or desktop, Pro or Max) | Customize → Connectors → "+ Add" → "Add custom connector", paste `<origin>/mcp` (steps as in Anthropic's help article; not run by us) |
-| ChatGPT and other MCP clients | add a remote MCP server with `<origin>/mcp` (not run by us) |
+| ChatGPT | Not tested. On the account we looked at, Settings showed no way to add a custom MCP server; it likely needs developer mode |
+| Other MCP clients | add a remote MCP server with `<origin>/mcp` (not run by us) |
 
 Then ask the model, for example: "Use the proof-of-call tools: start a task, do it, and show me the report link."
 

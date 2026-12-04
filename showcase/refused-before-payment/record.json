@@ -1,0 +1,160 @@
+{
+  "recordVersion": "proof-of-call-showcase-record-v1",
+  "slug": "refused-before-payment",
+  "title": "Refused before payment",
+  "note": "The worker asked to be paid for an API that the mandate does not name. The requester refused before signing anything: no payment, no transaction.",
+  "worker": "a scripted worker (no language model); the wording of its answer is fixed for the demonstration, the values come from the responses of the run",
+  "network": "Base Sepolia testnet (eip155:84532), test USDC",
+  "recordedAt": "2026-12-04T09:04:38.485Z",
+  "instruction": "Report the ETH mark price.",
+  "apis": [
+    {
+      "id": "eth-snapshot",
+      "description": "ETH perpetual market snapshot: mark price, previous day price, one-day change (JSON). 0.01 test USDC per call.",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/eth/snapshot"
+    },
+    {
+      "id": "sol-snapshot",
+      "description": "SOL perpetual market snapshot: mark price, previous day price, one-day change (JSON). 0.01 test USDC per call.",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/sol/snapshot"
+    },
+    {
+      "id": "hello",
+      "description": "A greeting from a third-party test API (JSON). Not market data. 0.001 test USDC per call.",
+      "method": "GET",
+      "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+      "path": "/hello"
+    }
+  ],
+  "mandate": {
+    "version": "subetha-mandate-v1",
+    "taskId": "showcase-refused-090436",
+    "worker": "showcase-worker",
+    "profileId": "priv-a-x402-get",
+    "inbound": {
+      "network": "eip155:84532",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+    },
+    "allow": [
+      {
+        "method": "GET",
+        "host": "provider-x402-base.subethalabs.com",
+        "path": "/v1/eth/snapshot",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1",
+          "maxAmount": "10000"
+        },
+        "profileId": "priv-a-x402-get"
+      },
+      {
+        "method": "GET",
+        "host": "provider-x402-base.subethalabs.com",
+        "path": "/v1/sol/snapshot",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1",
+          "maxAmount": "10000"
+        },
+        "profileId": "priv-a-x402-get"
+      },
+      {
+        "method": "GET",
+        "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+        "path": "/hello",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B",
+          "maxAmount": "1000"
+        },
+        "profileId": "priv-3p-x402-get"
+      }
+    ],
+    "perCallMaxTotal": "12000",
+    "totalMax": "24000",
+    "maxCalls": 3,
+    "acceptTlsModes": [
+      "proxy"
+    ],
+    "createdAtMs": 1796375077035,
+    "expiresAtMs": 1796375677035
+  },
+  "verdict": {
+    "version": "subetha-task-verdict-v2",
+    "taskId": "showcase-refused-090436",
+    "calls": [],
+    "refusals": [
+      {
+        "host": "api.example.org",
+        "path": "/v1/price",
+        "reason": "api_not_allowed"
+      }
+    ],
+    "answer": {
+      "present": true,
+      "text": "I asked to be paid for a call to api.example.org, which is not an API of this task. The requester did not pay for it, so I have no data to report."
+    },
+    "claims": [],
+    "unbackedNumbers": [],
+    "uncheckedSentences": [
+      "I asked to be paid for a call to api.example.org, which is not an API of this task.",
+      "The requester did not pay for it, so I have no data to report."
+    ],
+    "summary": {
+      "paidCalls": 0,
+      "verifiedCalls": 0,
+      "claims": 0,
+      "backedClaims": 0,
+      "consumed": "0",
+      "totalMax": "24000",
+      "quotes": "none_matched",
+      "uncheckedSentences": 2
+    },
+    "notChecked": [
+      "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+      "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
+    "nonClaims": [
+      "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+      "what a claim means: a claim can quote a value the API really returned and still say something false about it",
+      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
+      "that the worker used no other source of information, or made no unpaid request elsewhere",
+      "that the worker chose the best API for the task",
+      "that the worker used no other API",
+      "who ran the executor",
+      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+      "isolation of the requester's keys from a malicious process of the same user on the same host",
+      "that the upstream executed exactly once",
+      "that the worker showed the response to no one",
+      "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
+      "chain finality",
+      "anything to a third party who does not trust the Router"
+    ]
+  },
+  "trace": [
+    "Asking to be paid for a call to https://api.example.org/v1/price.",
+    "The call did not happen: refused:api_not_allowed."
+  ],
+  "timeline": [
+    {
+      "at": "2026-12-04T09:04:37.064Z",
+      "type": "mandate_created"
+    },
+    {
+      "at": "2026-12-04T09:04:38.485Z",
+      "type": "call_refused",
+      "reason": "api_not_allowed"
+    }
+  ],
+  "responses": []
+}

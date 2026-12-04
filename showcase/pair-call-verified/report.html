@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proof of Call task report · showcase-pair-called-090220</title>
+<style>
+:root{color-scheme:light;--paper:#f6f3ec;--surface:#fffdf8;--ink:#14161a;--ink2:#454a53;--ink3:#6b717b;--rule:#d8d2c3;--rule2:#b9b2a0;--call:#1b3a9c;--call-tint:#e8ecfa;--quote:#0a655e;--quote-tint:#dff1ee;--warn:#8a4a00;--warn-tint:#fbefdc;--slate:#39424f;--serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,ui-serif,serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,system-ui,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:0 28px 72px}
+.brandbar{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;border-bottom:1px solid var(--rule);padding:16px 0 14px;margin:0 0 44px;font-size:16px}
+.brandbar strong{letter-spacing:.01em}
+.brandbar span{font-family:var(--mono);font-size:13px;color:var(--ink2)}
+h1{font-family:var(--serif);font-weight:600;font-size:46px;line-height:1.08;margin:0 0 10px;letter-spacing:-.015em}
+h2{font-family:var(--serif);font-weight:600;font-size:30px;line-height:1.12;margin:56px 0 16px;letter-spacing:-.01em}
+h3{font-family:var(--serif);font-weight:600;font-size:26px;line-height:1.25;margin:8px 0 12px}
+h4{font-family:var(--mono);font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.12em;color:var(--ink3);margin:22px 0 8px}
+p{margin:0 0 12px}
+code{font:0.86em var(--mono);background:#f1eee5;padding:1px 6px;border-radius:3px;overflow-wrap:anywhere}
+a{color:var(--call);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--call);outline-offset:2px;border-radius:3px}
+.sub{font-size:20px;color:var(--ink2);margin:0;max-width:44em}
+.dim{color:var(--ink3);font-size:.9em}
+.panel,.card{background:var(--surface);border:1px solid var(--rule2);border-radius:6px;padding:24px 28px;margin:0 0 20px}
+.card{border-left-width:6px}
+.card.ok{border-left-color:var(--call)}
+.card.bad{border-left-color:var(--warn);border-left-style:dashed}
+.card.refused{border-left-color:var(--slate)}
+.card.pending{border-left-color:var(--ink3)}
+.kicker{font-family:var(--mono);font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:var(--ink3);margin:0}
+.ok .state{color:var(--call)}.bad .state{color:var(--warn)}.refused .state{color:var(--slate)}.pending .state{color:var(--ink2)}
+.marks{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 14px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:8px 32px}
+table{border-collapse:collapse;width:100%}
+.checks td{padding:8px 0;border-top:1px solid var(--rule);vertical-align:top}
+.checks .result{text-align:right;width:92px}
+.checks .result.wide{width:170px}
+.facts{margin-top:20px}
+.facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid var(--rule)}
+.facts td{padding:8px 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}
+.badge{display:inline-block;font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;padding:4px 9px 3px;border-radius:3px;border:2px solid currentColor;line-height:1.2;white-space:nowrap}
+.badge.pass{color:var(--call);background:var(--call-tint)}
+.badge.fail{color:var(--warn);background:var(--warn-tint);border-style:dashed}
+.badge.none{color:var(--ink3);border:1px dashed var(--ink3);font-weight:600}
+.badge.paid{color:var(--ink2);border-width:1px;font-weight:600}
+.badge.quote{color:var(--quote);background:var(--quote-tint);border-width:0 0 3px;border-radius:2px}
+.badge.refusedmark{color:#fff;background:var(--slate);border-color:var(--slate)}
+.meter{margin:0 0 18px}
+.meter-head{display:flex;justify-content:space-between;gap:16px;font-weight:600;margin-bottom:6px;flex-wrap:wrap}
+.track{height:14px;background:#e9e4d7;border-radius:2px;overflow:hidden}
+.fill{height:100%}.fill.spend{background:var(--ink)}.fill.good{background:var(--call)}
+.proof{border-left:6px solid var(--ink)}
+.timeline td{padding:8px 12px 8px 0;border-top:1px solid var(--rule);vertical-align:top}
+.timeline .time{white-space:nowrap;font-variant-numeric:tabular-nums}
+.call{font-weight:600;white-space:nowrap}
+ul{margin:0;padding-left:22px}
+footer{margin-top:40px;color:var(--ink3);font-size:15px}
+@media (max-width:760px){body{font-size:16px}main{padding:0 18px 56px}h1{font-size:32px}h2{font-size:24px}h3{font-size:21px}.cols{grid-template-columns:1fr}.panel,.card{padding:20px 18px}.facts th{width:auto;display:block;padding-bottom:0}.facts td{display:block;border-top:0}table.history,table.history tbody,table.history tr,table.history td{display:block}table.history th{display:none}table.history tr{border-top:1px solid var(--rule);padding:10px 0}table.history td{border-top:0;padding:3px 0}table.timeline,table.timeline tbody{display:block}table.timeline tr{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;border-top:1px solid var(--rule);padding:8px 0}table.timeline td{border-top:0;padding:0}table.timeline td:empty{display:none}}
+
+.answer{font-family:var(--serif);font-size:25px;line-height:1.6;margin:0 0 6px;padding-left:18px;border-left:3px solid var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.answer a.q{font-family:var(--mono);font-size:.84em;font-weight:600;color:var(--quote);background:var(--quote-tint);border-bottom:3px solid var(--quote);border-radius:3px 3px 0 0;padding:1px 6px 0;text-decoration:none}
+.answer a.q:hover{background:#c9e7e2}
+.answer .unq{color:var(--ink2);border-bottom:2px dashed var(--ink3)}
+.key{font-size:14px;color:var(--ink3);margin:14px 0 0;display:flex;gap:8px 18px;flex-wrap:wrap;align-items:center}
+.key i{display:inline-block;width:22px;border-bottom:3px solid var(--quote);margin-right:6px;vertical-align:middle}
+.key i.plain{border-bottom:2px dashed var(--ink3)}
+.recorded{border:2px solid var(--ink);border-radius:4px;background:var(--surface);padding:14px 18px;margin:26px 0 0}
+.recorded p{margin:0;color:var(--ink2);font-size:.94em}
+.recorded .recorded-head{font-family:var(--mono);font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);margin-bottom:6px}
+.task{font-family:var(--serif);font-size:22px;line-height:1.45;margin:0 0 10px;font-style:italic}
+.grade{font-family:var(--serif);font-size:28px;font-weight:600;line-height:1.2;margin:0 0 6px}
+.limits{border:1px solid var(--warn);border-left-width:5px;background:var(--warn-tint);border-radius:4px;padding:14px 18px;margin:18px 0}
+.limits p{margin:0 0 6px}
+.claim{border:1px solid var(--rule2);border-radius:6px;background:#fffefb;padding:18px 20px;margin:0 0 14px;scroll-margin-top:16px}
+.claim:target{outline:3px solid var(--quote);outline-offset:2px}
+.claim .value{font-family:var(--mono);font-size:30px;font-weight:700;line-height:1.1;margin:0 0 6px;color:var(--quote);overflow-wrap:anywhere}
+.claim.unmatched .value{color:var(--warn)}
+.claim .said{margin:0 0 12px;color:var(--ink2)}
+.statuses{display:grid;gap:10px;margin:0 0 6px}
+.status{display:grid;grid-template-columns:178px 1fr;gap:14px;align-items:start}
+.status p{margin:0;font-size:.92em;color:var(--ink2);overflow-wrap:anywhere}
+.status .badge{justify-self:start}
+.demo-note{border:1px solid var(--warn);border-left-width:5px;background:var(--warn-tint);border-radius:4px;padding:10px 14px;margin:0 0 12px}
+.demo-note p{margin:0;font-size:.92em}
+.demo-note .kicker{color:var(--warn);font-weight:700;margin-bottom:4px}
+.history th{text-align:left;font-family:var(--mono);font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.1em;color:var(--ink3);padding:0 12px 8px 0}
+.history td{padding:12px 12px 12px 0;border-top:1px solid var(--rule);vertical-align:top}
+.history a code,.facts a code{white-space:nowrap}
+.trace{font-size:16px;color:var(--ink2);margin:0;padding-left:22px}
+.unchecked li{margin:0 0 8px}
+@media (max-width:760px){.answer{font-size:20px}.grade{font-size:23px}.status{grid-template-columns:1fr;gap:6px}.claim .value{font-size:24px}}
+</style>
+</head>
+<body>
+<main>
+<p class="brandbar"><strong>SubEtha Proof of Call</strong><span>Receipts for paid API calls.</span></p>
+<header>
+<h1>The requester's record of a task</h1>
+<p class="sub">A requester agent gave a worker agent a task, a set of paid APIs it may use and a budget. This is the worker's answer, and what the requester's own record shows about it. Task <code>showcase-pair-called-090220</code>.</p>
+</header>
+<div class="recorded" role="note"><p class="recorded-head">Recorded controlled demonstration · 2026-12-04 09:02 UTC · Base Sepolia testnet · scripted worker; not live.</p><p>One half of a controlled pair. The worker made the paid call under the Verifier and returned the proof bundle. The other half (pair-no-proof-bundle) hands in the same answer text without a proof bundle. The wording of the answer is fixed for the demonstration; the values are those of this run.</p></div>
+
+<h2>The answer, and which of its quotes matched</h2>
+<div class="panel">
+<p class="kicker">The task</p>
+<p class="task">Report the ETH mark price, the previous day price and the one-day change in percent.</p>
+<p class="grade">All 3 submitted quotes matched proven API responses</p>
+<p class="dim">3 of 3 submitted quotes matched; 1 of 1 paid call verified; 0 sentences of the answer with no matched quote.</p>
+<div class="limits"><p><strong>Not checked:</strong></p><ul><li>the answer&#39;s own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all</li><li>what a claim means: a claim can quote a value the API really returned and still say something false about it</li></ul></div>
+<h4>The worker's answer (its own words, not checked as a text)</h4>
+<p class="answer">ETH mark price is <a class="q" href="#claim-1">1548.8</a>. The previous day price was <a class="q" href="#claim-2">1569.7</a>. The one-day change is <a class="q" href="#claim-3">-1.33</a> percent.</p>
+<p class="key"><span><i></i>submitted quote, matched: select it to see its source</span><span><i class="plain"></i>sentence without a matched quote: not checked</span></p>
+<h4>Each submitted quote, and where it was found</h4>
+<section class="claim" id="claim-1">
+<p class="kicker">Submitted quote 1</p>
+<p class="value">1548.8</p>
+<p class="said">In the worker's sentence: “ETH mark price is 1548.8”</p>
+
+<div class="statuses">
+<div class="status"><span class="badge quote">QUOTE MATCHED</span><p>Found as a whole value at <code>data.markPx</code> in the response of call 1.</p></div>
+<div class="status"><span class="badge pass">CALL VERIFIED</span><p>Call 1: <code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code>, witnessed by the Router's Verifier; the requester decrypted the response itself.</p></div>
+<div class="status"><span class="badge none">NOT CHECKED</span><p>Sentence meaning and reasoning not checked.</p></div>
+</div>
+<table class="facts"><tr><th scope="row">Recorded cost of call 1</th><td>0.011 test USDC <span class="dim">(the whole call, not this value)</span></td></tr><tr><th scope="row">Requester → Router</th><td><a href="https://sepolia.basescan.org/tx/0x91160111dd248e0ad48c060a414df092c7978a46fb22f58905b22e5a86babe0c" rel="noopener noreferrer"><code>0x91160111…babe0c</code></a></td></tr><tr><th scope="row">Router's credential → API</th><td><a href="https://sepolia.basescan.org/tx/0x09bc3c6738c1c99c3f33e0861a428996d3ac2ebc6c4daabdb6e71c901391e5b1" rel="noopener noreferrer"><code>0x09bc3c67…91e5b1</code></a></td></tr></table>
+</section>
+<section class="claim" id="claim-2">
+<p class="kicker">Submitted quote 2</p>
+<p class="value">1569.7</p>
+<p class="said">In the worker's sentence: “The previous day price was 1569.7”</p>
+
+<div class="statuses">
+<div class="status"><span class="badge quote">QUOTE MATCHED</span><p>Found as a whole value at <code>data.prevDayPx</code> in the response of call 1.</p></div>
+<div class="status"><span class="badge pass">CALL VERIFIED</span><p>Call 1: <code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code>, witnessed by the Router's Verifier; the requester decrypted the response itself.</p></div>
+<div class="status"><span class="badge none">NOT CHECKED</span><p>Sentence meaning and reasoning not checked.</p></div>
+</div>
+<table class="facts"><tr><th scope="row">Recorded cost of call 1</th><td>0.011 test USDC <span class="dim">(the whole call, not this value)</span></td></tr><tr><th scope="row">Requester → Router</th><td><a href="https://sepolia.basescan.org/tx/0x91160111dd248e0ad48c060a414df092c7978a46fb22f58905b22e5a86babe0c" rel="noopener noreferrer"><code>0x91160111…babe0c</code></a></td></tr><tr><th scope="row">Router's credential → API</th><td><a href="https://sepolia.basescan.org/tx/0x09bc3c6738c1c99c3f33e0861a428996d3ac2ebc6c4daabdb6e71c901391e5b1" rel="noopener noreferrer"><code>0x09bc3c67…91e5b1</code></a></td></tr></table>
+</section>
+<section class="claim" id="claim-3">
+<p class="kicker">Submitted quote 3</p>
+<p class="value">-1.33</p>
+<p class="said">In the worker's sentence: “The one-day change is -1.33 percent”</p>
+
+<div class="statuses">
+<div class="status"><span class="badge quote">QUOTE MATCHED</span><p>Found as a whole value at <code>data.change24h.percent</code> in the response of call 1.</p></div>
+<div class="status"><span class="badge pass">CALL VERIFIED</span><p>Call 1: <code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code>, witnessed by the Router's Verifier; the requester decrypted the response itself.</p></div>
+<div class="status"><span class="badge none">NOT CHECKED</span><p>Sentence meaning and reasoning not checked.</p></div>
+</div>
+<table class="facts"><tr><th scope="row">Recorded cost of call 1</th><td>0.011 test USDC <span class="dim">(the whole call, not this value)</span></td></tr><tr><th scope="row">Requester → Router</th><td><a href="https://sepolia.basescan.org/tx/0x91160111dd248e0ad48c060a414df092c7978a46fb22f58905b22e5a86babe0c" rel="noopener noreferrer"><code>0x91160111…babe0c</code></a></td></tr><tr><th scope="row">Router's credential → API</th><td><a href="https://sepolia.basescan.org/tx/0x09bc3c6738c1c99c3f33e0861a428996d3ac2ebc6c4daabdb6e71c901391e5b1" rel="noopener noreferrer"><code>0x09bc3c67…91e5b1</code></a></td></tr></table>
+</section>
+
+
+</div>
+
+<h2>API calls the requester paid for</h2>
+<div class="panel">
+<table class="history"><tr><th>Call</th><th>API</th><th>Evidence</th><th>Paid</th><th>Requester → Router</th><th>Router's credential → API</th></tr><tr><td class="call">1</td><td><code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code><br><span class="dim">proven response: 401 bytes, sha256 ce1a30e6e352f8b9…</span></td><td><span class="badge paid">PAYMENT RECORDED</span> <span class="badge pass">CALL VERIFIED</span></td><td>0.011 test USDC</td><td><a href="https://sepolia.basescan.org/tx/0x91160111dd248e0ad48c060a414df092c7978a46fb22f58905b22e5a86babe0c" rel="noopener noreferrer"><code>0x91160111…babe0c</code></a></td><td><a href="https://sepolia.basescan.org/tx/0x09bc3c6738c1c99c3f33e0861a428996d3ac2ebc6c4daabdb6e71c901391e5b1" rel="noopener noreferrer"><code>0x09bc3c67…91e5b1</code></a></td></tr></table>
+<p class="dim">This list comes from the requester's own ledger, not from the worker. A call that was paid for and not verified stays on it. Each “call verified” is the Router's zkTLS check of that call plus the requester's own decryption of the proven response. The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
+</div>
+
+
+
+<h2>Budget</h2>
+<div class="panel">
+<div class="meter"><div class="meter-head"><span>Spent against the total cap</span><span>0.011 test USDC of 0.024 test USDC</span></div><div class="track"><div class="fill spend" style="width:45.8%"></div></div></div>
+<div class="meter"><div class="meter-head"><span>Paid calls that were verified</span><span>1 of 1</span></div><div class="track"><div class="fill good" style="width:100%"></div></div></div>
+</div>
+
+<h2>The mandate</h2>
+<div class="panel">
+<p>The worker (<code>a scripted worker (no language model); the wording of its answer is fixed for the demonstration, the values come from the responses of the run</code>) may be paid for calls to these APIs only:</p>
+<ul><li><code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code> <span class="dim">at most 0.01 test USDC to the API</span></li><li><code>GET https://provider-x402-base.subethalabs.com/v1/sol/snapshot</code> <span class="dim">at most 0.01 test USDC to the API</span></li><li><code>GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello</code> <span class="dim">at most 0.001 test USDC to the API</span></li></ul>
+<table class="facts">
+<tr><th>At most per call</th><td>0.012 test USDC</td></tr>
+<tr><th>At most in total</th><td>0.024 test USDC</td></tr>
+<tr><th>At most this many calls</th><td>3</td></tr>
+</table>
+</div>
+
+<h2>What this proves</h2>
+<div class="panel proof">
+<p><strong>Verified call</strong>: the API was called with the payment credential issued for that purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
+<p><strong>Matched quote</strong>: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It shows where that value came from. It does not show that the claim is true, that the answer's other sentences are true, or that the worker's reasoning is right.</p>
+<p><strong>Complete history</strong>: every call paid through this mandate is listed, whatever the worker says. Requests the worker may have made elsewhere on its own are outside this record.</p>
+<p>These are statements to a requester who trusts the Router. They do not show who ran a session.</p>
+<p><strong>What a task verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
+<ul><li>the answer&#39;s own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all</li><li>what a claim means: a claim can quote a value the API really returned and still say something false about it</li><li>that the worker&#39;s reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call</li><li>that the worker used no other source of information, or made no unpaid request elsewhere</li><li>that the worker chose the best API for the task</li><li>that the worker used no other API</li><li>who ran the executor</li><li>that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)</li><li>isolation of the requester&#39;s keys from a malicious process of the same user on the same host</li><li>that the upstream executed exactly once</li><li>that the worker showed the response to no one</li><li>the name or content of the Provider&#39;s receipt header: the requester checks only that the Router recorded a receipt digest</li><li>chain finality</li><li>anything to a third party who does not trust the Router</li></ul>
+</div>
+
+<h2>Who is who on chain</h2>
+<div class="panel">
+<p class="dim">The addresses of this deployment were not given to the report.</p>
+<p class="dim">The requester signs a transfer authorization (EIP-3009) and a facilitator submits it on chain, often batched through Multicall3. So the explorer&#39;s “From” of the Requester → Router transaction is the facilitator or a relayer contract, not the requester: read the USDC Transfer event inside it (from the requester&#39;s address to the Router&#39;s inbound recipient).</p>
+<p class="dim">The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
+</div>
+
+<h2>The worker's own account of its steps</h2><div class="panel"><p class="dim">Written by the worker. Not checked, and not used for any verdict above.</p><ol class="trace"><li>Asking to be paid for a call to the ETH snapshot.</li></ol></div>
+
+<footer>SubEtha Proof of Call, agent mode. Built from the requester's ledger, its saved verdicts and the responses it decrypted; settlement links are not checked for finality.</footer>
+</main>
+</body>
+</html>

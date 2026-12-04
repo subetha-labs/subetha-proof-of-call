@@ -94,6 +94,8 @@ const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 const API_PATH = /^\/[A-Za-z0-9._~/-]{0,200}$/;
 const RUN_ID = /^[0-9a-f]{12}$/;
 /** Rough durations for the estimate shown while waiting (measured on testnet: a paid run takes 16–25 s). */
+/** How many of the latest verified paid calls the "a paid run takes about N seconds" figure is the median of. */
+export const RECENT_PAID_RUNS = 5;
 const PAID_SECONDS = 30;
 const FREE_SECONDS = 8;
 
@@ -887,7 +889,9 @@ export class LiveService {
   notePaidDuration(ms: number): void {
     if (!Number.isFinite(ms) || ms <= 0 || ms > 3_600_000) return;
     this.#paidDurations.push(ms);
-    if (this.#paidDurations.length > 15) this.#paidDurations.shift();
+    // Only the most recent few: the figure must follow the host as it is now (after a move to faster or slower
+    // hardware, a longer history would keep reporting the old speed).
+    if (this.#paidDurations.length > RECENT_PAID_RUNS) this.#paidDurations.shift();
   }
 
   /**

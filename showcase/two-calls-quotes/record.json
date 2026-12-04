@@ -1,0 +1,299 @@
+{
+  "recordVersion": "proof-of-call-showcase-record-v1",
+  "slug": "two-calls-quotes",
+  "title": "Two verified calls, quoted values",
+  "note": "Two paid calls, both verified, and five submitted quotes that all match. The last claim is false on purpose: it quotes a real value of the response (the previous day price) inside a sentence that states the opposite direction of the move. The quote matches; the meaning of the sentence is not checked. The sentence about the larger move is the worker's own comparison and is not a claim.",
+  "worker": "a scripted worker (no language model); the wording of its answer is fixed for the demonstration, the values come from the responses of the run",
+  "network": "Base Sepolia testnet (eip155:84532), test USDC",
+  "recordedAt": "2026-12-04T09:03:09.526Z",
+  "instruction": "Report the ETH and SOL mark prices and one-day changes in percent, and say which had the larger move.",
+  "apis": [
+    {
+      "id": "eth-snapshot",
+      "description": "ETH perpetual market snapshot: mark price, previous day price, one-day change (JSON). 0.01 test USDC per call.",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/eth/snapshot"
+    },
+    {
+      "id": "sol-snapshot",
+      "description": "SOL perpetual market snapshot: mark price, previous day price, one-day change (JSON). 0.01 test USDC per call.",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/sol/snapshot"
+    },
+    {
+      "id": "hello",
+      "description": "A greeting from a third-party test API (JSON). Not market data. 0.001 test USDC per call.",
+      "method": "GET",
+      "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+      "path": "/hello"
+    }
+  ],
+  "mandate": {
+    "version": "subetha-mandate-v1",
+    "taskId": "showcase-two-calls-090242",
+    "worker": "showcase-worker",
+    "profileId": "priv-a-x402-get",
+    "inbound": {
+      "network": "eip155:84532",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+    },
+    "allow": [
+      {
+        "method": "GET",
+        "host": "provider-x402-base.subethalabs.com",
+        "path": "/v1/eth/snapshot",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1",
+          "maxAmount": "10000"
+        },
+        "profileId": "priv-a-x402-get"
+      },
+      {
+        "method": "GET",
+        "host": "provider-x402-base.subethalabs.com",
+        "path": "/v1/sol/snapshot",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1",
+          "maxAmount": "10000"
+        },
+        "profileId": "priv-a-x402-get"
+      },
+      {
+        "method": "GET",
+        "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+        "path": "/hello",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B",
+          "maxAmount": "1000"
+        },
+        "profileId": "priv-3p-x402-get"
+      }
+    ],
+    "perCallMaxTotal": "12000",
+    "totalMax": "24000",
+    "maxCalls": 3,
+    "acceptTlsModes": [
+      "proxy"
+    ],
+    "createdAtMs": 1796374963015,
+    "expiresAtMs": 1796375563015
+  },
+  "verdict": {
+    "version": "subetha-task-verdict-v2",
+    "taskId": "showcase-two-calls-090242",
+    "calls": [
+      {
+        "callNumber": 1,
+        "api": {
+          "method": "GET",
+          "host": "provider-x402-base.subethalabs.com",
+          "port": 443,
+          "path": "/v1/eth/snapshot"
+        },
+        "paymentId": "23fa9d21-b2ff-4b72-8689-1575a5b7f61b",
+        "total": "11000",
+        "verified": true,
+        "unverifiedReason": null,
+        "inboundTxRef": "0x4eaba3cfbc498883b3881f799c17c87fb9839e21852d8fcd2fb9f772190dbcf5",
+        "outboundTxRef": "0x856b9a17b1ffae7014d99b37ce282f15c29fefde8cf825368c6deea97a74269f",
+        "responseSha256": "5a7bedb35516afda7af08ffdcdde8d6c1c99cebd344758cfc44704c1292d879a",
+        "responseBytes": 400
+      },
+      {
+        "callNumber": 2,
+        "api": {
+          "method": "GET",
+          "host": "provider-x402-base.subethalabs.com",
+          "port": 443,
+          "path": "/v1/sol/snapshot"
+        },
+        "paymentId": "0cad3f34-7f2a-4f7f-97c7-a8a2569ade1d",
+        "total": "11000",
+        "verified": true,
+        "unverifiedReason": null,
+        "inboundTxRef": "0x38ed55bfda5ce393ed2aeb2ab3813a75dc16f3f7b9e798c517a5343baa220294",
+        "outboundTxRef": "0x751d50eacd38ba7d8a4d4eca53e41c2b4017dd3ea61a71d4237b56818bc6517a",
+        "responseSha256": "ed48e8050d6a4f49aec3f445106ce0a9a0fd187db1815ce0520de11833b1c6b4",
+        "responseBytes": 399
+      }
+    ],
+    "refusals": [],
+    "answer": {
+      "present": true,
+      "text": "ETH mark price is 1550.7, a one-day change of -1.21 percent. SOL mark price is 67.042, a one-day change of 0.17 percent. ETH had the larger move in percent. ETH rose from its previous day price of 1569.7."
+    },
+    "claims": [
+      {
+        "text": "ETH mark price is 1550.7",
+        "callNumber": 1,
+        "quote": "1550.7",
+        "status": "backed",
+        "where": [
+          "data.markPx"
+        ]
+      },
+      {
+        "text": "ETH one-day change is -1.21 percent",
+        "callNumber": 1,
+        "quote": "-1.21",
+        "status": "backed",
+        "where": [
+          "data.change24h.percent"
+        ]
+      },
+      {
+        "text": "SOL mark price is 67.042",
+        "callNumber": 2,
+        "quote": "67.042",
+        "status": "backed",
+        "where": [
+          "data.markPx"
+        ]
+      },
+      {
+        "text": "SOL one-day change is 0.17 percent",
+        "callNumber": 2,
+        "quote": "0.17",
+        "status": "backed",
+        "where": [
+          "data.change24h.percent"
+        ]
+      },
+      {
+        "text": "ETH rose from its previous day price of 1569.7",
+        "callNumber": 1,
+        "quote": "1569.7",
+        "status": "backed",
+        "where": [
+          "data.prevDayPx"
+        ]
+      }
+    ],
+    "unbackedNumbers": [],
+    "uncheckedSentences": [
+      "ETH had the larger move in percent."
+    ],
+    "summary": {
+      "paidCalls": 2,
+      "verifiedCalls": 2,
+      "claims": 5,
+      "backedClaims": 5,
+      "consumed": "22000",
+      "totalMax": "24000",
+      "quotes": "all_matched",
+      "uncheckedSentences": 1
+    },
+    "notChecked": [
+      "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+      "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
+    "nonClaims": [
+      "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+      "what a claim means: a claim can quote a value the API really returned and still say something false about it",
+      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
+      "that the worker used no other source of information, or made no unpaid request elsewhere",
+      "that the worker chose the best API for the task",
+      "that the worker used no other API",
+      "who ran the executor",
+      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+      "isolation of the requester's keys from a malicious process of the same user on the same host",
+      "that the upstream executed exactly once",
+      "that the worker showed the response to no one",
+      "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
+      "chain finality",
+      "anything to a third party who does not trust the Router"
+    ]
+  },
+  "trace": [
+    "Asking to be paid for a call to the ETH snapshot.",
+    "Asking to be paid for a call to the SOL snapshot."
+  ],
+  "timeline": [
+    {
+      "at": "2026-12-04T09:02:43.046Z",
+      "type": "mandate_created"
+    },
+    {
+      "at": "2026-12-04T09:02:44.595Z",
+      "type": "call_reserved",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:02:44.640Z",
+      "type": "call_signed",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:02:48.717Z",
+      "type": "call_purchase",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:02:48.819Z",
+      "type": "call_handed_over",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:02:56.721Z",
+      "type": "call_verdict",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:02:57.861Z",
+      "type": "call_reserved",
+      "callNumber": 2
+    },
+    {
+      "at": "2026-12-04T09:02:57.865Z",
+      "type": "call_signed",
+      "callNumber": 2
+    },
+    {
+      "at": "2026-12-04T09:03:01.035Z",
+      "type": "call_purchase",
+      "callNumber": 2
+    },
+    {
+      "at": "2026-12-04T09:03:01.203Z",
+      "type": "call_handed_over",
+      "callNumber": 2
+    },
+    {
+      "at": "2026-12-04T09:03:09.526Z",
+      "type": "call_verdict",
+      "callNumber": 2
+    }
+  ],
+  "responses": [
+    {
+      "callNumber": 1,
+      "text": "{\"providerId\":\"market-data-a\",\"market\":{\"kind\":\"perpetual\",\"symbol\":\"ETH\",\"quote\":\"USD\"},\"dataSource\":{\"name\":\"hyperliquid\",\"network\":\"hyperliquid-mainnet\"},\"payment\":{\"protocol\":\"x402\",\"network\":\"eip155:84532\"},\"fetchedAt\":\"2026-12-04T09:02:49.292Z\",\"data\":{\"markPx\":\"1550.7\",\"prevDayPx\":\"1569.7\",\"dayNtlVlm\":\"2412906559.440598011\",\"change24h\":{\"absolute\":\"-19.0\",\"percent\":\"-1.21\"},\"assetIndex\":1}}",
+      "sha256": "5a7bedb35516afda7af08ffdcdde8d6c1c99cebd344758cfc44704c1292d879a",
+      "bytes": 400
+    },
+    {
+      "callNumber": 2,
+      "text": "{\"providerId\":\"market-data-a\",\"market\":{\"kind\":\"perpetual\",\"symbol\":\"SOL\",\"quote\":\"USD\"},\"dataSource\":{\"name\":\"hyperliquid\",\"network\":\"hyperliquid-mainnet\"},\"payment\":{\"protocol\":\"x402\",\"network\":\"eip155:84532\"},\"fetchedAt\":\"2026-12-04T09:03:01.773Z\",\"data\":{\"markPx\":\"67.042\",\"prevDayPx\":\"66.923\",\"dayNtlVlm\":\"634545160.7858299017\",\"change24h\":{\"absolute\":\"0.119\",\"percent\":\"0.17\"},\"assetIndex\":5}}",
+      "sha256": "ed48e8050d6a4f49aec3f445106ce0a9a0fd187db1815ce0520de11833b1c6b4",
+      "bytes": 399
+    }
+  ],
+  "annotations": [
+    {
+      "claimIndex": 4,
+      "kind": "false_on_purpose",
+      "text": "This sentence is false on purpose. The response shows a mark price below the previous day price: ETH fell. The quoted value is real and matches; whether the sentence around it is true is not checked."
+    }
+  ]
+}

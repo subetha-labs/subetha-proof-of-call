@@ -41,7 +41,7 @@ async function boot(overrides: Parameters<typeof testConfig>[1] = {}, more: Part
   const config = testConfig(root, { parties: PARTIES, ...overrides });
   const guard = outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken, ...forbidden]);
   live = new LiveService({ config, steps: fake.steps, now: () => clock.ms, sleep: async (ms) => void (clock.ms += ms), guard, ...more });
-  server = createLiveServer({ config, service: live, guard, publicDir });
+  server = createLiveServer({ config, service: live, guard, publicDir, advertiseAgentTasks: true });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
@@ -148,7 +148,7 @@ describe("a run without JavaScript", () => {
     const front = await (await get("/")).text();
     expect(front).not.toContain('<noscript><section class="panel">');
     expect(front).toContain("<noscript>");
-    expect(front).toContain("/llms.txt");
+    expect(front).toContain("llms.txt");
   });
 
   it("every value in that block is escaped", () => {
@@ -191,7 +191,7 @@ describe("limits, said in words and in the refusal", () => {
     const status = (await (await get("/api/status")).json()) as { rateLimits: ReturnType<typeof rateLimitsOf> };
     expect(status.rateLimits.paid).toMatchObject({ perIpPerHour: 6, perIpPerDay: 20 });
     expect(status.rateLimits.free).toMatchObject({ perIpPerHour: 30, perIpPerDay: 100 });
-    expect(await (await get("/")).text()).toContain('id="limits"');
+    expect(await (await get("/run")).text()).toContain('id="limits"');
     expect(readFileSync(path.join(publicDir, "app.js"), "utf8")).toContain("rateLimits");
   });
 
