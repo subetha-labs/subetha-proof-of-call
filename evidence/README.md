@@ -39,16 +39,21 @@ The cheating-worker call was not repeated in this run (it costs a settled purcha
 
 ## testnet-20261204-handover.json
 
-Base Sepolia, 2026-12-04 (UTC 03:38–03:43). Acceptance of the Router's credential handover entry (`subetha-router` branch `task/credential-handover` at `3806b39`, local process, real composition, one static route plus `router.handover`). The buyer is the unmodified `@x402/fetch` + `@x402/evm` client.
+Base Sepolia, 2026-12-04. Acceptance of the Router's credential handover entry. The buyer is the unmodified `@x402/fetch` + `@x402/evm` client in both runs.
+
+- USDC (UTC 03:38–03:43): a local Router process from `subetha-router` branch `task/credential-handover` at `3806b39` (real composition, one static route plus `router.handover`).
+- zUSDC (UTC 05:03): the hosted Router `https://router.subethalabs.com`, image `b-683f970` built from `main` after the entry was merged. The description of the live entry is at <https://router.subethalabs.com/x402/v1/handover>.
 
 | Run | Result | Transactions |
 |---|---|---|
 | USDC order | **issued and used**: the client got 402 then 200 with one signature (1.9 s); the returned `PAYMENT-SIGNATURE` header, presented by the buyer itself to the third-party API, got 200 and a receipt whose payer is the Router's sending key. The Router sent no paid request upstream | inbound [`0x992f9562…fe19`](https://sepolia.basescan.org/tx/0x992f9562bd50246ffdccfb3cfa30681d62a32a9391a32167aafafadd6a77fe19), upstream [`0x1d199a84…8794`](https://sepolia.basescan.org/tx/0x1d199a849f198f8e3ff621df254835ff94330814a0be7261c536af6944188794) |
-| zUSDC order | **not run**: the Coordinator tenant for local Routers no longer exists on the testnet Coordinator (the Router answered 503 `unknown_tenant` before any signature). Covered only by the synthetic wire tests | none |
+| zUSDC order (hosted Router) | **issued and used**: on `https://router.subethalabs.com` the unmodified client got 402 then 200 with one signature (4.5 s), paying 4,000 zUSDC to a per-order address from the SubEtha Coordinator; the returned header, presented by the buyer itself, got 200 and a receipt whose payer is the Router's sending key. Journal: settle → release → issuance → complete (once) | inbound [`0x2f85409d…1df0`](https://sepolia.basescan.org/tx/0x2f85409d47229157ac47c7c472fc9dc8185063975ed9a2c47037d164d4981df0), upstream [`0x77879a82…194a`](https://sepolia.basescan.org/tx/0x77879a82e046384a23dc9d2ec00dd5c260a2a24633f003d73c9aede70db9194a) |
 
-Also checked: a second plain GET and a GET after a Router restart return the same value with no new journal rows; the status read needs the order value (404 without it) and never carries the header value; the header value is on disk only in the purchase's vault file, and the order value nowhere. All three transactions (including the top-up of the test buyer, [`0x81d53c3d…4a11`](https://sepolia.basescan.org/tx/0x81d53c3d0bfb81b34779917d5320b0f6a807b10ec779b8c6c5025960fcd44a11)) have status success; finality was not checked.
+Also checked on the hosted zUSDC run: a plain GET of the same URL returns the same value with no challenge; the Coordinator shows the order settled, released and completed once with no mismatch; the header value is only in the purchase's vault file on the host, and the order value is absent from the runtime directory, the container logs and the proxy's log. Both transactions have status success; finality and retrieval after a restart of the hosted Router were not checked.
 
-The first attempt was refused before payment (`per_purchase_limit`): with USDC both legs fall in the same budget bucket, so the operator's per-purchase limit must cover inbound plus outbound. That was a configuration error of the run, not a code change.
+Also checked on the local USDC run: a second plain GET and a GET after a Router restart return the same value with no new journal rows; the status read needs the order value (404 without it) and never carries the header value; the header value is on disk only in the purchase's vault file, and the order value nowhere. All three transactions (including the top-up of the test buyer, [`0x81d53c3d…4a11`](https://sepolia.basescan.org/tx/0x81d53c3d0bfb81b34779917d5320b0f6a807b10ec779b8c6c5025960fcd44a11)) have status success; finality was not checked.
+
+The first USDC attempt was refused before payment (`per_purchase_limit`): with USDC both legs fall in the same budget bucket, so the operator's per-purchase limit must cover inbound plus outbound. That was a configuration error of the run, not a code change.
 
 ## testnet-rename-check-20261204T035008Z.json
 

@@ -16,7 +16,7 @@ Local absolute paths in the review artifacts were replaced by `<router>`, `<zktl
 
 ## Router credential handover (`router-credential-handover/`)
 
-The Router's credential-handover entry was specified and built in the Router repository during the event (branch `task/credential-handover`). Its specification and review artifacts are copied here so that the whole spec-driven record is in the submission repository. The source of truth stays in the Router repository under `docs/credential-handover-*.md`.
+The Router's credential-handover entry was specified and built in the Router repository during the event (branch `task/credential-handover`, merged into `main` as pull request #232; enabled on the hosted Router by #233). Its specification and review artifacts are copied here so that the whole spec-driven record is in the submission repository. The source of truth stays in the Router repository under `docs/credential-handover-*.md`.
 
 | File | What |
 |---|---|
@@ -30,6 +30,9 @@ The Router's credential-handover entry was specified and built in the Router rep
 | `router-credential-handover/reviews/ch-impl-review1(-prompt).md` | Implementation review 1 (config, store, vault, adapters, rail) |
 | `router-credential-handover/reviews/ch-impl-review2(-prompt).md` | Implementation review 2 (core, HTTP, composition, wire tests): REVISE with three findings; two applied, one declined with the reason recorded in the tasks document |
 | `router-credential-handover/reviews/ch-impl-review3(-prompt).md` | Narrow re-review of the fixes for review 2: REVISE with two should-fix findings on the promotion cap counter; both applied (not re-reviewed) |
+| `router-credential-handover/reviews/ch-impl-review4(-prompt).md` | Narrow re-review of the fix for review 3: APPROVE, no findings |
+| `router-credential-handover/handover-hosted-enable.md` | Requirements and design for enabling the entry on the hosted Router (zUSDC, stop switch, ingress rule, deployment steps, rollback rule), with its review record (Japanese, as written) |
+| `router-credential-handover/reviews/hhe-review1(-prompt).md` | Review of the hosted enabling change: REVISE with one must-fix and one should-fix, both addressed |
 | `router-credential-handover/reviews/impl-brief.md` | The brief given to the implementation agents |
 
 Local absolute paths in these copies were replaced by `<router-repo>` or `<local-path>`; nothing else was edited.

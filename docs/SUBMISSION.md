@@ -18,7 +18,9 @@ When one agent hires another, it hands over money and hopes. Proof of Call lets 
 
 <https://github.com/subetha-labs/subetha-proof-of-call>
 
-Router changes made during the event: <https://github.com/subetha-labs/subetha-router/tree/task/credential-handover>
+Router changes made during the event: <https://github.com/subetha-labs/subetha-router/pull/232> and <https://github.com/subetha-labs/subetha-router/pull/233> (both merged)
+
+Live on testnet: <https://router.subethalabs.com/x402/v1/handover>
 
 ## Full description
 
@@ -55,6 +57,6 @@ Existed before the hackathon, by the same author, open source:
 Built during the event:
 
 - **This repository, all of it**: the mandate and its policy check, the task-bound order id, the requester's budget ledger, the split of a single-party purchase into a requester and a worker with a file hand-off, the verdict, the demo, the testnet evidence and the specs.
-- **In the Router, a new "credential handover" entry** (branch `task/credential-handover`): any standard x402 client pays the Router in USDC or zUSDC and receives a payment credential it uses at the upstream API itself. Specified, implemented, reviewed and run on Base Sepolia during the event.
+- **In the Router, a new "credential handover" entry** (merged into the Router's `main`): any standard x402 client pays the Router in USDC or zUSDC and receives a payment credential it uses at the upstream API itself. Specified, implemented, reviewed, run on Base Sepolia in both assets and deployed to the public testnet Router during the event.
 
 Commit references and dates are in `docs/HACKATHON.md`. What a verified call does and does not claim is stated once, in the README and in every verdict (`nonClaims`).

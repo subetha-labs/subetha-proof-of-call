@@ -120,16 +120,29 @@
   "cause": "operator configuration: for USDC both legs (2000 in, 1000 out) fall in the same budget bucket, so maxPerPurchase must be at least 3000; raised and the Router restarted"
  },
  "zusdc": {
-  "result": "not run",
-  "status": 503,
-  "error": "source_offer_refused",
-  "reason": "unknown_tenant",
-  "signaturesByBuyer": 0,
-  "missing": [
-   "the Coordinator tenant used for local Routers (router-local) no longer exists on facilitator-testnet.subethalabs.com (404); a local Router needs a new registration (invite + probe)",
-   "the default settle facilitator for subetha-exact (x402.org) was out of gas on Base Sepolia earlier the same day; the own settle facilitator needs a token that is only on the hosted machine"
-  ],
-  "coveredBy": "synthetic wire tests with the same unmodified client (tests/wire/handover-client.test.ts, handover-restart.test.ts)"
+  "result": "issued and used (hosted Router)",
+  "router": "https://router.subethalabs.com (image b-683f970, main 683f970)",
+  "at": "2026-12-04T05:03:32Z",
+  "client": "unmodified @x402/fetch + @x402/evm, spend control limited to zUSDC",
+  "paymentId": "dec7fe12-4331-4ef5-bc10-e0d3f4037ee5",
+  "statuses": [402, 200],
+  "buyerSignatures": 1,
+  "totalMs": 4468,
+  "amountAtomic": { "total": "4000", "upstream": "1000", "fee": "3000" },
+  "buyer": "0x50D99a29166E5ee0e0f931C8D7e67b498F86572F",
+  "inboundPayTo": "0xD345b6790De2F191BE1383EAF1B2Df8759d7721f",
+  "inboundSettleTx": "0x2f85409d47229157ac47c7c472fc9dc8185063975ed9a2c47037d164d4981df0",
+  "upstream": {
+   "status": 200,
+   "receiptPayer": "0x5d78CBD6fFA81a5dBe435ccfC79271a0F6a42274",
+   "tx": "0x77879a82e046384a23dc9d2ec00dd5c260a2a24633f003d73c9aede70db9194a"
+  },
+  "journalEvents": ["created", "source_credential_bound", "source_pending", "handover_budget_reserved", "source_settled", "source_released", "handover_issuance_reserved", "handover_issued", "source_completed"],
+  "coordinator": { "settle": "settled", "release": "released", "complete": "completed", "mismatches": 0 },
+  "replayGet": { "status": 200, "sameValue": true, "challenge": false },
+  "secrets": "header value only in the purchase's vault file on the host (0600); order value absent from the runtime directory, container logs and the proxy's log",
+  "notVerified": ["finality", "retrieval after a Router restart on hosted"],
+  "earlierLocalAttempt": "on the local Router the same day the zUSDC order was refused before any signature (503 source_offer_refused, unknown_tenant: the Coordinator tenant for local Routers had been removed); the purchase was then run on the hosted Router, whose tenant and settle facilitator are wired"
  },
  "topUp": {
   "note": "test buyer topped up from the Router outbound account (an EIP-3009 authorization settled by the facilitator; the sender holds no ETH)",

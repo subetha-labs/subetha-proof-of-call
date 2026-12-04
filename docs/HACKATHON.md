@@ -112,15 +112,21 @@ This project extends existing open-source work by the same author.
 **Built during the hackathon:**
 
 - In the Router repository, branch `task/credential-handover`, based on `5b0aef4`; its first commit is
-  `bac1314` (2026-12-03 19:41 UTC, after hacking started). Head commit `ed3136c` (pull request subetha-labs/subetha-router#232, open, not merged) when this section was
-  last updated (2026-12-04); the branch may advance until submission and is not merged.
+  `bac1314` (2026-12-03 19:41 UTC, after hacking started) and its head `ed3136c`. Merged into `main` as
+  pull request subetha-labs/subetha-router#232, followed by #233 (enabling the entry on the hosted Router);
+  `main` is `683f970` after both. A documentation-only pull request (#234, the deployment record) was open
+  when this section was last updated (2026-12-04).
   What it adds: a new
   entry where a standard x402 client pays the Router in USDC or zUSDC and receives an upstream payment
   credential instead of the upstream response, with its requirements, design, tasks and tests.
-  Status: implemented and independently reviewed (three review rounds on the code, findings applied except one declined with its reason, and the last small fix not re-reviewed; records in
-  `specs/router-credential-handover/reviews/`). Run on Base Sepolia with USDC and the unmodified
-  `@x402/fetch` client (`evidence/testnet-20261204-handover.json`); the zUSDC path is covered by wire
-  tests with a synthetic Coordinator and has not been run on testnet. It is a separate entry from the
+  Status: implemented, independently reviewed and live. Four review rounds on the code (findings applied
+  except one declined with its reason; the last round approved with no findings) and one on the hosted
+  enabling change (one must-fix and one should-fix, both addressed); records in
+  `specs/router-credential-handover/reviews/`. Run on Base Sepolia with the unmodified `@x402/fetch`
+  client in both assets (`evidence/testnet-20261204-handover.json`): USDC on a local Router, zUSDC on the
+  hosted Router. The hosted Router `https://router.subethalabs.com` has served the entry for zUSDC since
+  2026-12-04 05:03 UTC (image `b-683f970`); its description is at
+  <https://router.subethalabs.com/x402/v1/handover>. It is a separate entry from the
   Proof of Call flow below, which uses the zkTLS purchase to verify that the API was used.
 - In this repository, all of it: first commit `6f11966` (2026-12-03 21:54 UTC), and `5c7919a` at the time
   this section was filled (2026-12-03 22:34 UTC); later commits are in the public history.
