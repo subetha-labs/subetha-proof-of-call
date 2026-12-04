@@ -5,9 +5,12 @@
  *   the requester's own (see agents/requester/src/router.ts): SUBETHA_ROUTER_DIR, SUBETHA_ROUTER_URL,
  *   SUBETHA_ROUTER_PRINCIPAL, SUBETHA_ROUTER_TOKEN, SUBETHA_PAYER_PRIVATE_KEY, the SUBETHA_ZKTLS_* lab variables;
  *   REQUESTER_PROVIDERS_FILE     JSON array of the paid APIs the Router can reach (see providers.example.json)
- *   REQUESTER_MAX_TOTAL_ATOMIC   ceiling on the sum of the total caps of all hires of this process (default 60000)
- *   REQUESTER_MAX_PER_CALL_ATOMIC  ceiling on a mandate's per-call cap (default 20000)
- *   REQUESTER_DATA_DIR           where the tasks are kept (default ./runtime/requester-agent)
+ *   REQUESTER_MAX_TOTAL_ATOMIC   ceiling on the sum of the total caps of all hires this data directory ever accepts
+ *                                (default 60000 when absent; 0 turns hiring off; anything else that is not a whole
+ *                                number refuses to start)
+ *   REQUESTER_MAX_PER_CALL_ATOMIC  ceiling on a mandate's per-call cap (default 20000 when absent; same rule)
+ *   REQUESTER_DATA_DIR           where the tasks and the record of committed hires are kept (default
+ *                                ./runtime/requester-agent). One server owns it at a time.
  *   REQUESTER_TRUST              mozilla (default) or lab-fixture-ca
  *
  * Standard output carries the protocol only; nothing else is ever written to it. Tool names, descriptions and
@@ -23,8 +26,9 @@ import * as z from "zod/v4";
 import { labFromEnv } from "../../../packages/runtime/src/lab.js";
 import { partiesFromEnv } from "../../requester/src/report.js";
 import { payerAddressFromEnv, routerFromEnv } from "../../requester/src/router.js";
+import { ceilingFromEnv, HireBudget } from "./budget.js";
 import { RequesterCore, WORKER_KINDS, type Result } from "./core.js";
-import { startWorkerProcess, workerSpecOf } from "./workers.js";
+import { startWorkerProcess, tsxLoaderUrl, workerSpecOf } from "./workers.js";
 
 export const INSTRUCTIONS =
   "SubEtha Proof of Call, requester side. You are the requester: you decide which paid APIs a worker may be paid for and how much it may spend, hire the worker, and read back its answer together with what could be established about it. " +
@@ -59,7 +63,7 @@ export function serverFor(core: RequesterCore): McpServer {
     {
       title: "Hire a worker under a mandate",
       description:
-        "Start a worker as a separate process and give it a task under a mandate. The worker decides which of the allowed APIs to ask for; the requester checks each request against the mandate, pays the Router, and has each call verified. Returns a taskId at once. worker: \"claude-subagent\" (a model decides the calls), \"scripted\" (calls each allowed API once), or \"cheating\" (hands in an answer without making any call, to show the difference).",
+        "Start a worker as a separate process (its environment holds none of the requester's keys; it runs as the same user on this machine) and give it a task under a mandate. The worker decides which of the allowed APIs to ask for; the requester checks each request against the mandate, pays the Router, and has each call verified. Returns a taskId at once. worker: \"claude-subagent\" (a model decides the calls), \"scripted\" (calls each allowed API once), or \"cheating\" (hands in an answer without making any call, to show the difference).",
       inputSchema: {
         mandateId: z.string().max(80).describe("From create_mandate."),
         task: z.string().min(1).max(500).describe("The job in words. It must be answerable from the allowed APIs."),
@@ -83,10 +87,6 @@ export function serverFor(core: RequesterCore): McpServer {
   return server;
 }
 
-function digits(value: string | undefined, fallback: bigint): bigint {
-  return value !== undefined && /^[1-9][0-9]{0,17}$/.test(value) ? BigInt(value) : fallback;
-}
-
 async function main(): Promise<void> {
   const env = process.env;
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -106,20 +106,49 @@ async function main(): Promise<void> {
   const requester = await payerAddressFromEnv(env);
   const parties = { ...partiesFromEnv(env), ...(requester === undefined ? {} : { requester }) };
   const secrets = ["SUBETHA_PAYER_PRIVATE_KEY", "SUBETHA_ROUTER_TOKEN"].map((name) => env[name]).filter((value): value is string => typeof value === "string" && value !== "");
+  // A ceiling that is set must be a number: an empty or malformed value never falls back to the default allowance.
+  const maxTotal = ceilingFromEnv("REQUESTER_MAX_TOTAL_ATOMIC", env["REQUESTER_MAX_TOTAL_ATOMIC"], 60_000n);
+  if (!maxTotal.ok) return die(maxTotal.reason);
+  const maxPerCall = ceilingFromEnv("REQUESTER_MAX_PER_CALL_ATOMIC", env["REQUESTER_MAX_PER_CALL_ATOMIC"], 20_000n);
+  if (!maxPerCall.ok) return die(maxPerCall.reason);
+  const baseDir = path.resolve(env["REQUESTER_DATA_DIR"] ?? "runtime/requester-agent");
+  // One server owns a data directory; its record of committed hires is read before anything can be hired.
+  const opened = HireBudget.open(baseDir);
+  if (!opened.ok) return die(opened.reason === "data_directory_in_use" ? "another requester server is using this data directory (REQUESTER_DATA_DIR)" : "the data directory (REQUESTER_DATA_DIR) cannot be used");
+  const loader = tsxLoaderUrl();
   const core = new RequesterCore({
     router: router.router,
     lab: lab.lab,
     providers: providers.value,
-    limits: { maxTotalAtomic: digits(env["REQUESTER_MAX_TOTAL_ATOMIC"], 60_000n), maxPerCallAtomic: digits(env["REQUESTER_MAX_PER_CALL_ATOMIC"], 20_000n), maxCalls: 6, maxExpiryMinutes: 60 },
-    baseDir: path.resolve(env["REQUESTER_DATA_DIR"] ?? "runtime/requester-agent"),
+    limits: { maxTotalAtomic: maxTotal.value, maxPerCallAtomic: maxPerCall.value, maxCalls: 6, maxExpiryMinutes: 60 },
+    budget: opened.budget,
+    baseDir,
     inbound: { network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e" },
     trust,
-    startWorker: (kind, dirs) => startWorkerProcess(workerSpecOf(kind, dirs, { repoRoot, env }), dirs.workDir),
+    startWorker: (kind, dirs) => startWorkerProcess(workerSpecOf(kind, dirs, { repoRoot, env, loader }), { cwd: dirs.workDir }),
     secrets,
     parties,
   });
   const server = serverFor(core);
-  await server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  // When the client goes away or the process is told to stop: stop the running worker and everything it started,
+  // give the data directory back, then exit. Bounded, so a stuck cleanup cannot keep the process for ever.
+  let ending = false;
+  const end = (code: number): void => {
+    if (ending) return;
+    ending = true;
+    const giveUp = setTimeout(() => process.exit(code === 0 ? 1 : code), 20_000);
+    void core.shutdown().finally(() => {
+      clearTimeout(giveUp);
+      process.exit(code);
+    });
+  };
+  transport.onclose = () => end(0);
+  process.stdin.once("end", () => end(0));
+  process.once("SIGTERM", () => end(0));
+  process.once("SIGINT", () => end(0));
+  process.once("SIGHUP", () => end(0));
+  await server.connect(transport);
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

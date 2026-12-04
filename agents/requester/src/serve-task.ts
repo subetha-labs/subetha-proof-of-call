@@ -39,7 +39,7 @@ export type ServeEvent =
   | { readonly type: "handed_over"; readonly seq: number; readonly callNumber: number; readonly paymentId: string; readonly total: string }
   | { readonly type: "call_verdict"; readonly callNumber: number; readonly verified: boolean; readonly reason: string | null }
   | { readonly type: "answer_received" }
-  | { readonly type: "ended"; readonly why: "answer" | "idle" | "mandate_expired" | "request_limit" | "invalid_request" };
+  | { readonly type: "ended"; readonly why: "answer" | "idle" | "mandate_expired" | "request_limit" | "invalid_request" | "worker_gone" };
 
 export interface ServeDeps {
   readonly router: RouterPort;
@@ -50,6 +50,12 @@ export interface ServeDeps {
   readonly onEvent?: (event: ServeEvent) => void;
   /** Called before each paid call is planned (pacing against the Router's limits). */
   readonly beforeCall?: () => Promise<void>;
+  /**
+   * For a caller that started the worker itself and can tell that it has ended. Once this says `true` and there is
+   * no answer and no further request, the task ends as `worker_gone` instead of waiting for the idle timeout, and a
+   * handed-over call is decided without waiting any longer for a result. Paid calls are accounted for as always.
+   */
+  readonly workerGone?: () => boolean;
 }
 
 export interface ServeOptions {
@@ -103,6 +109,12 @@ export async function serveTask(deps: ServeDeps, options: ServeOptions): Promise
     }
     const file = requestFile(options.handoffDir, seq);
     if (!existsSync(file)) {
+      if (deps.workerGone?.() === true) {
+        // The worker ended. Whatever it wrote before ending is already on disk: look once more, then stop.
+        if (existsSync(answerFile) || existsSync(file)) continue;
+        ended = "worker_gone";
+        break;
+      }
       if (now() - lastActivity >= idleTimeoutMs) {
         ended = "idle";
         break;
@@ -145,7 +157,7 @@ export async function serveTask(deps: ServeDeps, options: ServeOptions): Promise
     // `failed.json` is the worker saying it gave up on this call. It only shortens the wait: the verdict below is
     // decided from the Router and the requester's own records either way.
     const gaveUp = path.join(planned.handoffCallDir, "failed.json");
-    while (!existsSync(resultFile) && !existsSync(gaveUp) && now() < until) await sleep(pollMs);
+    while (!existsSync(resultFile) && !existsSync(gaveUp) && now() < until && deps.workerGone?.() !== true) await sleep(pollMs);
     const verified = await verifyCall({ router: deps.router, lab: deps.lab, now, sleep, ...(deps.log === undefined ? {} : { log: deps.log }) }, { home: options.home, handoffDir: options.handoffDir, callNumber: planned.callNumber });
     emit({ type: "call_verdict", callNumber: planned.callNumber, verified: verified.ok && verified.verdict.verified, reason: verified.ok ? verified.verdict.unverifiedReason : verified.reason });
     seq += 1;
