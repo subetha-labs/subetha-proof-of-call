@@ -140,15 +140,41 @@ export function serverFor(core: RequesterCore, ens: { readonly resolve?: EnsReso
 }
 
 /**
+ * What the toolkit server needs of a requester: the core itself (`poc mcp` owning the data directory), or a client of
+ * the `poc serve` daemon that owns it (every answer then comes from the daemon, already guarded there).
+ */
+export interface ToolkitCore {
+  listProviders(): Result<unknown> | Promise<Result<unknown>>;
+  createMandate(input: Parameters<RequesterCore["createMandate"]>[0]): Result<unknown> | Promise<Result<unknown>>;
+  hireEns(input: Parameters<RequesterCore["hireEns"]>[0]): Promise<Result<unknown>>;
+  waitStatus(taskId: string, waitSeconds: number | undefined): Promise<Result<unknown>>;
+  getResult(taskId: string): Result<unknown> | Promise<Result<unknown>>;
+  auditTask(taskId: string): Promise<Result<unknown>>;
+  guarded<T>(result: Result<T>): Result<T>;
+  /** The daemon client's `resolve_worker` (resolved and guarded by the daemon). */
+  resolveView?(name: string): Promise<Result<unknown>>;
+}
+
+/** Delegated mode on `hire_worker` (specs/delegated-d.md DH-1): off unless given. */
+const DELEGATED_INPUT = z
+  .object({
+    maxChildren: z.number().int().min(1).max(4).describe("How many sub-workers the worker may ask this requester to hire."),
+    childNames: z.array(z.string().min(3).max(255)).min(1).max(16).describe("Which configured sub-worker ENS names it may ask for, e.g. [\"worker-01.subetha-agents.eth\"]."),
+  })
+  .optional()
+  .describe("Optional, off by default: let the worker ask for sub-workers. The requester resolves each by ENS, pays its calls with its own key and checks every payment against the sub-worker's budget and every ancestor's before signing.");
+
+/**
  * The toolkit server (`poc mcp`): the paid APIs come from the witness's public catalogue, each paid call's session
  * runs on the witness, and workers are hired by ENS name (`resolve_worker`, then `hire_worker` with
  * `{ kind: "ens", name }`; `RequesterCore.hireEns` over `ensHireSeam`). No worker runs on this machine.
  */
-export function toolkitServerFor(core: RequesterCore, version: string, ens: { readonly resolve?: EnsResolutionPort } = {}): McpServer {
+export function toolkitServerFor(core: ToolkitCore, version: string, ens: { readonly resolve?: EnsResolutionPort } = {}): McpServer {
   const server = new McpServer({ name: "subetha-proof-of-call-requester", version }, { instructions: TOOLKIT_INSTRUCTIONS });
-  server.registerTool("list_providers", { title: "List the paid APIs", description: "The paid APIs in SubEtha's witness catalogue (enabled zkTLS-compatible profiles: id, what it returns, price per call), and this requester's spending ceilings. Costs nothing.", inputSchema: {} }, async () => textOf(core.listProviders()));
-  registerResolveWorker(server, ens.resolve, (result) => core.guarded(result));
-  registerMandate(server, core);
+  server.registerTool("list_providers", { title: "List the paid APIs", description: "The paid APIs in SubEtha's witness catalogue (enabled zkTLS-compatible profiles: id, what it returns, price per call), and this requester's spending ceilings. Costs nothing.", inputSchema: {} }, async () => textOf(await core.listProviders()));
+  const view = core.resolveView;
+  registerResolveWorker(server, ens.resolve, (result) => core.guarded(result), view === undefined ? undefined : async (name) => (await view.call(core, name)) as Parameters<typeof textOf>[0] & ({ ok: true; value: unknown } | { ok: false; error: string; detail: string }));
+  server.registerTool("create_mandate", { title: "Write the terms of a hire", description: MANDATE_DESCRIPTION, inputSchema: MANDATE_INPUT }, async (input) => textOf(await core.createMandate(input)));
   server.registerTool(
     "hire_worker",
     {
@@ -159,10 +185,35 @@ export function toolkitServerFor(core: RequesterCore, version: string, ens: { re
         mandateId: z.string().max(80).describe("From create_mandate."),
         task: z.string().min(1).max(500).describe("The job in words. It must be answerable from the allowed APIs."),
         worker: ENS_WORKER.describe("The worker to hire: {\"kind\": \"ens\", \"name\": \"<ENS name>\"}."),
+        delegated: DELEGATED_INPUT,
       },
     },
-    async (input) => textOf(await core.hireEns({ mandateId: input.mandateId, task: input.task, name: input.worker.name })),
+    async (input) => textOf(await core.hireEns({ mandateId: input.mandateId, task: input.task, name: input.worker.name, ...(input.delegated === undefined ? {} : { delegated: { maxChildren: input.delegated.maxChildren, childNames: input.delegated.childNames } }) })),
   );
-  registerCommon(server, core);
+  registerCommonOf(server, core);
   return server;
+}
+
+/** `registerCommon` over a `ToolkitCore` (the core or a daemon client). */
+function registerCommonOf(server: McpServer, core: ToolkitCore): void {
+  server.registerTool(
+    "audit_task",
+    {
+      title: "Audit a finished hire from the saved evidence",
+      description: "Read-only: re-derives every check of a finished task from the requester's saved evidence (bundle digests, a fresh local decryption, the stored proof check, the worker's signatures if any, quote matching) and reports every disagreement. Asks no network service and adds nothing to the ledger. Costs nothing.",
+      inputSchema: { taskId: z.string().max(80) },
+    },
+    async ({ taskId }) => textOf(await core.auditTask(taskId)),
+  );
+  server.registerTool("task_status", { title: "Read the progress of a hire", description: "The state of a task (queued, running, done, failed) and what has happened so far: what the worker asked for, what was refused before payment, what was paid, each call's verdict. For a worker hired by ENS name, also its hire record: the ENS snapshot, the acceptance and answer signature checks, and each request's state. Pass waitSeconds (up to 50) to wait for the task to end instead of asking again at once. Costs nothing.", inputSchema: { taskId: z.string().max(80), waitSeconds: z.number().int().min(0).max(50).optional().describe("Wait up to this many seconds for the task to end before answering.") } }, async ({ taskId, waitSeconds }) => textOf(await core.waitStatus(taskId, waitSeconds)));
+  server.registerTool(
+    "get_result",
+    {
+      title: "Read the result of a finished hire",
+      description:
+        "The worker's answer (untrusted), the paid calls from the requester's own ledger with their zkTLS verdicts and transaction links, each submitted quote marked matched or not, what was not checked, what was spent against the caps, and the path of an HTML report. For a worker hired by ENS name, also the ENS snapshot recorded for the hire (name, block, address, endpoint, pinned address) and whether its acceptance and its answer were signed by that address. Asking again returns the same result.",
+      inputSchema: { taskId: z.string().max(80) },
+    },
+    async ({ taskId }) => textOf(await core.getResult(taskId)),
+  );
 }

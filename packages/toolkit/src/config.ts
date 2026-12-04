@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { privateKeyToAccount } from "viem/accounts";
 
-import { isChecksumAddress, isWitnessOrigin } from "../../protocol/src/index.js";
+import { isChecksumAddress, isEnsName, isWitnessOrigin } from "../../protocol/src/index.js";
 import { readJson } from "../../runtime/src/fsutil.js";
 
 /**
@@ -47,6 +47,16 @@ export interface PocConfig {
   readonly ensRpcUrl?: string;
   /** An override of viem's Sepolia Universal Resolver address. Optional. */
   readonly ensUniversalResolver?: string;
+  /**
+   * Delegated mode (specs/delegated-d.md DH-5, OD-3): the ENS names R may hire as sub-workers (`checkHire`'s
+   * allowed names). Configuration only, never a constant in code. Optional: without it a delegated hire is refused.
+   */
+  readonly childNames?: readonly string[];
+}
+
+/** 1 to 16 distinct ENS names (the delegated terms' bound). */
+export function childNamesValid(names: unknown): names is string[] {
+  return Array.isArray(names) && names.length >= 1 && names.length <= 16 && new Set(names).size === names.length && names.every((name) => isEnsName(name));
 }
 
 /** The ENS settings in the form `ensConfigFromEnv` reads; `ENS_RPC_URL` / `ENS_UNIVERSAL_RESOLVER` in `env` win. */
@@ -96,7 +106,8 @@ export function parseConfig(value: unknown): PocConfig | undefined {
     typeof witness["catalogueVersion"] === "string" &&
     typeof witness["seenAtMs"] === "number" &&
     (value["ensRpcUrl"] === undefined || (typeof value["ensRpcUrl"] === "string" && value["ensRpcUrl"].length <= 2048)) &&
-    (value["ensUniversalResolver"] === undefined || (typeof value["ensUniversalResolver"] === "string" && /^0x[0-9a-fA-F]{40}$/.test(value["ensUniversalResolver"])));
+    (value["ensUniversalResolver"] === undefined || (typeof value["ensUniversalResolver"] === "string" && /^0x[0-9a-fA-F]{40}$/.test(value["ensUniversalResolver"]))) &&
+    (value["childNames"] === undefined || childNamesValid(value["childNames"]));
   return ok ? (value as unknown as PocConfig) : undefined;
 }
 

@@ -18,12 +18,13 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-import { MANDATE_VERSION, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
+import { MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { answerOptionFor, auditTask } from "../../requester/src/audit.js";
-import type { EnsHireSeam } from "../../requester/src/hire-ens.js";
-import { readHire, type EnsWorker, type HireApi } from "../../requester/src/hire.js";
+import { BudgetTree, childHomeOf, readHireSeqs, TreeCorruptError } from "../../requester/src/budget-tree.js";
+import { childPortsOf, type EnsHireSeam } from "../../requester/src/hire-ens.js";
+import { readHire, rootTermsOf, unfinishedHire, type EnsWorker, type HireApi, type HireDelegation } from "../../requester/src/hire.js";
 import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
 import type { ReportParties } from "../../requester/src/report.js";
 import type { RouterPort } from "../../requester/src/router.js";
@@ -103,7 +104,21 @@ export interface CoreDeps {
   readonly serve?: { readonly pollMs?: number; readonly idleTimeoutMs?: number; readonly resultTimeoutMs?: number };
   /** At most this many quotes per minute are asked of the Router (its own limit is 3). */
   readonly quotesPerMinute?: number;
+  /**
+   * Delegated mode (specs/delegated-d.md DH-1, DH-5): the configured ENS names a root task's workers may have hired
+   * as sub-workers. Absent or empty: a hire that asks for the delegated option is refused (nothing committed).
+   */
+  readonly childNames?: readonly string[];
 }
+
+/** The delegated option of one root task (DH-1): off unless given. */
+export interface DelegatedOption {
+  readonly maxChildren: number;
+  readonly childNames: readonly string[];
+}
+
+const TASK_RECORD_VERSION = "subetha-requester-task-v1";
+const API_ID = /^[a-z][a-z0-9-]{0,31}$/;
 
 export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string; readonly detail: string };
 
@@ -122,6 +137,8 @@ interface EnsTask {
   readonly apis: readonly HireApi[];
   /** The hire's worker section of the verdict (signature checks), once the hire has ended. */
   checks?: TaskVerdictWorker;
+  /** Delegated mode of this root task (DH-1); absent: the default path. */
+  readonly delegated?: DelegatedOption;
 }
 
 interface TaskState {
@@ -195,6 +212,19 @@ function privateKeysOf(value: unknown, found: (value: string) => void, depth = 0
  * Public things (addresses, amounts, hosts, order ids, transaction hashes) are not in this list.
  */
 export function callSecretsOf(home: string): string[] {
+  const out = new Set<string>(ownCallSecretsOf(home));
+  // Delegated mode: the children's homes (one level) hold their own task secrets and call secrets.
+  let children: string[] = [];
+  try {
+    children = readdirSync(path.join(home, "children")).filter((name) => /^c-[0-9a-f]{32}$/.test(name));
+  } catch {
+    children = [];
+  }
+  for (const name of children.slice(0, 16)) for (const secret of ownCallSecretsOf(path.join(home, "children", name))) out.add(secret);
+  return [...out];
+}
+
+function ownCallSecretsOf(home: string): string[] {
   const out = new Set<string>();
   const add = (value: unknown, min: number): void => {
     if (typeof value === "string" && value.length >= min) out.add(value);
@@ -459,11 +489,24 @@ export class RequesterCore {
    * the total cap committed and the task created; the hire runs in the background like a local one (one hire at a
    * time) and the task id is returned at once.
    */
-  async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string }): Promise<Result<Record<string, unknown>>> {
+  async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string; readonly delegated?: DelegatedOption }): Promise<Result<Record<string, unknown>>> {
     const off = this.#hiringOff();
     if (off !== undefined) return off;
     const terms = this.#mandates.get(input.mandateId);
     if (terms === undefined) return fail("unknown_mandate", "No mandate with this id; create one with create_mandate.");
+    // Delegated mode (DH-1): checked before anything is resolved or committed.
+    let delegated: DelegatedOption | undefined;
+    if (input.delegated !== undefined) {
+      const configured = this.#deps.childNames ?? [];
+      const option = input.delegated;
+      if (configured.length === 0) return fail("delegation_not_configured", "This requester has no configured sub-worker names (poc setup --child-names). Nothing was committed, started or spent.");
+      if (!Number.isSafeInteger(option.maxChildren) || option.maxChildren < 1 || option.maxChildren > MAX_CHILDREN_PER_TASK) return fail("bad_delegation", `delegated.maxChildren must be between 1 and ${MAX_CHILDREN_PER_TASK}.`);
+      if (!Array.isArray(option.childNames) || option.childNames.length === 0 || option.childNames.length > 16 || new Set(option.childNames).size !== option.childNames.length || !option.childNames.every((name) => configured.includes(name))) {
+        return fail("bad_delegation", `delegated.childNames must be one or more of the configured sub-worker names: ${configured.join(", ")}.`);
+      }
+      if (!terms.providers.every((provider) => API_ID.test(provider.id))) return fail("bad_delegation", "A provider id of this mandate cannot be offered to a sub-worker (ids must start with a letter, at most 32 characters).");
+      delegated = { maxChildren: option.maxChildren, childNames: [...option.childNames] };
+    }
     if (typeof input.name !== "string" || !/^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,8}$/.test(input.name)) return fail("bad_worker", "worker.name must be an ENS name such as research.subetha-agents.eth.");
     const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
     if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
@@ -518,7 +561,13 @@ export class RequesterCore {
       return fail("task_not_created", "The task's files could not be written; nothing was started.");
     }
     const apis: HireApi[] = terms.providers.map((provider) => ({ id: provider.id, description: provider.description, target: { method: "GET", host: provider.host, path: provider.path } }));
-    const task: TaskState = { id, mandateId: terms.id, worker: "ens", ens: { snapshot: resolved.worker, apis }, instruction, dirs, mandate: parsed.value, state: "queued", events: [] };
+    // What a restarted requester needs to resume this task (DS-2): written before the task is queued.
+    try {
+      writePrivateJson(path.join(path.dirname(dirs.home), "task.json"), { version: TASK_RECORD_VERSION, taskId: id, instruction, apis, snapshot: resolved.worker, ...(delegated === undefined ? {} : { delegated }) });
+    } catch {
+      return fail("task_not_created", "The task's files could not be written; nothing was started.");
+    }
+    const task: TaskState = { id, mandateId: terms.id, worker: "ens", ens: { snapshot: resolved.worker, apis, ...(delegated === undefined ? {} : { delegated }) }, instruction, dirs, mandate: parsed.value, state: "queued", events: [] };
     this.#tasks.set(id, task);
     this.#chain = this.#chain.then(() => this.#runEns(task, seam)).catch(() => undefined);
     return this.#guard({
@@ -527,6 +576,7 @@ export class RequesterCore {
         taskId: id,
         state: task.state,
         worker: { kind: "ens", name: resolved.worker.ensName },
+        ...(delegated === undefined ? {} : { delegated: { maxChildren: delegated.maxChildren, childNames: delegated.childNames, note: "The worker may ask this requester to hire sub-workers from childNames. The requester resolves each by ENS, runs and pays its calls with its own key, and checks every payment against the child's budget and every ancestor's before signing." } }),
         ensSnapshot: snapshotView(resolved.worker),
         note: "The name was resolved for this hire at one pinned block and its endpoint pinned; the hire records this snapshot and every request to the worker goes to the pinned address. The worker must sign its acceptance with the snapshot's address before anything is paid. Wait with task_status (waitSeconds) until the state is done or failed, then call get_result. A paid call takes about 15 seconds or more.",
       },
@@ -544,7 +594,13 @@ export class RequesterCore {
     try {
       // Shutdown stops the hire at its next safe point (a reserved call is finished first); quotes share the pacing
       // of local hires.
-      const result = await seam.run({ home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, worker: ens.snapshot, instruction: task.instruction, apis: ens.apis, shouldStop: () => this.#stopping, beforeCall: () => this.#paceQuote() });
+      // Delegated mode: the root's journal, its terms, and its children run inline through the same seam (DH-10:
+      // a child never waits in this queue behind its parent).
+      let delegation: HireDelegation | undefined;
+      if (ens.delegated !== undefined) {
+        delegation = { terms: rootTermsOf(task.mandate, ens.delegated), tree: BudgetTree.open(task.dirs.home, this.#now), allowedNames: ens.delegated.childNames, children: childPortsOf(seam, this.#deps.trust) };
+      }
+      const result = await seam.run({ home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, worker: ens.snapshot, instruction: task.instruction, apis: ens.apis, shouldStop: () => this.#stopping, beforeCall: () => this.#paceQuote(), ...(delegation === undefined ? {} : { delegation }) });
       if (!result.ok) {
         task.state = "failed";
         task.failure = result.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
@@ -563,10 +619,109 @@ export class RequesterCore {
         task.state = "failed";
         task.failure = result.ended;
       }
-    } catch {
+    } catch (error) {
       task.state = "failed";
-      task.failure = "requester_error";
+      // A journal that cannot be trusted stops this tree (DB-1); a restart refuses it again until the operator looked.
+      task.failure = error instanceof TreeCorruptError ? `budget_tree_stopped:${error.code.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 80)}` : "requester_error";
     }
+  }
+
+  /**
+   * DS-2: registers every task of the data directory that has a task record, and queues each unfinished one for
+   * resumption (in creation order, one at a time, through the same queue as new hires). A resumed hire continues from
+   * its records: never a second purchase, reservation or child. Finished tasks are registered for task_status and
+   * get_result. Returns the ids queued.
+   */
+  resumeTasks(): string[] {
+    const seam = this.#deps.hireEns;
+    const queued: string[] = [];
+    let names: string[] = [];
+    try {
+      names = readdirSync(this.#deps.baseDir).filter((name) => /^task-[a-z0-9-]{1,64}$/.test(name)).sort();
+    } catch {
+      return queued;
+    }
+    const records = names
+      .map((name) => ({ name, record: readJson(path.join(this.#deps.baseDir, name, "task.json"), 256 * 1024) }))
+      .filter((entry): entry is { name: string; record: Record<string, unknown> } => isRecord(entry.record) && entry.record["version"] === TASK_RECORD_VERSION && entry.record["taskId"] === entry.name);
+    for (const { name, record } of records) {
+      if (this.#tasks.has(name)) continue;
+      const dir = path.join(this.#deps.baseDir, name);
+      const dirs = { home: path.join(dir, "requester-home"), handoffDir: path.join(dir, "handoff"), workDir: path.join(dir, "worker-home"), reportFile: path.join(dir, "report.html") };
+      const mandate = parseMandate(readJson(path.join(dirs.home, "mandate.json")));
+      const hire = readHire(dirs.home);
+      const snapshot = hire !== undefined && hire.worker.kind === "ens" ? hire.worker : (record["snapshot"] as EnsWorker | undefined);
+      if (!mandate.ok || snapshot === undefined || !isRecord(snapshot) || typeof record["instruction"] !== "string" || !Array.isArray(record["apis"])) continue;
+      const delegatedRaw = record["delegated"];
+      const delegated = isRecord(delegatedRaw) && typeof delegatedRaw["maxChildren"] === "number" && Array.isArray(delegatedRaw["childNames"]) ? { maxChildren: delegatedRaw["maxChildren"], childNames: delegatedRaw["childNames"] as string[] } : undefined;
+      const task: TaskState = { id: name, mandateId: "resumed", worker: "ens", ens: { snapshot, apis: record["apis"] as HireApi[], ...(delegated === undefined ? {} : { delegated }) }, instruction: record["instruction"], dirs, mandate: mandate.value, state: "queued", events: [] };
+      this.#tasks.set(name, task);
+      if (unfinishedHire(dirs.home) || hire === undefined) {
+        if (seam === undefined) {
+          task.state = "failed";
+          task.failure = "ens_worker_not_available";
+          continue;
+        }
+        queued.push(name);
+        this.#chain = this.#chain.then(() => this.#runEns(task, seam)).catch(() => undefined);
+        continue;
+      }
+      // Ended before this start: its saved verdict (if any) is shown as it was decided.
+      const saved = readJson(path.join(dirs.home, "task-verdict.json"), 4 * 1024 * 1024);
+      const input = readJson(path.join(dirs.home, "hire-input.json"), 256 * 1024);
+      const ended = isRecord(input) && typeof input["ended"] === "string" ? input["ended"] : undefined;
+      if (ended !== undefined) task.ended = ended;
+      if (isRecord(saved) && isRecord(saved["worker"])) {
+        const { worker, ...verdict } = saved as unknown as TaskVerdict & { worker: TaskVerdictWorker };
+        task.ens!.checks = worker;
+        task.verdict = verdict as TaskVerdict;
+      }
+      task.state = ended === "done" ? "done" : "failed";
+      if (task.state === "failed") task.failure = ended ?? "no_verdict";
+    }
+    return queued;
+  }
+
+  /** The delegated part of an ENS task's view: its children (from R's own records). */
+  #delegationView(task: TaskState): Record<string, unknown> | undefined {
+    const option = task.ens?.delegated;
+    if (option === undefined) return undefined;
+    const clean = (value: string): string => value.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+    let records: ReturnType<typeof readHireSeqs>;
+    try {
+      records = readHireSeqs(task.dirs.home, task.id);
+    } catch {
+      return { maxChildren: option.maxChildren, childNames: option.childNames, error: "hire_seqs_unreadable" };
+    }
+    return {
+      maxChildren: option.maxChildren,
+      childNames: option.childNames,
+      hires: records.seqs.slice(0, 16).map((entry) => {
+        const last = entry.history[entry.history.length - 1]!;
+        const bound = entry.history.find((state) => state.state === "bound");
+        const refused = entry.history.find((state) => state.state === "refused");
+        const childTaskId = bound !== undefined && bound.state === "bound" ? bound.childTaskId : undefined;
+        let child: Record<string, unknown> | undefined;
+        if (childTaskId !== undefined) {
+          const home = childHomeOf(task.dirs.home, childTaskId);
+          const ledger = (() => {
+            try {
+              return readLedger(path.join(home, "ledger.jsonl"));
+            } catch {
+              return [];
+            }
+          })();
+          const result = readJson(path.join(home, "child-result.json"), 64 * 1024);
+          child = {
+            childTaskId,
+            paidCalls: ledger.filter((line) => line.type === "call_reserved").length,
+            verifiedCalls: ledger.filter((line) => line.type === "call_verdict" && line.verified).length,
+            ...(isRecord(result) ? { status: result["status"], ...(typeof result["reason"] === "string" ? { reason: clean(result["reason"]) } : {}), answerSignatureValid: result["answerSignatureValid"] === true } : { status: "running" }),
+          };
+        }
+        return { seq: entry.seq, ensName: entry.action.ensName, state: last.state, ...(refused !== undefined && refused.state === "refused" ? { refusedBecause: clean(refused.reason) } : {}), ...(child === undefined ? {} : { child }) };
+      }),
+    };
   }
 
   /** What the hire record of an ENS task says so far: snapshot, signature checks, and each request's last state. */
@@ -577,8 +732,10 @@ export class RequesterCore {
     const worker = record !== undefined && record.worker.kind === "ens" ? record.worker : ens.snapshot;
     const clean = (value: string): string => value.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
     const check = (entry: { readonly valid: boolean } | undefined): string => (entry === undefined ? "pending" : entry.valid ? "valid" : "invalid");
+    const delegation = this.#delegationView(task);
     return {
       ensSnapshot: snapshotView(worker),
+      ...(delegation === undefined ? {} : { delegation }),
       signatureChecks: {
         acceptance: check(record?.acceptance),
         answer: check(record?.result),
