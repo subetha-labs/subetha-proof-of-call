@@ -116,9 +116,11 @@ The budget file is the only record of what this deployment has spent. The servic
   at. Paid runs are off; the old private files under `work/` and `recovery/` are kept too. One line in the log says
   so. Repair the file (or restore a backup) and restart.
 - **A write that fails:** paid runs are off until the next start.
-- **The clock:** `day` is the latest UTC day the budget has seen. It only moves forward. While the clock shows an
+- **The clock:** `day` is the latest accounting day (UTC) that has been durably recorded: it is written with every
+  reservation and settlement, and must be a real calendar day. It only moves forward. While the clock shows an
   earlier day, paid runs are off and the day's figure is kept; setting the clock back and forward again does not
-  give the day's allowance out twice.
+  give the day's allowance out twice. A later day that was only looked at (a status read with nothing reserved or
+  settled) is not written, so a restart starts again from the recorded day; no allowance is gained by that.
 - **Back it up** with the rest of the data directory. Do not delete it to "fix" an error: it holds the lifetime spend.
 
 ## Hard bounds
@@ -276,8 +278,13 @@ Before pointing people at it, run the launcher's read-only preflight for each AP
   ```
 
   and restart the service. An unreadable `paid-admission.json` also means paused.
-- **A tool whose processes cannot be confirmed stopped** (after SIGKILL to its process group and a bounded wait):
-  the service logs one line and exits with status 70 instead of starting anything next to them. systemd then kills
+- **A tool whose processes cannot be confirmed stopped** — after SIGKILL to its process group and a bounded wait, or
+  because its supervisor ended without acknowledging that the group was empty (killed from outside, for example by
+  the out-of-memory killer) — : the service logs one line and exits with status 70 instead of starting anything
+  next to them.
+- **Paid runs that were accepted before paid runs were turned off** (the pause, a budget write that failed, a clock
+  set back) do not pay: queued ones are cancelled when the pause trips, and every run checks again immediately
+  before its paid step. Their reservations are released. systemd then kills
   what is left of the unit and starts the service again; the interrupted run is resolved as after a crash.
 - See "The budget file" for a missing, invalid or unwritable `budget.json`.
 

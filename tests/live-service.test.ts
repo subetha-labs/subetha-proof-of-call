@@ -1054,6 +1054,115 @@ describe("repeated runs whose payment status cannot be established pause paid ru
   });
 });
 
+describe("what turned paid runs off after a run was accepted holds for that run too", () => {
+  it("when the pause trips, the paid runs still in the queue are cancelled with their reservations released; the free ones run", async () => {
+    const steps: Steps = {
+      ...fake.steps,
+      planCall: async (dirs, trust, target, options) => {
+        const result = await fake.steps.planCall(dirs, trust, target, options);
+        return options?.offline === true ? result : { ok: false };
+      },
+    };
+    const live = service({ ambiguousLimit: 1 }, [], { steps });
+    const a = live.create({ scenario: "verified" }, "198.51.100.1");
+    const b = live.create({ scenario: "verified" }, "198.51.100.2");
+    const c = live.create({ scenario: "refused" }, "198.51.100.3");
+    const d = live.create({ scenario: "skipped-api" }, "198.51.100.4");
+    if (!a.ok || !b.ok || !c.ok || !d.ok) throw new Error("not accepted");
+    expect(Object.keys(budgetFile().reservations ?? {})).toHaveLength(3);
+    await live.idle();
+    expect(live.get(a.record.id)?.record.result?.payment).toBe("unknown");
+    for (const queued of [b, d]) {
+      expect(live.get(queued.record.id)?.record).toMatchObject({ state: "done", result: { outcome: "failed", reason: "paid_runs_paused", paid: false, payment: "none" } });
+      expect(existsSync(path.join(root, "recovery", `${queued.record.id}.json`))).toBe(false);
+    }
+    expect(live.get(c.record.id)?.record.result?.outcome).toBe("refused_before_payment");
+    // Only the first run ever reached the Router.
+    expect(fake.router.counts).toMatchObject({ quote: 1, sign: 1, purchase: 1 });
+    expect(budgetFile()).toMatchObject({ spentToday: "11000", reservations: {} });
+    // The queued paid runs were cancelled where they stood, not started and stopped at their gate: only the first
+    // run and the free one ever wrote a mandate.
+    expect(fake.trace.names.filter((name) => name === "mandate")).toHaveLength(2);
+    expect(live.get(b.record.id)?.record.steps.every((step) => step.state === "skipped")).toBe(true);
+    expect(live.get(b.record.id)?.record.startedAt).toBeUndefined();
+  });
+
+  it("the gate before the paid step checks again: a clock set back, or a budget that can no longer be written, after acceptance stops the run unpaid", async () => {
+    // 1. The clock goes back a day between acceptance and the paid step.
+    const live = service();
+    const created = live.create({ scenario: "verified" }, "198.51.100.7");
+    if (!created.ok) throw new Error("not accepted");
+    clock.ms -= 86_400_000;
+    await live.idle();
+    expect(live.get(created.record.id)?.record).toMatchObject({ state: "done", result: { outcome: "failed", reason: "budget_unavailable", paid: false, payment: "none" } });
+    expect(fake.router.counts).toMatchObject({ quote: 0, sign: 0 });
+    expect(budgetFile()).toMatchObject({ day: "2026-12-04", spentToday: "0", reservations: {} });
+    clock.ms += 86_400_000;
+
+    // 2. The budget file stops being writable while a second run waits in the queue.
+    let fail = false;
+    const flaky = service({}, [], {
+      writeBudget: (file, state) => {
+        if (fail) throw new Error("disk full");
+        writeFileSync(file, JSON.stringify(state));
+      },
+    });
+    const first = flaky.create({ scenario: "verified" }, "198.51.100.8");
+    const second = flaky.create({ scenario: "verified" }, "198.51.100.9");
+    if (!first.ok || !second.ok) throw new Error("not accepted");
+    await stepReached(flaky, first.record.id, "plan", "running");
+    fail = true;
+    await flaky.idle();
+    expect(flaky.get(first.record.id)?.record.result?.outcome).toBe("verified");
+    expect(flaky.get(second.record.id)?.record.result).toMatchObject({ reason: "budget_unavailable", payment: "none" });
+    expect(fake.router.counts.sign).toBe(1);
+  });
+});
+
+describe("when no clean representation of a run exists, nothing of it is published", () => {
+  it("a request whose every representation is forbidden is not started, and nothing is stored or reserved", () => {
+    // The visitor's text is forbidden, and so is a word every fallback projection carries.
+    const live = service({}, [], { guard: outputGuard(["secret-prefix", '"withheld"']) });
+    expect(live.create({ scenario: "refused", askHost: "api.example.org", askPath: "/v1/secret-prefix" }, "198.51.100.7")).toMatchObject({ ok: false, status: 400, error: "run_withheld" });
+    expect(readdirSync(path.join(root, "runs"))).toEqual([]);
+    expect(live.list(10)).toEqual([]);
+    expect(fake.trace.names).toEqual([]);
+  });
+
+  it("a paid run that becomes unpublishable half-way disappears from what is stored and served, and is still finished, settled and counted in private", async () => {
+    const live = service({}, [], { guard: outputGuard(["priceUsdcPerWeth", '"withheld"']) });
+    const created = live.create({ scenario: "verified" }, "198.51.100.7");
+    if (!created.ok) throw new Error("not accepted");
+    const seen: RunRecord[] = [];
+    live.subscribe(created.record.id, (record) => seen.push(record));
+    await live.idle();
+    // Published while clean; from the moment the forbidden text appears, nothing.
+    expect(seen.length).toBeGreaterThan(0);
+    expect(JSON.stringify(seen)).not.toContain("priceUsdcPerWeth");
+    expect(seen.every((record) => record.withheld === undefined && record.state !== "done")).toBe(true);
+    expect(live.get(created.record.id)).toBeUndefined();
+    expect(live.report(created.record.id)).toBeUndefined();
+    expect(live.list(10)).toEqual([]);
+    expect(existsSync(path.join(root, "runs", created.record.id, "record.json"))).toBe(false);
+    // The run itself was carried out and accounted for.
+    expect(fake.trace.names).toEqual(["mandate", "task", "plan", "work", "verify", "ledger", "report"]);
+    expect(budgetFile()).toMatchObject({ spentToday: "11000", reservations: {} });
+    expect(live.status().remainingTodayAtomic).toBe("589000");
+    expect(existsSync(path.join(root, "recovery", `${created.record.id}.json`))).toBe(false);
+  });
+
+  it("the budget file must name a real calendar day", () => {
+    for (const day of ["2026-02-30", "2026-13-01", "2026-00-10", "2026-04-31"]) {
+      const text = JSON.stringify({ day, spentToday: "0", spentLifetime: "0", reservations: {} });
+      writeFileSync(path.join(root, "budget.json"), text);
+      expect(new Budget(path.join(root, "budget.json"), { daily: 100n, lifetime: 100n }, clock.ms).trouble(clock.ms), day).toBe("unreadable");
+      expect(readFileSync(path.join(root, "budget.json"), "utf8")).toBe(text);
+    }
+    writeFileSync(path.join(root, "budget.json"), JSON.stringify({ day: "2024-02-29", spentToday: "0", spentLifetime: "0" }));
+    expect(new Budget(path.join(root, "budget.json"), { daily: 100n, lifetime: 100n }, clock.ms).trouble(clock.ms)).toBeUndefined();
+  });
+});
+
 describe("the worker's report is untrusted text", () => {
   it("is cut to one printable line", () => {
     expect(reportLineOf("ok\u001b[31m red\nnext\u0000line")).toBe("ok [31m red next line");

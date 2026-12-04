@@ -450,6 +450,38 @@ describe("the real steps: what each process is given", () => {
     process.kill(left, "SIGKILL");
   });
 
+  it("a supervisor that is killed while its tool lives has confirmed nothing: the step fails and the caller is told", async () => {
+    const pidFile = path.join(root, "survivor.pids");
+    // The tool notes its own id and its supervisor's, ignores SIGTERM and stays.
+    const script = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, process.pid + " " + process.ppid); process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`;
+    let failures = 0;
+    const running = nodeExec(process.execPath, ["-e", script], { cwd: root, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" }, timeoutMs: 20_000, killGraceMs: 300, onCleanupFailure: () => void (failures += 1) });
+    for (let waited = 0; waited < 5000 && !existsSync(pidFile); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    const [tool, supervisor] = readFileSync(pidFile, "utf8").split(" ").map(Number) as [number, number];
+    // Something outside kills the supervisor alone (as an out-of-memory kill would).
+    process.kill(supervisor, "SIGKILL");
+    const result = await running;
+    try {
+      expect(result).toEqual({ code: 124, stdout: "" });
+      expect(failures).toBe(1);
+      // The point: the tool is still alive, and the service did not pretend otherwise.
+      expect(() => process.kill(tool, 0)).not.toThrow();
+    } finally {
+      process.kill(tool, "SIGKILL");
+    }
+  });
+
+  it("an ordinary step, a timed-out step and a step with a leftover child all end with the supervisor's acknowledgement, not as cleanup failures", async () => {
+    const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
+    let failures = 0;
+    const onCleanupFailure = (): void => void (failures += 1);
+    expect((await nodeExec(process.execPath, ["-e", "console.log('{}')"], { cwd: root, env, timeoutMs: 10_000, onCleanupFailure })).code).toBe(0);
+    expect((await nodeExec(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { cwd: root, env, timeoutMs: 300, killGraceMs: 200, onCleanupFailure })).code).toBe(124);
+    expect((await nodeExec(process.execPath, ["-e", "require('node:child_process').spawn('sleep', ['300'], { stdio: 'ignore' }).unref(); console.log('{}')"], { cwd: root, env, timeoutMs: 10_000, killGraceMs: 200, onCleanupFailure })).code).toBe(0);
+    expect((await nodeExec(path.join(root, "no-such-program"), [], { cwd: root, env, timeoutMs: 10_000, onCleanupFailure })).code).not.toBe(0);
+    expect(failures).toBe(0);
+  });
+
   it("the step runner passes the cleanup-failure callback to every tool it starts", async () => {
     const seen: boolean[] = [];
     const steps = cliSteps({ repoRoot: "/repo", env, timeoutMs: 1000, onCleanupFailure: () => undefined, exec: async (_file, _args, options) => (seen.push(typeof options.onCleanupFailure === "function"), { code: 0, stdout: "{}" }) });
