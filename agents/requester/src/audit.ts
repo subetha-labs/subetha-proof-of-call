@@ -7,7 +7,7 @@ import { recoverMessageAddress } from "viem";
 import { acceptanceText, answerSha256, answerTextFor, claimsSha256, MAX_BUNDLE_BYTES, parseAgentAnswer, parseProofCheck, routerBundleBound, sha256Hex, type AgentAnswer, type HireRecord, type SuppliedEntry, type SupplyOutcome } from "../../../packages/protocol/src/index.js";
 import { privateDir, readBounded, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
-import { readHire } from "./hire.js";
+import { hireFile, readHire } from "./hire.js";
 import { readLedger, type LedgerLine } from "./ledger.js";
 import { callDirOf, loadMandate, type CallRecord } from "./plan-call.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
@@ -170,6 +170,14 @@ function suppliedFromTexts(record: HireRecord): { entries: SuppliedEntry[]; cons
     return { seq: item.seq, outcome: item.outcome as SupplyOutcome, ...(item.callNumber === undefined ? {} : { callNumber: item.callNumber }), ...(digest === undefined ? {} : { textSha256: digest }) };
   });
   return { entries, consistent, complete };
+}
+
+/**
+ * Where a task's worker answer is: an ENS hire (a hire record in the requester home) keeps it in the home
+ * (`worker-answer.json`, the auditor's default, so no option); a local task in its hand-off directory (`answer.json`).
+ */
+export function answerOptionFor(home: string, handoffDir: string): { readonly answerFile?: string } {
+  return existsSync(hireFile(home)) ? {} : { answerFile: path.join(handoffDir, "answer.json") };
 }
 
 /** `answerFile`: where the worker's answer is (the hire's `worker-answer.json` by default; a local task's `answer.json`). */

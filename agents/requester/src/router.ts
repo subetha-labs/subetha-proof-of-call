@@ -4,12 +4,15 @@ import { pathToFileURL } from "node:url";
 
 import { privateKeyToAccount } from "viem/accounts";
 
+import { createPrivateRouterClient, createX402Payer, envelopeBytesOf, type InboundOfferView, type PrivateQuoteView } from "../../../packages/router-client/src/index.js";
+
 /**
  * The requester's view of the SubEtha Router (pre-existing work). Only the requester talks to the Router API.
  *
- * Nothing of the Router is copied here: its client, its x402 signing helper and its intent-envelope function are
- * imported at run time from a local Router checkout (`SUBETHA_ROUTER_DIR`). The interfaces below are the minimal
- * structural shapes this repository relies on (design section 2).
+ * Two ways to reach the Router's client code: `routerFromEnv` imports it at run time from a local Router checkout
+ * (`SUBETHA_ROUTER_DIR`, the local flow); `routerFromAccess` uses the MIT copy vendored in `packages/router-client`
+ * (the requester toolkit, no checkout). The interfaces below are the minimal structural shapes this repository relies
+ * on (design section 2).
  */
 export interface PrivateQuote {
   readonly quoteId: string;
@@ -123,6 +126,61 @@ export async function payerAddressFromEnv(env: Readonly<Record<string, string | 
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The Router port built on the vendored MIT Router client (`packages/router-client`, requirements P-2): no Router
+ * checkout needed. `readKey` returns the funding key and is called only at signing time (the inbound x402 credential
+ * and the 7.3 execution request); the key is not kept by this object and never put into an error.
+ */
+export function routerFromAccess(
+  access: { readonly baseUrl: string; readonly principalId: string; readonly token: string },
+  readKey: () => string | undefined,
+  /**
+   * The inbound terms R trusts independently of the quote (the toolkit: the witness Router recipient trusted at
+   * setup, Base Sepolia, test USDC). When given, an offer that pays anyone else, on another network or in another
+   * asset is refused before the key is read.
+   */
+  expectInbound?: { readonly payTo: string; readonly network: string; readonly asset: string },
+): RouterPort {
+  const client = createPrivateRouterClient({ baseUrl: access.baseUrl, principalId: access.principalId, token: access.token, allowUnissuedQuotes: true });
+  return {
+    async privateQuote(input) {
+      return (await client.privateQuote(input)) as QuoteResult;
+    },
+    async privatePurchase(input) {
+      return (await client.privatePurchase({ quote: input.quote as unknown as PrivateQuoteView, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
+    },
+    async privateAttest(input) {
+      return (await client.privateAttest(input)) as AttestResult;
+    },
+    async privateRecord(input) {
+      return (await client.privateRecord(input)) as RecordResult;
+    },
+    async status(paymentId, ownerKey) {
+      return fetchStatus(access, paymentId, ownerKey);
+    },
+    async signInbound(offer) {
+      if (!isRecord(offer) || typeof offer["network"] !== "string") throw new Error("the offer has no network");
+      if (expectInbound !== undefined) {
+        const same = (a: unknown, b: string): boolean => typeof a === "string" && a.toLowerCase() === b.toLowerCase();
+        if (!same(offer["payTo"], expectInbound.payTo) || offer["network"] !== expectInbound.network || !same(offer["asset"], expectInbound.asset)) {
+          throw new Error("the offer does not pay the trusted Router recipient in the expected asset");
+        }
+      }
+      const key = readKey();
+      if (key === undefined || !/^0x[0-9a-fA-F]{64}$/.test(key)) throw new Error("the funding key is not available");
+      const chainId = Number(offer["network"].replace(/^eip155:/, ""));
+      if (!Number.isSafeInteger(chainId)) throw new Error("the offer network is not an EVM chain");
+      return createX402Payer(key).credentialFor(offer as unknown as InboundOfferView, chainId);
+    },
+    async signPersonal(text) {
+      return signPersonalWithKey(readKey(), text);
+    },
+    envelopeBytes(order, outbound, inbound) {
+      return envelopeBytesOf(order, outbound, inbound);
+    },
+  };
 }
 
 /**

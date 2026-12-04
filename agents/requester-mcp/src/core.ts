@@ -21,12 +21,13 @@ import path from "node:path";
 import { MANDATE_VERSION, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
-import { auditTask } from "../../requester/src/audit.js";
+import { answerOptionFor, auditTask } from "../../requester/src/audit.js";
 import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
 import type { ReportParties } from "../../requester/src/report.js";
 import type { RouterPort } from "../../requester/src/router.js";
 import { agentTaskOf, serveTask, type ServeEvent } from "../../requester/src/serve-task.js";
 import { readTrace, renderTaskReport } from "../../requester/src/task-report.js";
+import type { RequesterTransport } from "../../requester/src/transport-local.js";
 import type { HireBudget } from "./budget.js";
 
 /** One paid API the operator's Router can reach, as the operator configured it. */
@@ -79,6 +80,17 @@ export interface CoreDeps {
   readonly trust: Trust;
   /** Starts the worker as its own process, given the two directories and nothing of the requester's environment. */
   readonly startWorker: (kind: WorkerKind, dirs: { readonly handoffDir: string; readonly workDir: string }) => WorkerHandle;
+  /**
+   * Witness design 6.1: where each paid call's session runs, given the task's requester home. Default: the local
+   * hand-off to the worker started here. The requester toolkit passes the witness transport.
+   */
+  readonly transportFor?: (home: string) => RequesterTransport;
+  /**
+   * Witness design 6.2/6.4: hiring an ENS-named worker. Absent until lane W's resolver and pinned transport are
+   * integrated (then this runs `hireWorker` from agents/requester/src/hire.ts); `hireEns` answers
+   * `ens_worker_not_available` while it is absent. Nothing is committed or spent before it is called.
+   */
+  readonly hireEns?: (input: { readonly mandate: { readonly id: string; readonly providers: readonly Provider[]; readonly perCallMax: string; readonly totalMax: string; readonly maxCalls: number; readonly expiresAtMs: number }; readonly task: string; readonly name: string }) => Promise<Result<Record<string, unknown>>>;
   /** Values that must never appear in a result (the requester's key, the Router token). */
   readonly secrets: readonly string[];
   readonly parties?: ReportParties;
@@ -407,6 +419,24 @@ export class RequesterCore {
     });
   }
 
+  /**
+   * Witness design 6.4: `hire_worker` with `worker: { kind: "ens", name }`. The seam for lane W's resolver: the
+   * mandate and the task are checked here as for a local worker, then the hire is handed to `deps.hireEns`. While that
+   * is not integrated, nothing is committed, started or spent.
+   */
+  async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string }): Promise<Result<Record<string, unknown>>> {
+    const off = this.#hiringOff();
+    if (off !== undefined) return off;
+    const terms = this.#mandates.get(input.mandateId);
+    if (terms === undefined) return fail("unknown_mandate", "No mandate with this id; create one with create_mandate.");
+    if (typeof input.name !== "string" || !/^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,8}$/.test(input.name)) return fail("bad_worker", "worker.name must be an ENS name such as research.subetha-agents.eth.");
+    const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
+    if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
+    if (this.#now() >= terms.expiresAtMs) return fail("mandate_expired", "This mandate has expired; create a new one.");
+    if (this.#deps.hireEns === undefined) return fail("ens_worker_not_available", "Hiring a worker by ENS name is not available in this version of the requester. Nothing was committed, started or spent.");
+    return this.#guard(await this.#deps.hireEns({ mandate: terms, task: instruction, name: input.name }));
+  }
+
   async #paceQuote(): Promise<void> {
     const perMinute = this.#deps.quotesPerMinute ?? 3;
     for (;;) {
@@ -455,7 +485,7 @@ export class RequesterCore {
         task.workerExitCode = exit.code;
       });
       const served = await serveTask(
-        { router: this.#deps.router, lab: this.#deps.lab, now: this.#now, sleep: this.#sleep, onEvent: (event) => void task.events.push(event), beforeCall: () => this.#paceQuote(), workerGone: () => gone },
+        { router: this.#deps.router, lab: this.#deps.lab, ...(this.#deps.transportFor === undefined ? {} : { transport: this.#deps.transportFor(task.dirs.home) }), now: this.#now, sleep: this.#sleep, onEvent: (event) => void task.events.push(event), beforeCall: () => this.#paceQuote(), workerGone: () => gone },
         { home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, ...(this.#deps.serve ?? {}) },
       );
       // Everything the worker started is gone before its result is published or the next hire begins.
@@ -546,7 +576,7 @@ export class RequesterCore {
     const task = this.#tasks.get(taskId);
     if (task === undefined) return fail("unknown_task", "No task with this id.");
     if (task.state === "queued" || task.state === "running") return fail("not_finished", "The task is still running; wait with task_status.");
-    const audited = await auditTask({ lab: this.#deps.lab }, { home: task.dirs.home, answerFile: path.join(task.dirs.handoffDir, "answer.json") });
+    const audited = await auditTask({ lab: this.#deps.lab }, { home: task.dirs.home, ...answerOptionFor(task.dirs.home, task.dirs.handoffDir) });
     if (!audited.ok) return fail("audit_failed", audited.reason);
     return this.#guard({ ok: true, value: { taskId: task.id, disagreements: audited.report.disagreements, calls: audited.report.calls, ...(audited.report.hire === undefined ? {} : { hire: audited.report.hire }), ...(audited.report.task === undefined ? {} : { task: audited.report.task }), note: "Re-derived from the requester's saved evidence only; nothing was asked of the Router or the worker, and nothing was added to the ledger." } });
   }
@@ -632,7 +662,11 @@ export class RequesterCore {
 
   /** Reads the providers file: a JSON array of providers. Anything that is not exactly a provider is refused. */
   static providersFrom(file: string): Result<Provider[]> {
-    const raw = readJson(file, 256 * 1024);
+    return RequesterCore.providersOf(readJson(file, 256 * 1024));
+  }
+
+  /** The same rule for an already parsed array (the operator file, or the profiles of the witness's catalogue). */
+  static providersOf(raw: unknown): Result<Provider[]> {
     if (!Array.isArray(raw) || raw.length === 0 || raw.length > 32) return fail("bad_providers_file", "The providers file must be a JSON array of 1 to 32 providers.");
     const out: Provider[] = [];
     for (const entry of raw) {

@@ -3,6 +3,8 @@
  * See specs/proof-of-call-design.md section 3. Amounts are decimal strings in the asset's smallest unit.
  */
 
+import type { ProofCheck } from "./witness.js";
+
 export const MANDATE_VERSION = "subetha-mandate-v1";
 export const TASK_VERSION = "subetha-task-v1";
 export const HANDOFF_VERSION = "subetha-handoff-v1";
@@ -131,6 +133,8 @@ export interface Verdict {
   readonly amounts: Amounts;
   readonly unverifiedReason: string | null;
   readonly nonClaims: readonly string[];
+  /** Which party verified the proof (witness design 3, 6.3); absent on verdicts written before the witness flow. */
+  readonly proofCheck?: ProofCheck;
 }
 
 /** What a "verified" verdict does not say (requirements section 7). Printed with every verdict. */
