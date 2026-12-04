@@ -48,9 +48,11 @@ host yet (see "Known gaps").
    }
 
    demo.example.org {
-       # Oversized bodies are refused at the proxy.
+       # Oversized bodies are refused at the proxy. 16KB is the size of the largest MCP message (`/mcp`, a
+       # tool call with an answer and its claims); the service itself still caps `/api/runs` at 2 KB.
+       # With agent tasks off (`LIVE_AGENT_TASKS=0`), 4KB is enough.
        request_body {
-           max_size 4KB
+           max_size 16KB
        }
        reverse_proxy 127.0.0.1:8600 {
            # Replace (not append to) whatever the client sent.
@@ -82,7 +84,7 @@ host yet (see "Known gaps").
      relying on it. Without it, the proxy's own connection handling is the only bound on connections per client.
 
    Check the address rule once from outside: a request with a made-up `X-Forwarded-For: 1.2.3.4` must still be
-   counted under your real address (start two more `refused` runs than `LIVE_RUNS_PER_IP_PER_HOUR` allows; the last
+   counted under your real address (start two more `refused` runs than `LIVE_FREE_RUNS_PER_IP_PER_HOUR` allows; the last
    ones answer 429 whatever the header says). No access log is needed; paths carry only run ids. If the proxy logs,
    it must not log request bodies.
 7. **A writable data directory** (`LIVE_DATA_DIR`), used by this service alone:
@@ -159,15 +161,22 @@ The service itself (all optional):
 | Name | Default | For |
 |---|---|---|
 | `LIVE_HOST`, `LIVE_PORT` | `127.0.0.1`, `8600` | where it listens |
-| `LIVE_PUBLIC_ORIGIN` | empty | the public origin written into `/llms.txt` (e.g. `https://demo.example.org`) |
+| `LIVE_PUBLIC_ORIGIN` | empty | the public origin written into `/llms.txt` (e.g. `https://demo.example.org`). **Required for `/mcp` behind a reverse proxy**: the endpoint answers only to its own loopback names and to this origin's host (and refuses any other `Host` or `Origin` with 403) |
 | `LIVE_DATA_DIR` | `runtime/live` in the repository | records, reports, budget |
 | `LIVE_DISABLED` | unset | `1` = kill switch: no new run is accepted; old runs stay readable |
+| `LIVE_AGENT_TASKS` | on | `0` = no MCP endpoint (`/mcp`, `/tasks/...` answer 404), and reservations of tasks an earlier process left open are counted as spent at start. On, a visitor's own model can be the worker; tasks use the same queue, pacing, budget, rate limits and pause as the runs, and tasks left open by an earlier process are closed from their own files before the service listens |
+| `LIVE_TOOL_WAIT_SECONDS` | `45` | how long an MCP `call_paid_api` waits for its call before answering `pending` (1 to 55; MCP clients commonly give up on a tool call after 60 s) |
 | `LIVE_DAILY_BUDGET_ATOMIC` | `600000` (0.6 test USDC) | paid runs stop for the UTC day at this spend |
 | `LIVE_LIFETIME_BUDGET_ATOMIC` | `3000000` (3 test USDC) | paid runs stop for good at this spend |
 | `LIVE_RUNS_PER_IP_PER_HOUR`, `LIVE_RUNS_PER_IP_PER_DAY` | `6`, `20` | per-address limits |
 | `LIVE_RUNS_PER_HOUR` | `40` | limit for everyone together |
+| `LIVE_FREE_RUNS_PER_IP_PER_HOUR`, `LIVE_FREE_RUNS_PER_IP_PER_DAY`, `LIVE_FREE_RUNS_PER_HOUR` | `30`, `100`, `200` | the same three limits for runs that cost nothing (the `refused` scenario), counted in their own bucket |
+| `DEMO_ROUTER_INBOUND_RECIPIENT`, `DEMO_ROUTER_OUTBOUND_ADDRESS` | none | the Router's public addresses (where it receives the requester's payment; where it pays APIs from), as its operator states them. Shown in `/llms.txt`, `/api`, `/api/status`, each finished run and each report. The requester's own address is derived from the funding key at start (`DEMO_REQUESTER_ADDRESS` is used only when that fails); an address that is not stated is not shown |
+| `LIVE_PUBLISH_RESPONSE_ETH_SNAPSHOT`, `LIVE_PUBLISH_RESPONSE_HELLO` | on | publish the proven response body of a verified call (at most 8 KB, checked by the output guard, served as plain text with `nosniff`); set `0` for an API whose content must not be shown |
 | `LIVE_MAX_QUEUE` | `8` | runs that may wait |
 | `LIVE_RETAIN_RUNS` | `200` | finished runs kept on disk |
+| `LIVE_RETAIN_TASKS` | `200` | closed agent tasks kept on disk (records and reports), newest first |
+| `LIVE_RETAIN_TASK_BYTES` | `50000000` | and at most this many bytes of them together; an open task, or one whose reservation is still held, is never removed |
 | `LIVE_TRUST_PROXY` | unset | `1` = a reverse proxy on this host is in front: on loopback connections the client address is the last `X-Forwarded-For` entry. Needs a loopback `LIVE_HOST` |
 | `LIVE_PROFILE_ETH_SNAPSHOT`, `LIVE_PROFILE_HELLO` | `priv-a-x402-get`, `priv-3p-x402-get` | the Router's private profile ids |
 | `LIVE_STEP_TIMEOUT_SECONDS` | `150` | limit for one tool invocation |

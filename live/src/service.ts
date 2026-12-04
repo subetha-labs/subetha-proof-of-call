@@ -11,17 +11,17 @@
  * - `evidence/<id>/` — private: what is kept of a run whose payment status could not be established;
  * - `budget.json`, `paid-admission.json`, the usage file — the books.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { pacingOf } from "../../demo/preflight-live.js";
 import { privateDir, writePrivate, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
-import type { ApiChoice, LiveConfig } from "./config.js";
+import { rateLimitsOf, type ApiChoice, type LiveConfig } from "./config.js";
 import { NO_GUARD, type OutputGuard } from "./guard.js";
 import { Budget, RateLimiter, type BudgetState, type BudgetTrouble } from "./limits.js";
-import { SCENARIOS, type PaymentStatus, type QueueView, type RunRecord, type Scenario } from "./model.js";
-import { runScenario, stepsOf, type RunOutcome } from "./runner.js";
+import { paidRunTakes, SCENARIOS, type PaymentStatus, type QueueView, type RunRecord, type Scenario } from "./model.js";
+import { DEFAULT_ASKED_API, runScenario, stepsOf, type RunOutcome } from "./runner.js";
 import type { RunDirs, Steps } from "./steps.js";
 
 export interface CreateInput {
@@ -45,6 +45,8 @@ export interface ServiceDeps {
   readonly log?: (line: string) => void;
   /** Checked before anything public is stored; fed with sensitive values the tools print. Default: forbids nothing. */
   readonly guard?: OutputGuard;
+  /** How often a running step notes that it is still going (default 10 s). */
+  readonly progressMs?: number;
   /** Test seam: how the budget file is written. */
   readonly writeBudget?: (file: string, state: BudgetState) => void;
   /** Test seam: how the private recovery state of a run is written. */
@@ -81,6 +83,9 @@ export function resumePaidRuns(dataDir: string): ResumeResult {
   }
 }
 
+/** The largest proven response body that is published with a run (the lab's own limit for a response is far below). */
+export const MAX_PUBLISHED_RESPONSE = 8 * 1024;
+
 /** The usage file is rewritten without its expired lines once it has this many. */
 const USAGE_COMPACT_LINES = 200;
 const USAGE_LINE = /^([0-9]{9,11}) (quote|open|close)(?: ([A-Za-z0-9._:-]{1,120}))?$/;
@@ -97,10 +102,10 @@ export function isRunId(value: string): boolean {
 }
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-
 export class LiveService {
   readonly #config: LiveConfig;
   readonly #steps: Steps;
+  readonly #progressMs: number | undefined;
   readonly #now: () => number;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #log: (line: string) => void;
@@ -110,10 +115,16 @@ export class LiveService {
   readonly #public = new Map<string, RunRecord>();
   /** Runs of which nothing may be shown (already said once in the log). */
   readonly #unpublishable = new Set<string>();
+  /** Run ids and job ids, in the order they will be executed, one at a time. */
   readonly #queue: string[] = [];
+  /** Steps of agent tasks waiting in `#queue` (see `submit`). */
+  readonly #jobs = new Map<string, { readonly paid: boolean; run(): Promise<void>; cancel(reason: string): void }>();
+  /** How long recent paid work took on this host, in milliseconds (a verified run; one verified call of a task). */
+  readonly #paidDurations: number[] = [];
   readonly #reserved = new Map<string, bigint>();
   readonly #subscribers = new Map<string, Set<(record: RunRecord) => void>>();
   readonly #rate: RateLimiter;
+  readonly #freeRate: RateLimiter;
   readonly #budget: Budget;
   readonly #guard: OutputGuard;
   readonly #writeRecovery: (file: string, state: RecoveryState) => void;
@@ -133,6 +144,7 @@ export class LiveService {
 
   constructor(deps: ServiceDeps) {
     this.#config = deps.config;
+    this.#progressMs = deps.progressMs;
     this.#steps = deps.steps;
     this.#now = deps.now ?? Date.now;
     this.#sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -149,6 +161,8 @@ export class LiveService {
     this.#workDir = path.join(this.#config.dataDir, "work");
     this.#admissionFile = path.join(this.#config.dataDir, "paid-admission.json");
     this.#rate = new RateLimiter(this.#config);
+    // Runs that cost nothing are counted on their own, more generously (see `rateLimitsOf`).
+    this.#freeRate = new RateLimiter(rateLimitsOf(this.#config).free);
     this.#admission = this.#loadAdmission();
     this.#budget = new Budget(path.join(this.#config.dataDir, "budget.json"), { daily: this.#config.dailyBudget, lifetime: this.#config.lifetimeBudget }, this.#now(), deps.writeBudget);
     const trouble = this.#budget.trouble(this.#now());
@@ -237,6 +251,9 @@ export class LiveService {
         // An unreadable record is skipped, not repaired.
       }
     }
+    // What verified runs took on this host before the restart (the stored records carry their own times).
+    const earlier = [...this.#records.values()].filter((record) => record.result?.outcome === "verified" && record.startedAt !== undefined && record.finishedAt !== undefined).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    for (const record of earlier.slice(-15)) this.notePaidDuration(Date.parse(record.finishedAt!) - Date.parse(record.startedAt!));
     const mayHavePaid = (record: RunRecord): boolean => {
       if (record.scenario === "refused") return false;
       const recovery = this.#readRecovery(record.id);
@@ -256,6 +273,8 @@ export class LiveService {
     // Without a usable budget file nothing is resolved and nothing private is removed.
     if (!reconcile) return;
     for (const { id, amount } of this.#budget.unresolved()) {
+      // A reservation of an agent task is resolved by `AgentTasks.recover()`, from that task's own ledger.
+      if (!isRunId(id)) continue;
       const recovery = this.#readRecovery(id);
       const counted = recovery !== undefined && !recovery.paidStepBegun ? 0n : amount;
       if (counted > 0n) {
@@ -324,6 +343,8 @@ export class LiveService {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     // A published report belongs to a finished record that names it; a withheld record names none.
     if (candidate.withheld === true || (candidate.state === "done" && candidate.result?.reportPath === undefined)) rmSync(path.join(dir, "report.html"), { force: true });
+    // The same for the published response body.
+    if (candidate.withheld === true || (candidate.state === "done" && candidate.result?.responsePath === undefined)) rmSync(path.join(dir, "response.bin"), { force: true });
     writePrivate(path.join(dir, "record.json"), text);
     this.#public.set(record.id, candidate);
     return candidate;
@@ -345,11 +366,14 @@ export class LiveService {
   #queueView(id: string): QueueView {
     const index = this.#queue.indexOf(id);
     if (index === -1) return { position: 0, etaSeconds: 0 };
-    let eta = this.#current === undefined ? 0 : PAID_SECONDS;
+    // What a paid run takes is measured on this host when there is a measurement; the fixed figure is only a start.
+    const measured = this.typicalPaidSeconds();
+    const paidSeconds = measured ?? PAID_SECONDS;
+    let eta = this.#current === undefined ? 0 : paidSeconds;
     const current = this.#current === undefined ? undefined : this.#records.get(this.#current);
     if (current?.wait !== undefined) eta += Math.max(0, Math.ceil((Date.parse(current.wait.untilAt) - this.#now()) / 1000));
-    for (const ahead of this.#queue.slice(0, index)) eta += this.#records.get(ahead)?.scenario === "refused" ? FREE_SECONDS : PAID_SECONDS;
-    return { position: index + 1, etaSeconds: eta };
+    for (const ahead of this.#queue.slice(0, index)) eta += this.#records.get(ahead)?.scenario === "refused" || this.#jobs.get(ahead)?.paid === false ? FREE_SECONDS : paidSeconds;
+    return { position: index + 1, etaSeconds: eta, ...(measured === undefined ? {} : { typicalPaidRunSeconds: measured }) };
   }
 
   /** Why paid runs are off, if they are (fixed words; nothing about amounts or files). */
@@ -379,10 +403,20 @@ export class LiveService {
       if (host === api.host && apiPath === api.path) return { ok: false, status: 400, error: "ask_is_the_allowed_api", detail: "That is the API the mandate allows, so it would not be refused. Use the verified scenario to call it." };
       askedApi = { method: "GET", host, path: apiPath };
     }
+    // A refused run with no API named asks for the built-in example, and the record says which one that is.
+    const askedExample = scenario === "refused" && askedApi === undefined;
+    if (askedExample) askedApi = { method: "GET", host: DEFAULT_ASKED_API.host, path: DEFAULT_ASKED_API.path };
 
     if (this.#queue.length >= this.#config.maxQueue) return { ok: false, status: 503, error: "queue_full", detail: "Too many runs are waiting. Try again in a few minutes.", retryAfterSeconds: 120 };
-    const rate = this.#rate.check(address, now);
-    if (!rate.ok) return { ok: false, status: 429, error: rate.reason, detail: rate.reason === "rate_limited_address" ? "This address has started the allowed number of runs for now." : "The demo has reached its hourly number of runs.", retryAfterSeconds: rate.retryAfterSeconds };
+    // Free runs (the refused scenario costs nothing) are counted in their own, more generous bucket.
+    const limiter = scenario === "refused" ? this.#freeRate : this.#rate;
+    const limits = rateLimitsOf(this.#config)[scenario === "refused" ? "free" : "paid"];
+    const rate = limiter.check(address, now);
+    if (!rate.ok) {
+      const kind = scenario === "refused" ? "free (refused-scenario) runs" : "paid runs";
+      const detail = rate.reason === "rate_limited_address" ? `This address has started the allowed number of ${kind} for now (${limits.perIpPerHour} an hour, ${limits.perIpPerDay} a day). Try again in ${rate.retryAfterSeconds} seconds.${scenario === "refused" ? "" : " The refused scenario costs nothing and is counted separately."}` : `The demo has reached its hourly number of ${kind} (${limits.globalPerHour}). Try again in ${rate.retryAfterSeconds} seconds.`;
+      return { ok: false, status: 429, error: rate.reason, detail, retryAfterSeconds: rate.retryAfterSeconds };
+    }
 
     const id = randomBytes(6).toString("hex");
     const cap = scenario === "refused" ? 0n : BigInt(api.perCallMax);
@@ -408,13 +442,14 @@ export class LiveService {
         return { ok: false, status: 503, error: "budget_unavailable", detail: "The service cannot account for its spending right now, so paid runs are off. The refused scenario costs nothing and still runs." };
       }
     }
-    this.#rate.record(address, now);
+    limiter.record(address, now);
 
     const record: RunRecord = {
       id,
       scenario,
       api: { key: api.key, method: "GET", host: api.host, path: api.path },
       ...(askedApi === undefined ? {} : { askedApi }),
+      ...(askedExample ? { askedApiIsExample: true } : {}),
       createdAt: new Date(now).toISOString(),
       state: "queued",
       steps: stepsOf(scenario),
@@ -448,14 +483,20 @@ export class LiveService {
     await new Promise<void>((resolve) => setImmediate(resolve));
     while (this.#queue.length > 0) {
       const id = this.#queue[0]!;
-      const record = this.#records.get(id)!;
       this.#current = id;
       this.#currentStarted = false;
-      try {
-        await this.#run(record);
-      } catch {
-        // `#run` reports its own failures in the record; this only keeps the queue alive.
-        this.#log("live: a run ended with an unexpected error");
+      const job = this.#jobs.get(id);
+      if (job !== undefined) {
+        // A step of an agent task: it runs here, in the same one-at-a-time loop as the scenario runs.
+        this.#jobs.delete(id);
+        await job.run();
+      } else {
+        try {
+          await this.#run(this.#records.get(id)!);
+        } catch {
+          // `#run` reports its own failures in the record; this only keeps the queue alive.
+          this.#log("live: a run ended with an unexpected error");
+        }
       }
       this.#queue.shift();
       this.#current = undefined;
@@ -491,6 +532,14 @@ export class LiveService {
       this.#cancel(record, reason, "The run did not start: paid runs were turned off while it waited");
       this.#queue.splice(this.#queue.indexOf(id), 1);
     }
+    // The same for the paid steps of agent tasks that are still waiting: they end unpaid, with the reason.
+    for (const id of [...this.#queue]) {
+      const job = this.#jobs.get(id);
+      if (id === this.#current || job === undefined || !job.paid) continue;
+      this.#jobs.delete(id);
+      this.#queue.splice(this.#queue.indexOf(id), 1);
+      job.cancel(reason);
+    }
   }
 
   /**
@@ -505,6 +554,12 @@ export class LiveService {
       if (id === this.#current) continue;
       const record = this.#records.get(id);
       if (record !== undefined && record.state !== "done") this.#cancel(record);
+      // A queued step of an agent task has done nothing yet: it ends as cancelled, unpaid.
+      const job = this.#jobs.get(id);
+      if (job !== undefined) {
+        this.#jobs.delete(id);
+        job.cancel("service_stopping");
+      }
     }
     for (let index = this.#queue.length - 1; index >= 0; index -= 1) if (this.#queue[index] !== this.#current) this.#queue.splice(index, 1);
     // The current run sees `#stopping` when it wakes from a pacing wait, or at the gate before its paid step.
@@ -586,6 +641,39 @@ export class LiveService {
     }
   }
 
+  /**
+   * The proven response of a verified call: the exact bytes the requester decrypted, published only when they are
+   * small, hash to the digest the verdict states, and pass the output guard. Answers the public path, or undefined.
+   */
+  #publishResponse(id: string, privateFile: string, sha256: string): string | undefined {
+    try {
+      const bytes = readFileSync(privateFile);
+      if (bytes.length === 0 || bytes.length > MAX_PUBLISHED_RESPONSE) return undefined;
+      if (createHash("sha256").update(bytes).digest("hex") !== sha256) return undefined;
+      // The body is the API's own content: checked like every other public text (in both encodings a secret could take).
+      if (!this.#guard.clean(bytes.toString("utf8")) || !this.#guard.clean(bytes.toString("latin1"))) {
+        this.#log("live: a proven response body was withheld by the output guard");
+        return undefined;
+      }
+      const dir = path.join(this.#runsDir, id);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writePrivate(path.join(dir, "response.bin"), bytes);
+      return `/runs/${id}/response`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The published proven response body of a run: only one the stored public record names is served. */
+  responseBody(id: string): Buffer | undefined {
+    if (!isRunId(id) || this.#public.get(id)?.result?.responsePath === undefined) return undefined;
+    try {
+      return readFileSync(path.join(this.#runsDir, id, "response.bin"));
+    } catch {
+      return undefined;
+    }
+  }
+
   async #run(record: RunRecord): Promise<void> {
     const api = this.#apiOf(record.api.key)!;
     const reserved = this.#reserved.get(record.id) ?? 0n;
@@ -651,6 +739,8 @@ export class LiveService {
             return undefined;
           },
           publishReport: (file) => this.#publishReport(record.id, file),
+          publishResponse: (file, sha256) => this.#publishResponse(record.id, file, sha256),
+          ...(this.#progressMs === undefined ? {} : { progressMs: this.#progressMs }),
         },
         record,
         api,
@@ -674,8 +764,148 @@ export class LiveService {
         record.finishedAt = new Date(this.#now()).toISOString();
         record.result = record.result ?? { outcome: "failed", headline: "The run did not finish", reason: "unexpected_error", paid: outcome.payment !== "none", payment: outcome.payment };
       }
+      // A verified run is the measure of what paid work takes on this host.
+      if (record.result?.outcome === "verified" && record.startedAt !== undefined && record.finishedAt !== undefined) this.notePaidDuration(Date.parse(record.finishedAt) - Date.parse(record.startedAt));
       this.#publish(record);
     }
+  }
+
+  // -------------------------------------------------------------------------------------------------------------
+  // Agent tasks (bring-your-own-agent over MCP) spend from the same budget, count against the same rate limits and
+  // pace against the same Router limits as the scenario runs. These four methods are that shared gate.
+  // -------------------------------------------------------------------------------------------------------------
+
+  isStopping(): boolean {
+    return this.#stopping;
+  }
+
+  /**
+   * Admits one agent task for an address and reserves its whole mandate cap under the task's id — on disk before
+   * this answers, like a run's reservation. The same switches, rate limits and budget as `create`.
+   */
+  admitTask(address: string, id: string, cap: bigint): { readonly ok: true } | { readonly ok: false; readonly status: 429 | 503; readonly error: string; readonly detail: string } {
+    const now = this.#now();
+    if (this.#config.disabled) return { ok: false, status: 503, error: "demo_paused", detail: "The operator has paused new runs." };
+    if (this.#stopping) return { ok: false, status: 503, error: "demo_stopping", detail: "The service is stopping and accepts no new task." };
+    if (isRunId(id) || cap <= 0n) return { ok: false, status: 503, error: "budget_unavailable", detail: "The task could not be accounted for." };
+    const rate = this.#rate.check(address, now);
+    if (!rate.ok) return { ok: false, status: 429, error: rate.reason, detail: rate.reason === "rate_limited_address" ? "This address has started the allowed number of runs for now." : "The demo has reached its hourly number of runs." };
+    const off = this.#paidOff(now);
+    if (off !== undefined) return { ok: false, status: 503, ...off };
+    const budget = this.#budget.reserve(id, cap, now);
+    if (!budget.ok) return { ok: false, status: 503, error: budget.reason, detail: budget.reason === "budget_exhausted_today" ? "Today's test-fund budget for paid runs is used up." : budget.reason === "budget_exhausted" ? "The test-fund budget of this demo is used up." : "The service cannot account for its spending right now, so paid work is off." };
+    this.#rate.record(address, now);
+    return { ok: true };
+  }
+
+  /**
+   * Ends the reservation of an agent task, counting `spent`. `payment` feeds the same pause as the runs: `unknown`
+   * (a paid step was started and the task's ledger could not be read) adds to the streak of ambiguous endings;
+   * `known` ends it; `none` (no paid step was started) says nothing about the paid path.
+   *
+   * Answers whether the settlement is on disk. `false`: the budget file still holds the reservation, and what
+   * settles it (the task's record and working files) must be kept for the process that will.
+   */
+  settleTask(id: string, spent: bigint, payment: "none" | "known" | "unknown" = "none"): boolean {
+    if (isRunId(id)) return true;
+    if (payment !== "none") this.#countAmbiguity(payment === "unknown");
+    return this.#budget.settle(id, spent, this.#now());
+  }
+
+  /** Agent-task reservations a previous process left unsettled (never a run's). */
+  unresolvedTasks(): { readonly id: string; readonly amount: bigint }[] {
+    return this.#budget.unresolved().filter((entry) => !isRunId(entry.id));
+  }
+
+  /**
+   * Puts a step of an agent task into the one queue the scenario runs use: it starts when everything queued before
+   * it has ended, and nothing else runs while it does. The same queue limit applies. A job that is still queued when
+   * the service stops, or a paid one that is still queued when paid work is turned off, ends with its
+   * `cancelled(reason)` answer. A paid job is not accepted while paid work is off.
+   */
+  submit<T>(job: { readonly paid: boolean; run(): Promise<T>; cancelled(reason: string): T }): { readonly ok: true; readonly done: Promise<T> } | { readonly ok: false; readonly error: string; readonly detail: string } {
+    if (this.#stopping) return { ok: false, error: "demo_stopping", detail: "The service is stopping." };
+    if (job.paid) {
+      const off = this.#paidOff(this.#now());
+      if (off !== undefined) return { ok: false, error: off.error, detail: "Paid work is off right now." };
+    }
+    if (this.#queue.length >= this.#config.maxQueue) return { ok: false, error: "queue_full", detail: "Too many runs are waiting. Try again in a few minutes." };
+    const id = `job-${randomBytes(8).toString("hex")}`;
+    let settle: (value: T) => void = () => undefined;
+    let fail: (error: unknown) => void = () => undefined;
+    const done = new Promise<T>((resolve, reject) => {
+      settle = resolve;
+      fail = reject;
+    });
+    this.#jobs.set(id, {
+      paid: job.paid,
+      run: async () => {
+        try {
+          settle(await job.run());
+        } catch (error) {
+          fail(error);
+        }
+      },
+      cancel: (reason) => {
+        try {
+          settle(job.cancelled(reason));
+        } catch (error) {
+          fail(error);
+        }
+      },
+    });
+    this.#queue.push(id);
+    this.#kick();
+    return { ok: true, done };
+  }
+
+  /**
+   * Inside a job: waits until the Router's limits allow one more paid call (a stop request ends the wait), then notes
+   * the quote and the opened session. Not ok: nothing was noted and the caller must not pay — the service is
+   * stopping, or paid work was turned off since the task was admitted (the pause after ambiguous failures, a budget
+   * that can no longer be written, a clock set back). This is the gate before an agent task's paid step, exactly
+   * as `beforePaidStep` is for a run.
+   */
+  async paceCall(session: string): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+    if (this.#stopping) return { ok: false, reason: "service_stopping" };
+    this.#compactUsage();
+    for (let round = 0; round < 6; round += 1) {
+      const pacing = pacingOf(this.#usage(), this.#now(), 1, this.#config.pacing);
+      if (pacing.waitMs <= 0) break;
+      await Promise.race([this.#sleep(pacing.waitMs), this.#stopSignal]);
+      if (this.#stopping) return { ok: false, reason: "service_stopping" };
+    }
+    const off = this.#paidOff(this.#now());
+    if (off !== undefined) return { ok: false, reason: off.error };
+    this.#currentStarted = true;
+    this.#note("quote");
+    this.#note(`open ${session}`);
+    return { ok: true };
+  }
+
+  /** Notes how long one piece of verified paid work took (a verified run, or one verified call of an agent task). */
+  notePaidDuration(ms: number): void {
+    if (!Number.isFinite(ms) || ms <= 0 || ms > 3_600_000) return;
+    this.#paidDurations.push(ms);
+    if (this.#paidDurations.length > 15) this.#paidDurations.shift();
+  }
+
+  /**
+   * How long a verified paid call takes on THIS host, in seconds: the median of the recent ones the service measured
+   * itself. `undefined` until one has finished since the service started (the figure depends on the host's CPU, so
+   * none is assumed).
+   */
+  typicalPaidSeconds(): number | undefined {
+    if (this.#paidDurations.length === 0) return undefined;
+    const sorted = [...this.#paidDurations].sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    const median = sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+    return Math.max(1, Math.round(median / 1000));
+  }
+
+  /** The Router session of a call ended with a proof (or was never opened). */
+  closeCall(session: string): void {
+    this.#note(`close ${session}`);
   }
 
   get(id: string): { readonly record: RunRecord; readonly queue: QueueView } | undefined {
@@ -707,13 +937,20 @@ export class LiveService {
     readonly dailyCapAtomic: string;
     readonly queued: number;
     readonly running: boolean;
+    /** Median duration, in seconds, of the recent verified paid runs measured on this host. Absent until one finished. */
+    readonly typicalPaidRunSeconds?: number;
+    /** The same in words, for a reader: the measured figure, or a range when nothing was measured yet. */
+    readonly paidRunTakes: string;
     readonly apis: readonly { readonly key: string; readonly label: string; readonly url: string; readonly perCallMaxAtomic: string }[];
   } {
     const now = this.#now();
     const budget = this.#budget.view(now);
     const accepting = !this.#config.disabled && !this.#stopping;
     const off = this.#paidOff(now);
+    const typical = this.typicalPaidSeconds();
     return {
+      ...(typical === undefined ? {} : { typicalPaidRunSeconds: typical }),
+      paidRunTakes: paidRunTakes(typical),
       acceptingRuns: accepting,
       paidRunsPossible: accepting && off === undefined && budget.paidRunsPossible,
       ...(off === undefined ? {} : { paidRunsOff: off.error }),

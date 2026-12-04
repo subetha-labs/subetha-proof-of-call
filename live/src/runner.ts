@@ -60,8 +60,14 @@ const REQUESTER_CHECKS: readonly (readonly [string, string])[] = [
   ["decryptOk", "The requester decrypted the response with its own key"],
 ];
 
-function checksOf(source: unknown, names: readonly (readonly [string, string])[]): PublicCheck[] {
+/** Reasons that mean no session with a proof exists: the session's checks were never made. */
+const NO_SESSION = new Set(["no_bundle", "no_result"]);
+export const NOT_EVALUATED_NOTE = "not evaluated: no proof bundle";
+
+function checksOf(source: unknown, names: readonly (readonly [string, string])[], evaluated = true): PublicCheck[] {
   const record = isRecord(source) ? source : {};
+  // Without a proof bundle these checks were not made: saying "pass" or "fail" would describe a session nobody ran.
+  if (!evaluated) return names.map(([, name]) => ({ name, pass: false, evaluated: false, note: NOT_EVALUATED_NOTE }));
   return names.map(([key, name]) => ({ name, pass: record[key] === true }));
 }
 
@@ -97,7 +103,24 @@ export interface RunnerDeps {
    * may be shown, publishes it; answers the public path, or undefined when it was withheld.
    */
   readonly publishReport?: (privateFile: string) => string | undefined;
+  /**
+   * Given the file of the response the requester decrypted (in the run's PRIVATE working directory) and the digest
+   * the verdict states for it, publishes the exact bytes if they have that digest, are small and pass the output
+   * guard; answers the public path, or undefined.
+   */
+  readonly publishResponse?: (privateFile: string, sha256: string) => string | undefined;
+  /** How often a running step notes that it is still going (default 10 s). */
+  readonly progressMs?: number;
 }
+
+/** What a long step is doing, for the note that appears while it runs. */
+const WORKING: Readonly<Record<string, string>> = {
+  plan: "asking the Router for a quote, checking it and paying",
+  work: "the worker is calling the API under the Verifier and proving the session",
+  skip: "the worker is writing its report",
+  verify: "asking the Router for its verdict and decrypting the response",
+  summary: "closing the books and writing the report",
+};
 
 /** Field names of the tools' JSON whose values are never public. The values are registered with the output guard. */
 const SENSITIVE_FIELD = /(token|secret|bearer|owner_?key|private_?key|signature|payment_?header|authorization|order_?(final|value|key))/i;
@@ -125,7 +148,8 @@ export function sensitiveValuesOf(value: unknown): string[] {
 
 const HEADLINES: Record<Outcome, string> = {
   refused_before_payment: "Refused before any payment: the API is not the one named in the mandate",
-  verified: "Verified: the worker called the API named in the mandate",
+  // What the proof shows, and no more: it does not show who ran the session.
+  verified: "Verified: the API named in the mandate was called in a session the Router's Verifier witnessed",
   not_verified: "Not verified: nothing shows that the API was called",
   failed: "The run did not finish",
 };
@@ -166,12 +190,30 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
 
   const attempt = async (key: string, action: () => Promise<StepResult>): Promise<StepResult> => {
     begin(key);
+    // A long step is never silent: while it runs, its note says what it is doing and for how long (wall clock).
+    const startedMs = Date.now();
+    const working = WORKING[key];
+    const ticker =
+      working === undefined
+        ? undefined
+        : setInterval(() => {
+            const step = stepOf(key);
+            if (step.state !== "running") return;
+            step.note = `Still working (${Math.round((Date.now() - startedMs) / 1000)} s): ${working}`;
+            deps.onChange(record);
+          }, deps.progressMs ?? 10_000);
+    ticker?.unref();
     try {
       const result = await action();
       for (const value of sensitiveValuesOf(result.json)) deps.sensitive?.(value);
       return result;
     } catch {
       return { ok: false };
+    } finally {
+      if (ticker !== undefined) clearInterval(ticker);
+      // The progress note is not the step's result: `end` writes that (or leaves none).
+      const step = stepOf(key);
+      if (step.note?.startsWith("Still working") === true) delete step.note;
     }
   };
 
@@ -272,8 +314,9 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
       outcome = isVerified ? "verified" : "not_verified";
       if (!isVerified) reason = match(verdict["unverifiedReason"], REASON) ?? "not_verified";
       if (isVerified) session = "closed";
-      extra.routerChecks = checksOf(router, ROUTER_CHECKS);
-      extra.requesterChecks = checksOf(local, REQUESTER_CHECKS);
+      const sessionEvaluated = isVerified || !NO_SESSION.has(reason ?? "");
+      extra.routerChecks = checksOf(router, ROUTER_CHECKS, sessionEvaluated);
+      extra.requesterChecks = checksOf(local, REQUESTER_CHECKS, sessionEvaluated);
       const status = match(router["status"], REASON);
       if (status !== undefined) extra.routerStatus = status;
       const mode = match(router["tlsMode"], /^(proxy|mpc)$/);
@@ -292,6 +335,12 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
       const sha = match(local["responseSha256"], HEX64);
       if (sha !== undefined) extra.responseSha256 = sha;
       if (typeof local["responseBytes"] === "number" && Number.isSafeInteger(local["responseBytes"])) extra.responseBytes = local["responseBytes"];
+      // The proven response body, when this API's content may be shown: the exact bytes the requester decrypted,
+      // so that anyone can recompute `responseSha256`.
+      if (isVerified && sha !== undefined && api.publishResponse !== false) {
+        const published = deps.publishResponse?.(path.join(dirs.requesterHome, "calls", "1", "response.bin"), sha);
+        if (published !== undefined) extra.responsePath = published;
+      }
       end("verify", true, isVerified ? "verified: true" : `verified: false (${reason ?? "not_verified"})`);
     }
   } catch (error) {

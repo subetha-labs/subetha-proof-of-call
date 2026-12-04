@@ -83,6 +83,11 @@ function amountOf(value: unknown): bigint | undefined {
   return typeof value === "string" && DECIMAL.test(value) ? BigInt(value) : undefined;
 }
 
+/** The Router profile a call to this API is quoted under. */
+export function profileOf(mandate: Mandate, api: AllowedApi): string {
+  return api.profileId ?? mandate.profileId;
+}
+
 /** The allowed API for a target, or undefined. Exact match on method, lowercase host and path. */
 export function allowedApiOf(mandate: Mandate, method: string, host: string, path: string): AllowedApi | undefined {
   return mandate.allow.find((entry) => entry.method === method && entry.host === host && entry.path === path);
@@ -164,7 +169,9 @@ export function checkQuote(mandate: Mandate, ledger: LedgerSummary, intent: Inte
   ) {
     return refuse("quote_not_for_intent");
   }
-  if (quote.routeId !== mandate.profileId) return refuse("profile_mismatch");
+  // The profile is the one the mandate names for THIS API (agent mode: several APIs), else the mandate's own.
+  const profileId = profileOf(mandate, api);
+  if (quote.routeId !== profileId) return refuse("profile_mismatch");
 
   // 5. Inbound leg: what the requester pays the Router.
   const inbound = priv["inbound"];
@@ -181,7 +188,7 @@ export function checkQuote(mandate: Mandate, ledger: LedgerSummary, intent: Inte
   // its route binding must be the one of THIS purchase (profile, method, URL, the requester's own intent digest).
   if (!sameRecipient(offer["payTo"], inbound["payTo"])) return refuse("inbound_recipient_mismatch");
   const extra = offer["extra"];
-  if (!isRecord(extra) || extra["routeBinding"] !== expectedRouteBinding(mandate.profileId, intent.method, intent.host, intent.path, intent.intentSha256)) return refuse("route_binding_mismatch");
+  if (!isRecord(extra) || extra["routeBinding"] !== expectedRouteBinding(profileId, intent.method, intent.host, intent.path, intent.intentSha256)) return refuse("route_binding_mismatch");
   if (total > BigInt(mandate.perCallMaxTotal) || total > BigInt(intent.inboundMaxTotal)) return refuse("per_call_cap_exceeded");
 
   // 6. Outbound leg: what the Router pays the upstream API.

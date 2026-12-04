@@ -34,8 +34,9 @@ address (`/runs/<id>`).
 | `GET /api/runs/<id>` | the run: state, steps, result, queue position and estimate |
 | `GET /api/runs/<id>/events` | server-sent events: the run after every change |
 | `GET /api/runs` | recent runs |
-| `GET /api/status` | whether runs are accepted, the queue, the day's remaining test budget, the two APIs |
-| `/runs/<id>`, `/runs/<id>/report` | the run as a page, and the requester's report |
+| `GET /api/status` | whether runs are accepted, the queue, the day's remaining test budget, the two APIs, the per-address limits and who is who on chain |
+| `/runs/<id>`, `/runs/<id>/report` | the run as a page (its essentials are in the HTML itself, for a reader without JavaScript), and the requester's report (static, no script) |
+| `/runs/<id>/response` | the proven response body of a verified run: the exact bytes the requester decrypted, as plain text. Its SHA-256 is `result.responseSha256` |
 | `/healthz` | `{"ok":true}` when the process answers |
 
 ## What it will not do
@@ -86,6 +87,16 @@ The page says it in one box, and so does every finished run's JSON: `verified` i
 call, made to a requester who trusts the Router as the witness (proxy TLS mode). The transactions can be checked
 by anyone on the block explorer; the zkTLS checks cannot be re-verified by a third party from this page.
 
+Every finished run's JSON and every report also carry `nonClaims` (what the verdict does not say), the parties'
+addresses with a note on reading the inbound transaction (a facilitator submits it, so read the USDC Transfer
+event), and one line on the Router's flat fee. Checks of a session that never happened are shown as "not
+evaluated", not as passes or fails. **Known limit:** the proof bundle itself, or a Router-signed verdict, is not
+published, so the zkTLS verdict cannot be checked offline; what can be checked without trusting this service is
+the two transactions and the hash of the published response body.
+
+Limits per address are stated on the page, in `/llms.txt` and in `/api/status`; paid runs and free `refused` runs
+are counted separately, and a 429 answer carries `retryAfterSeconds` in its JSON body.
+
 ## Run it
 
 ```bash
@@ -115,3 +126,59 @@ each child process is given, and that a timed-out tool takes its child processes
 
 Run on this repository's development machine on 2026-12-04 against a local Router on Base Sepolia: all three
 scenarios through the page and with `curl` as `/llms.txt` describes. It is **not deployed** to a public host yet.
+
+## Bring your own agent (MCP)
+
+`POST /mcp` is a remote MCP endpoint (Streamable HTTP, stateless, no authentication). A visitor's own model connects
+as an MCP client and plays the **worker**; this service plays the **requester**: it writes a mandate over three paid
+APIs, pays with the team's test funds for each call it approves, has each call witnessed by the Router's zkTLS
+Verifier, and compares the quotes of the answer with the responses it decrypted itself. The visitor's model never
+receives a key, a token or a payment header. Turn it off with `LIVE_AGENT_TASKS=0`.
+
+| Client | How to connect |
+|---|---|
+| Claude Code | `claude mcp add --transport http proof-of-call <origin>/mcp` (checked with Claude Code 2.1.334) |
+| Claude (web or desktop, Pro or Max) | Customize → Connectors → "+ Add" → "Add custom connector", paste `<origin>/mcp` (steps as in Anthropic's help article; not run by us) |
+| ChatGPT and other MCP clients | add a remote MCP server with `<origin>/mcp` (not run by us) |
+
+Then ask the model, for example: "Use the proof-of-call tools: start a task, do it, and show me the report link."
+
+Tools: `start_task(task?)`, `call_paid_api(taskId, apiId | url, idempotencyKey?)`, `task_status(taskId)`,
+`finish(taskId, answer, claims[])`. A closed task is at `/tasks/<taskId>` (JSON) and `/tasks/<taskId>/report` (page).
+
+How it is held to the same rules as the scenario runs (Codex review 1 of the agent-mode branch, all applied):
+
+- **One execution gate.** Every step of a task that runs a tool goes through the service's single queue
+  (`LiveService.submit`): the same queue limit, one thing at a time, the same pacing against the Router's limits,
+  the same stop behaviour (a queued request is cancelled unpaid; one that has reached its paid step finishes).
+- **One budget.** A task reserves its whole mandate cap (24,000 at today's prices) under its own id, on disk, before
+  it exists. It is settled to what the requester's **ledger** says — read after every planning attempt and at the
+  end. A tool that signs and then gives no answer is "payment status unknown", never "nothing was paid"; if the
+  ledger cannot be read after a paid step was started, the whole reservation stays counted, the evidence is kept
+  under `evidence/<taskId>/`, and the ending counts toward the pause after repeated ambiguous failures.
+- **Slots.** At most 4 tasks hold a slot (taken before anything is awaited), 2 per address; a task expires after
+  10 minutes on the service's own timer.
+- **Closing.** `finish` turns the task to "finishing" at once: later requests are refused, requests accepted
+  earlier end first, then the verdict is taken; a second `finish` returns the same record. Every end of a task —
+  finished, expired, service stop, or found by the next process after a crash (`AgentTasks.recover()`, before any
+  working file is deleted) — publishes a record whose paid calls come from the requester's ledger and verdicts.
+- **Long calls.** `call_paid_api` answers within 45 seconds; a call still running answers `pending`, and
+  `task_status` returns its result later. With an `idempotencyKey`, asking again is the same operation, not a
+  second payment.
+- **Who may call.** `/mcp` accepts only requests whose `Host` is one of the service's own names (loopback with its
+  port, and the host of `LIVE_PUBLIC_ORIGIN`) and whose `Origin`, if a browser sent one, is the service's own; the
+  MCP SDK's DNS-rebinding protection is on with the same lists. **Behind a reverse proxy, set
+  `LIVE_PUBLIC_ORIGIN`**, or every MCP request is refused with `host_not_allowed`.
+- **Paid work is turned off for tasks as for runs.** The gate before a task's paid step (`paceCall`) rechecks
+  that paid work is still on; when the pause trips, queued paid calls of tasks are cancelled unpaid with the reason,
+  and new paid calls are not accepted. When no representation of a task passes the output guard, nothing of it is
+  published.
+- **How long it takes is measured, not assumed.** The service keeps the durations of its recent verified paid runs
+  and verified task calls and reports their median (`typicalPaidRunSeconds` in `/api/status` and next to the queue
+  estimate, in words in `/llms.txt`, `/api`, the page and `start_task`). Until one has finished on the host it says
+  "typically 20–90 seconds depending on the host". On a 2-vCPU host a verified call takes over a minute, so
+  `call_paid_api` normally answers `pending` there and the client polls `task_status`.
+- **What is not checked** is part of every result: the answer's own text, and what a claim means (`notChecked`,
+  `uncheckedSentences`, `nonClaims`, and the box at the top of the report).
+
+Specification: `specs/agent-mode.md`. Test: `tests/live-mcp.test.ts` (the official MCP client SDK against this server).

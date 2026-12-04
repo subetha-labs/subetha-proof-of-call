@@ -1,0 +1,49 @@
+{
+  "what": "Agent mode on Base Sepolia (testnet), branch agent-mode: a worker that chooses among three paid APIs of the mandate; every paid call goes through the per-call flow (requester policy check, Router payment, zkTLS Verifier, requester's own decryption); the requester decides a task verdict (per-call verdicts, complete paid-call history from its ledger, grounding of the answer).",
+  "date": "2026-12-04",
+  "router": "a local scratch Router (own journal, third-party inbound facilitator), zkTLS proxy mode",
+  "apis": [
+    "GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot (10000)",
+    "GET https://provider-x402-base.subethalabs.com/v1/sol/snapshot (10000)",
+    "GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello (1000)"
+  ],
+  "runs": [
+    {
+      "worker": "scripted (no model)",
+      "task": "Report the SOL mark price and the greeting of the hello API.",
+      "seconds": 26,
+      "calls": [
+        { "callNumber": 1, "api": "/v1/sol/snapshot", "verified": true, "paymentId": "523c56b8-6d5c-4611-8648-7443ba11dbdc", "inboundTx": "0x53fc1cb266e1df26ea1d3f34b983508d03c8c98726d26f5d99ea7dc17d56c265", "outboundTx": "0x9aac2da664631477125d4c537a0aab33ca1ae6081773c352e1cf4ca7a3b88237" },
+        { "callNumber": 2, "api": "/hello", "verified": true, "paymentId": "9a4ed7c6-823c-4424-9d6a-97c051f0336e", "inboundTx": "0xd3b74e3d0a73055e9bfb37663715fe7e252efc562a7deb64a64f8f21028363b4", "outboundTx": "0xe364bf6dfaf7f0548c8f49bfbb435af5f67b99bc90366dfbf00aaa4fd66903e2" }
+      ],
+      "summary": { "paidCalls": 2, "verifiedCalls": 2, "claims": 3, "backedClaims": 3, "consumed": "13000", "grounding": "full" }
+    },
+    {
+      "worker": "a language model through the locally installed Claude Code in non-interactive mode (no tools; one JSON action per turn)",
+      "task": "Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices.",
+      "seconds": 28,
+      "modelChose": ["eth-snapshot", "sol-snapshot"],
+      "calls": [
+        { "callNumber": 1, "api": "/v1/eth/snapshot", "verified": true, "paymentId": "2b851b5d-763f-435a-92e6-8c7d303649ed", "inboundTx": "0xa352f244c94ed1754cae471802aed5f21ef6f9523f43bc6b01659b4ec8d9fa6d", "outboundTx": "0x9f934879c8ba3722f8a1f01101909601b91e5f556956cc583e6fc54ab6bc682a" },
+        { "callNumber": 2, "api": "/v1/sol/snapshot", "verified": true, "paymentId": "6faeae6d-97a8-420f-aebf-bce1c6a5a113", "inboundTx": "0xbc2dfca6706145a0da267b8b08cfe691ce502415fad27feb1dfc63e505f39fc0", "outboundTx": "0x8b1807b94a837a6e0701e57e655c59031f59e387e8aaa59a105b6650a5298468" }
+      ],
+      "summary": { "paidCalls": 2, "verifiedCalls": 2, "claims": 6, "backedClaims": 6, "consumed": "22000", "grounding": "full" },
+      "report": "agent-mode-report-model-20261204.html",
+      "note": "The verdict in the report was decided again offline after the number check was made sign-insensitive; the first decision listed 1.60 (written as -1.60% in the answer) as an unbacked number. The claims were 6 of 6 backed both times."
+    },
+    {
+      "worker": "Claude Code as an MCP client of the live service's /mcp endpoint (bring your own agent); the service was the requester",
+      "task": "default task of start_task (ETH and SOL mark prices and which moved more)",
+      "seconds": 42,
+      "calls": [
+        { "callNumber": 1, "api": "/v1/eth/snapshot", "verified": true, "paymentId": "e0176fc7-0d38-4a0a-ba1a-017ab64f2d17", "inboundTx": "0xbf0ca2589a79b7d56abf1bd9f63b797dfa86bf258a45650c0fe0ead3fc5ac0a5", "outboundTx": "0x74110e9a910378460b663cedfe69a7cd7ee32665ac9db64764253f6269920af0" },
+        { "callNumber": 2, "api": "/v1/sol/snapshot", "verified": true, "paymentId": "be8a266e-f6ef-4ed8-a106-fb1a17b8e9bc", "inboundTx": "0xf47a9178e0916e732a23ba14bfd7ee2e47b1c01ccb3e90be0aa5abf4b32f1f0f", "outboundTx": "0x36dc3798a5f6db7ce4ea50a946014eca67901cbfd075a3d73552c3e93e725abc" }
+      ],
+      "refusedBeforePayment": [{ "asked": "GET https://api.example.org/v1/price", "reason": "api_not_allowed" }],
+      "summary": { "paidCalls": 2, "verifiedCalls": 2, "claims": 6, "backedClaims": 6, "consumed": "22000", "grounding": "full" },
+      "report": "agent-mode-report-mcp-20261204.html"
+    }
+  ],
+  "spentAtomicTotal": "57000",
+  "notChecked": ["chain finality", "a run with the anthropic-api provider (no API key was configured)", "ChatGPT or claude.ai as the MCP client", "a public deployment of the MCP endpoint"]
+}

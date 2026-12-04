@@ -1,4 +1,14 @@
 import {
+  AGENT_ANSWER_VERSION,
+  AGENT_TASK_VERSION,
+  CALL_REPLY_VERSION,
+  CALL_REQUEST_VERSION,
+  type AgentAnswer,
+  type AgentApi,
+  type AgentTaskEnvelope,
+  type AnswerClaim,
+  type CallReply,
+  type CallRequest,
   HANDOFF_VERSION,
   MANDATE_VERSION,
   TASK_VERSION,
@@ -53,7 +63,8 @@ function parseApi(value: unknown): Parsed<ApiTarget> {
 }
 
 function parseAllowed(value: unknown): Parsed<AllowedApi> {
-  if (!isRecord(value) || !exactKeys(value, ["method", "host", "path", "upstream"])) return fail("allow_shape");
+  if (!isRecord(value) || !exactKeys(value, ["method", "host", "path", "upstream"], ["profileId"])) return fail("allow_shape");
+  if (value["profileId"] !== undefined && (typeof value["profileId"] !== "string" || !ID.test(value["profileId"]))) return fail("allow_profile_id");
   if (value["method"] !== "GET") return fail("allow_method");
   if (!validTarget(value["host"], value["path"])) return fail("allow_target");
   const upstream = value["upstream"];
@@ -70,6 +81,7 @@ function parseAllowed(value: unknown): Parsed<AllowedApi> {
       host: value["host"] as string,
       path: value["path"] as string,
       upstream: { protocol: "x402", network: upstream["network"], asset: upstream["asset"], payTo: upstream["payTo"], maxAmount: upstream["maxAmount"] },
+      ...(value["profileId"] === undefined ? {} : { profileId: value["profileId"] as string }),
     },
   };
 }
@@ -187,6 +199,95 @@ export function parseWorkResult(value: unknown): Parsed<WorkResult> {
       deliverable: { text: deliverable["text"], ...(deliverable["responseSha256"] === undefined ? {} : { responseSha256: deliverable["responseSha256"] as string }) },
     },
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Agent mode (specs/agent-mode.md). Everything the worker writes is untrusted and parsed strictly.
+// ---------------------------------------------------------------------------------------------------------------
+
+const API_ID = /^[a-z][a-z0-9-]{0,31}$/;
+/** Printable text on one or more lines: no control characters other than newline, so no terminal escape sequences. */
+function plainText(value: unknown, max: number): value is string {
+  if (typeof value !== "string" || value.length > max) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    // Newline is the only control character allowed; U+2028 and U+2029 are line separators too.
+    if ((code < 0x20 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) return false;
+  }
+  return true;
+}
+
+export function parseAgentTask(value: unknown): Parsed<AgentTaskEnvelope> {
+  if (!isRecord(value) || !exactKeys(value, ["version", "taskId", "instruction", "apis", "maxCalls"])) return fail("agent_task_shape");
+  if (value["version"] !== AGENT_TASK_VERSION) return fail("agent_task_version");
+  if (typeof value["taskId"] !== "string" || !ID.test(value["taskId"])) return fail("task_id");
+  if (!plainText(value["instruction"], 2000) || value["instruction"].length === 0) return fail("instruction");
+  if (typeof value["maxCalls"] !== "number" || !Number.isSafeInteger(value["maxCalls"]) || value["maxCalls"] < 1 || value["maxCalls"] > 16) return fail("max_calls");
+  const raw = value["apis"];
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 16) return fail("apis_empty_or_too_many");
+  const apis: AgentApi[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry) || !exactKeys(entry, ["id", "description", "method", "host", "port", "path"])) return fail("agent_api_shape");
+    if (typeof entry["id"] !== "string" || !API_ID.test(entry["id"])) return fail("agent_api_id");
+    if (!plainText(entry["description"], 300)) return fail("agent_api_description");
+    const api = parseApi({ method: entry["method"], host: entry["host"], port: entry["port"], path: entry["path"] });
+    if (!api.ok) return api;
+    if (apis.some((other) => other.id === entry["id"] || (other.host === api.value.host && other.path === api.value.path))) return fail("agent_api_duplicate");
+    apis.push({ id: entry["id"], description: entry["description"], ...api.value });
+  }
+  return { ok: true, value: { version: AGENT_TASK_VERSION, taskId: value["taskId"], instruction: value["instruction"], apis, maxCalls: value["maxCalls"] } };
+}
+
+/** A worker's request to be paid for one call. The target is parsed as a target and nothing more is read from it. */
+export function parseCallRequest(value: unknown): Parsed<CallRequest> {
+  if (!isRecord(value) || !exactKeys(value, ["version", "taskId", "seq", "api"])) return fail("call_request_shape");
+  if (value["version"] !== CALL_REQUEST_VERSION) return fail("call_request_version");
+  if (typeof value["taskId"] !== "string" || !ID.test(value["taskId"])) return fail("task_id");
+  if (typeof value["seq"] !== "number" || !Number.isSafeInteger(value["seq"]) || value["seq"] < 1 || value["seq"] > 64) return fail("seq");
+  const api = parseApi(value["api"]);
+  if (!api.ok) return api;
+  return { ok: true, value: { version: CALL_REQUEST_VERSION, taskId: value["taskId"], seq: value["seq"], api: api.value } };
+}
+
+export function parseCallReply(value: unknown): Parsed<CallReply> {
+  if (!isRecord(value) || !exactKeys(value, ["version", "taskId", "seq", "outcome"], ["callNumber", "reason"])) return fail("call_reply_shape");
+  if (value["version"] !== CALL_REPLY_VERSION) return fail("call_reply_version");
+  if (typeof value["taskId"] !== "string" || !ID.test(value["taskId"])) return fail("task_id");
+  if (typeof value["seq"] !== "number" || !Number.isSafeInteger(value["seq"]) || value["seq"] < 1) return fail("seq");
+  if (value["outcome"] !== "handed_over" && value["outcome"] !== "refused" && value["outcome"] !== "failed") return fail("outcome");
+  if (value["callNumber"] !== undefined && (typeof value["callNumber"] !== "number" || !Number.isSafeInteger(value["callNumber"]) || value["callNumber"] < 1)) return fail("call_number");
+  if (value["outcome"] === "handed_over" && value["callNumber"] === undefined) return fail("call_number");
+  if (value["reason"] !== undefined && (typeof value["reason"] !== "string" || !/^[A-Za-z0-9_:.-]{1,120}$/.test(value["reason"]))) return fail("reason");
+  return {
+    ok: true,
+    value: {
+      version: CALL_REPLY_VERSION,
+      taskId: value["taskId"],
+      seq: value["seq"],
+      outcome: value["outcome"],
+      ...(value["callNumber"] === undefined ? {} : { callNumber: value["callNumber"] as number }),
+      ...(value["reason"] === undefined ? {} : { reason: value["reason"] as string }),
+    },
+  };
+}
+
+/** The worker's answer. Untrusted: bounded sizes, plain text only, at most 12 claims. */
+export function parseAgentAnswer(value: unknown): Parsed<AgentAnswer> {
+  if (!isRecord(value) || !exactKeys(value, ["version", "taskId", "answer", "claims"])) return fail("answer_shape");
+  if (value["version"] !== AGENT_ANSWER_VERSION) return fail("answer_version");
+  if (typeof value["taskId"] !== "string" || !ID.test(value["taskId"])) return fail("task_id");
+  if (!plainText(value["answer"], 2000)) return fail("answer_text");
+  const raw = value["claims"];
+  if (!Array.isArray(raw) || raw.length > 12) return fail("claims_too_many");
+  const claims: AnswerClaim[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry) || !exactKeys(entry, ["text", "callNumber", "quote"])) return fail("claim_shape");
+    if (!plainText(entry["text"], 400) || entry["text"].length === 0) return fail("claim_text");
+    if (typeof entry["callNumber"] !== "number" || !Number.isSafeInteger(entry["callNumber"]) || entry["callNumber"] < 1 || entry["callNumber"] > 1000) return fail("claim_call_number");
+    if (!plainText(entry["quote"], 200) || entry["quote"].trim().length === 0 || entry["quote"].includes("\n")) return fail("claim_quote");
+    claims.push({ text: entry["text"], callNumber: entry["callNumber"], quote: entry["quote"] });
+  }
+  return { ok: true, value: { version: AGENT_ANSWER_VERSION, taskId: value["taskId"], answer: value["answer"], claims } };
 }
 
 export function sameApi(a: ApiTarget, b: ApiTarget): boolean {

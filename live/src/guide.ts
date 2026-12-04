@@ -3,7 +3,30 @@
  * and `/api` (the same facts as JSON). Both are generated from the configuration, so they never name an API or a
  * limit the service does not have.
  */
-import type { LiveConfig } from "./config.js";
+import { FEE_NOTE, RELAYER_NOTE } from "../../agents/requester/src/report.js";
+import { NON_CLAIMS } from "../../packages/protocol/src/index.js";
+import { rateLimitsOf, type LiveConfig } from "./config.js";
+import { paidRunTakes } from "./model.js";
+
+/** The parties' public addresses of this deployment, as lines of text (only what is known is listed). */
+export function partiesText(config: Pick<LiveConfig, "parties">): string {
+  const parties = config.parties ?? {};
+  const lines = [
+    parties.requester === undefined ? undefined : `Requester (pays the Router):            ${parties.requester}`,
+    parties.routerInbound === undefined ? undefined : `Router's inbound recipient:             ${parties.routerInbound}`,
+    parties.routerOutbound === undefined ? undefined : `Router's paying address (pays the API): ${parties.routerOutbound}`,
+  ].filter((line): line is string => line !== undefined);
+  return lines.length === 0 ? "The addresses of this deployment are not stated by its operator." : lines.join("\n");
+}
+
+/** Paid calls one agent task may make (the mandate of every task). */
+const TASK_CALLS = 3;
+/** One paid call of an agent task, and a whole task of up to three, in words — from the same measurement. */
+export function agentTaskTakes(typicalSeconds: number | undefined): string {
+  return typicalSeconds === undefined
+    ? `one paid call takes ${paidRunTakes(undefined)}; a task of ${TASK_CALLS} calls up to ${TASK_CALLS} times that`
+    : `one paid call takes about ${typicalSeconds} seconds on this host (the median of its recent verified calls), so a task of 2 calls about ${2 * typicalSeconds} seconds and one of ${TASK_CALLS} about ${TASK_CALLS * typicalSeconds} seconds, plus any wait in the queue`;
+}
 
 export const WHAT_VERIFIED_MEANS =
   "Verified means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.";
@@ -18,8 +41,9 @@ function base(config: LiveConfig): string {
  * `requestOrigin` is used only when no public origin is configured: the address the reader used to reach this
  * service (taken from the request by the server after checking its shape), so the commands can be copied as they are.
  */
-export function llmsTxt(config: LiveConfig, requestOrigin?: string): string {
+export function llmsTxt(config: LiveConfig, requestOrigin?: string, typicalPaidSeconds?: number): string {
   const origin = base(config) !== "" ? base(config) : requestOrigin ?? "<this site>";
+  const limits = rateLimitsOf(config);
   const apis = config.apis.map((api) => `- ${api.key}: GET https://${api.host}${api.path} (${api.label}; mandate cap ${api.perCallMax} in the smallest unit of test USDC, 6 decimals)`).join("\n");
   return `# SubEtha Proof of Call: live demo
 
@@ -60,8 +84,9 @@ For the refused scenario you may name any other API yourself, to see that the re
 If your tool cannot send a POST request, you cannot start a run with it; you can still read the recent runs
 (${origin}/api/runs) and any run's result and transactions.
 
-The answer contains "id" and "links". Then read the run until "state" is "done" (a paid run takes about
-20 seconds once it starts; it may wait in a queue first, see "queue.etaSeconds"):
+The answer contains "id" and "links". Then read the run until "state" is "done". Once it starts, a paid run takes
+${paidRunTakes(typicalPaidSeconds)}; it may wait in a queue first (see "queue.etaSeconds", and
+"queue.typicalPaidRunSeconds" for the measured figure):
 
   curl -s ${origin}/api/runs/<id>
 
@@ -105,20 +130,72 @@ Other addresses:
 ${WHAT_VERIFIED_MEANS}
 ${WHO_IS_TRUSTED}
 
+## Bring your own agent (MCP)
+
+Your own model can be the worker. This service then plays the requester: it writes a mandate over three paid APIs,
+pays with its own test funds for each call it approves, has every call witnessed with zkTLS, and compares the
+quotes of your answer with the responses it decrypted itself. You need no wallet, no key and no API key of ours.
+
+MCP endpoint (Streamable HTTP, no authentication): ${origin}/mcp
+
+  Claude Code:   claude mcp add --transport http proof-of-call ${origin}/mcp
+                 then ask: "Use the proof-of-call tools: start a task, do it, and show me the report link."
+  Claude (web/desktop, Pro or Max): Customize > Connectors > "+ Add" > "Add custom connector", paste the URL above.
+  ChatGPT and other MCP clients: add a remote MCP server (custom connector / developer mode) with the URL above.
+                 (Not tested by us with ChatGPT.)
+
+Tools:
+  start_task(task?)                returns taskId, the task, the APIs you may ask for (id, description, price), the rules
+  call_paid_api(taskId, apiId)     one paid call: the API's response (untrusted data), the zkTLS verdict, transaction links
+  call_paid_api(taskId, url)       any other https URL: refused before any payment (to see the mandate work)
+  task_status(taskId)              the task's operations (pending or done, with their results), or the record of a closed task
+  finish(taskId, answer, claims[]) the task verdict: paid calls with verdicts, each quote matched / not, what was NOT checked, report URL
+
+call_paid_api takes an optional idempotencyKey: asking again with the same key returns the same operation and never
+pays twice. Timing: ${agentTaskTakes(typicalPaidSeconds)}.
+call_paid_api answers within 45 seconds: when the call is not done by then (on a small host it usually is not), the
+answer is outcome "pending". Then poll task_status every few seconds; do not ask again.
+
+A claim is { text, callNumber, quote }: quote is a whole value copied exactly from the JSON response of that call
+(at least two letters or digits; not true/false/null), and text contains it.
+What finish does NOT check: the answer's own text (a sentence without a matched quote is not checked at all), and
+what a claim means (a claim can quote a real value and still say something false). The result says so every time.
+A closed task can be read at ${origin}/tasks/<taskId> (JSON) and ${origin}/tasks/<taskId>/report (page). Its list of
+paid calls comes from the requester's ledger, and it is written however the task ended (finished, expired after
+10 minutes, or closed by a restart). A task may make at most 3 paid calls; one address may hold 2 open tasks.
+
 ## Limits
 
 Runs are executed one at a time. The Router allows a few quotes per minute and a few zkTLS sessions at a time, so a
-run may wait (the answer says why and for how long). Each address may start a limited number of runs per hour,
-and paid runs stop for the day when the test budget is used up (the refused scenario still works). If you get
-HTTP 429 or 503, the body says which limit it was and "retryAfterSeconds" when it is known.
+run may wait (the answer says why and for how long).
+
+Per address: ${limits.paid.perIpPerHour} paid runs or agent tasks an hour and ${limits.paid.perIpPerDay} a day. Runs that cost nothing (the refused scenario) are
+counted separately: ${limits.free.perIpPerHour} an hour and ${limits.free.perIpPerDay} a day. For everyone together: ${limits.paid.globalPerHour} paid and ${limits.free.globalPerHour} free runs an hour.
+Paid runs stop for the day when the test budget is used up (the refused scenario still works). On HTTP 429 the
+JSON body says which limit it was and carries "retryAfterSeconds" (also the Retry-After header); on 503 it says why.
+
+## Who is who on chain
+
+${partiesText(config)}
+${RELAYER_NOTE}
+${FEE_NOTE}
+
+## What a verdict does not say
+
+Every run's JSON carries this list as "nonClaims", and every report prints it:
+${NON_CLAIMS.map((line) => `- ${line}`).join("\n")}
+Not available yet: the proof bundle itself, or a Router-signed verdict, for checking offline. Today the zkTLS checks
+are the Router's statement to the requester. What you can check yourself: the transactions, and for a verified run
+the proven response body ("result.responsePath"): its SHA-256 must equal "result.responseSha256".
 
 Source: https://github.com/subetha-labs/subetha-proof-of-call
 `;
 }
 
-export function apiDoc(config: LiveConfig): unknown {
+export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number): unknown {
   return {
     name: "SubEtha Proof of Call live demo",
+    timing: { paidRun: paidRunTakes(typicalPaidSeconds), ...(typicalPaidSeconds === undefined ? {} : { typicalPaidRunSeconds: typicalPaidSeconds }), agentTask: agentTaskTakes(typicalPaidSeconds) },
     network: "Base Sepolia (testnet); team-funded; no wallet needed",
     guide: "/llms.txt",
     scenarios: {
@@ -137,7 +214,20 @@ export function apiDoc(config: LiveConfig): unknown {
       { method: "GET", path: "/runs/{id}", answer: "the run as a page" },
       { method: "GET", path: "/runs/{id}/report", answer: "the requester's report (HTML)" },
     ],
+    bringYourOwnAgent: {
+      mcpEndpoint: "/mcp",
+      transport: "Streamable HTTP (stateless), no authentication",
+      tools: ["start_task(task?)", "call_paid_api(taskId, apiId | url, idempotencyKey?)", "task_status(taskId)", "finish(taskId, answer, claims[])"],
+      claudeCode: "claude mcp add --transport http proof-of-call <origin>/mcp",
+      closedTask: ["/tasks/{taskId}", "/tasks/{taskId}/report"],
+      notChecked: "The answer's own text and the meaning of a claim are not checked: only each claim's quote is compared with the proven response of a verified call.",
+    },
     whatVerifiedMeans: WHAT_VERIFIED_MEANS,
     whoIsTrusted: WHO_IS_TRUSTED,
+    nonClaims: NON_CLAIMS,
+    parties: { ...(config.parties ?? {}), howToReadTheInboundTransaction: RELAYER_NOTE },
+    routerFee: FEE_NOTE,
+    rateLimits: rateLimitsOf(config),
+    notAvailableYet: "The proof bundle itself, or a Router-signed verdict, for checking offline.",
   };
 }

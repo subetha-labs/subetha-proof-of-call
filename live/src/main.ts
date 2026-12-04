@@ -11,20 +11,22 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ConfigError, configOf, SECRET_ENV_NAMES, shutdownLimitMs } from "./config.js";
+import { payerAddressFromEnv } from "../../agents/requester/src/router.js";
+import { AgentTasks, cliAgentSteps } from "./agent-tasks.js";
+import { agentApisOf, ConfigError, configOf, partiesOf, SECRET_ENV_NAMES, shutdownLimitMs, type LiveConfig } from "./config.js";
 import { forbiddenValuesOf, outputGuard } from "./guard.js";
 import { initializeBudget } from "./limits.js";
 import { createLiveServer } from "./server.js";
 import { LiveService, resumePaidRuns } from "./service.js";
-import { cliSteps } from "./steps.js";
+import { cliSteps, partyEnvOf } from "./steps.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..", "..");
 const log = (line: string): void => void process.stderr.write(`${line}\n`);
 
-function main(): void {
+async function main(): Promise<void> {
   const env = process.env;
-  let config;
+  let config: LiveConfig;
   try {
     config = configOf(env, repoRoot);
   } catch (error) {
@@ -67,6 +69,14 @@ function main(): void {
     process.exit(2);
   }
 
+  // Who is who on chain for this deployment. The requester's paying address is derived from its key (by the Router
+  // checkout's own signing helper; the key does not leave this process). The Router's inbound recipient and the
+  // address it pays APIs from are the Router operator's statement (`DEMO_ROUTER_INBOUND_RECIPIENT`,
+  // `DEMO_ROUTER_OUTBOUND_ADDRESS`); what is not stated is not shown.
+  const requesterAddress = await payerAddressFromEnv(env).catch(() => undefined);
+  config = { ...config, parties: partiesOf(env, requesterAddress) };
+  const toolEnv = { ...env, ...partyEnvOf(config.parties) };
+
   const localPaths = [config.dataDir, repoRoot, os.homedir(), env["SUBETHA_ROUTER_DIR"] ?? "", env["SUBETHA_ZKTLS_LAB_DIR"] ?? "", env["SUBETHA_ZKTLS_DELIVERY_BIN"] ?? "", env["SUBETHA_ZKTLS_SRS_DAT"] ?? ""];
   const guard = outputGuard(forbiddenValuesOf(env, SECRET_ENV_NAMES, localPaths));
   // A tool's process group that cannot be confirmed gone: do not start anything next to it. The process exits
@@ -76,14 +86,29 @@ function main(): void {
     log("live: a tool's processes could not be confirmed stopped; exiting so that the service manager can clean up");
     process.exit(70);
   };
-  const service = new LiveService({ config, steps: cliSteps({ repoRoot, env, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), log, guard });
-  const server = createLiveServer({ config, service, guard, publicDir: path.join(here, "..", "public"), log });
+  const service = new LiveService({ config, steps: cliSteps({ repoRoot, env: toolEnv, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), log, guard });
+  // How long an MCP tool call waits for its paid call before answering `pending` (1 to 55 seconds; default 45).
+  const waitSeconds = Number(env["LIVE_TOOL_WAIT_SECONDS"] ?? "");
+  const toolWaitMs = Number.isInteger(waitSeconds) && waitSeconds >= 1 && waitSeconds <= 55 ? waitSeconds * 1000 : undefined;
+  // Agent tasks over MCP ("bring your own agent"): on unless LIVE_AGENT_TASKS=0. They use the service's own gate:
+  // the same queue, pacing, budget, rate limits and pause as the scenario runs.
+  const tasks = env["LIVE_AGENT_TASKS"] === "0" ? undefined : new AgentTasks({ config, service, steps: cliAgentSteps({ repoRoot, env: toolEnv, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), apis: agentApisOf(env), guard, log, ...(toolWaitMs === undefined ? {} : { toolWaitMs }) });
+  if (tasks === undefined) {
+    // Nobody will close a task an earlier process left open: its reservation stays counted, as spent.
+    for (const { id, amount } of service.unresolvedTasks()) service.settleTask(id, amount, "unknown");
+  }
+  const server = createLiveServer({ config, service, guard, publicDir: path.join(here, "..", "public"), log, ...(tasks === undefined ? {} : { tasks }) });
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
   server.maxHeadersCount = 60;
-  server.listen(config.port, config.host, () => {
-    log(`live: listening on ${config.host}:${config.port}${config.disabled ? " (new runs are paused: LIVE_DISABLED=1)" : ""}`);
-  });
+  // First the books of the tasks an earlier process left open (from their own files), then the door.
+  void (tasks?.recover() ?? Promise.resolve())
+    .catch(() => log("live: agent tasks left by an earlier process could not all be closed; their reservations stay counted"))
+    .then(() => {
+      server.listen(config.port, config.host, () => {
+        log(`live: listening on ${config.host}:${config.port}${config.disabled ? " (new runs are paused: LIVE_DISABLED=1)" : ""}${tasks === undefined ? "" : " (agent tasks over /mcp are on)"}`);
+      });
+    });
 
   const stop = (): void => {
     log("live: stopping (no new runs; queued runs are cancelled; a run that has reached its paid step is left to finish)");
@@ -91,7 +116,8 @@ function main(): void {
     service.stop();
     server.close();
     server.closeIdleConnections();
-    void service.idle().then(() => process.exit(0));
+    // Open agent tasks are closed with their history published and their reservations settled.
+    void Promise.all([service.idle(), tasks?.stop()]).then(() => process.exit(0));
     // The run in flight has at most its remaining steps to go, each bounded by the step timeout and its cleanup.
     setTimeout(() => process.exit(0), shutdownLimitMs(config)).unref();
   };
@@ -99,4 +125,4 @@ function main(): void {
   process.once("SIGTERM", stop);
 }
 
-main();
+void main();

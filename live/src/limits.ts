@@ -72,7 +72,8 @@ export type BudgetTrouble = "missing" | "unreadable" | "unwritable" | "clock_beh
 const dayOf = (nowMs: number): string => new Date(nowMs).toISOString().slice(0, 10);
 const AMOUNT = /^[0-9]{1,30}$/;
 const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
-const RESERVATION_ID = /^[0-9a-f]{12}$/;
+/** A scenario run's id (12 hex characters) or an agent task's id (24). Both spend from this one budget. */
+const RESERVATION_ID = /^(?:[0-9a-f]{12}|[0-9a-f]{24})$/;
 
 interface Loaded {
   readonly day: string;
@@ -120,7 +121,7 @@ export type InitResult = { readonly ok: true } | { readonly ok: false; readonly 
 export function initializeBudget(dataDir: string, nowMs: number, write: (file: string, state: BudgetState) => void = writePrivateJson): InitResult {
   const file = path.join(dataDir, "budget.json");
   if (existsSync(file)) return { ok: false, reason: "budget_exists" };
-  for (const name of ["runs", "work", "evidence", "recovery"]) {
+  for (const name of ["runs", "work", "evidence", "recovery", "agent-work", "tasks"]) {
     const dir = path.join(dataDir, name);
     try {
       if (existsSync(dir) && readdirSync(dir).length > 0) return { ok: false, reason: "data_directory_in_use" };
@@ -255,19 +256,22 @@ export class Budget {
    * Ends the reservation of run `id`: `spent` (0 when nothing was reserved or signed) is added to the day and
    * lifetime figures. The spending is attributed to the day mark even if the clock is behind it. With a missing or
    * unreadable file this does nothing at all: such a file is never written.
+   *
+   * Answers whether the settlement is on disk (or there was nothing to write). `false` means the file still holds
+   * the reservation as it was: whoever keeps the evidence that settles it must go on keeping it.
    */
-  settle(id: string, spent: bigint, nowMs: number): void {
-    if (this.#trouble === "missing" || this.#trouble === "unreadable") return;
+  settle(id: string, spent: bigint, nowMs: number): boolean {
+    if (this.#trouble === "missing" || this.#trouble === "unreadable") return false;
     this.#roll(nowMs);
     const had = this.#reservations.delete(id);
     this.#inherited.delete(id);
     // Nothing held and nothing spent (the free scenario): there is nothing to write.
-    if (!had && spent <= 0n) return;
+    if (!had && spent <= 0n) return true;
     if (spent > 0n) {
       this.#today += spent;
       this.#lifetime += spent;
     }
-    this.#persist();
+    return this.#persist();
   }
 
   state(): BudgetState {

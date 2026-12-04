@@ -34,6 +34,8 @@ export interface AllowedApi {
   readonly host: string;
   readonly path: string;
   readonly upstream: UpstreamTerms;
+  /** The Router profile for this API, when it differs from the mandate's `profileId` (agent mode: several APIs). */
+  readonly profileId?: string;
 }
 
 /** A's private terms of the hire. Never given to B. */
@@ -144,4 +146,132 @@ export const NON_CLAIMS: readonly string[] = Object.freeze([
   "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
   "chain finality",
   "anything to a third party who does not trust the Router",
+]);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Agent mode (specs/agent-mode.md): the worker is an LLM that chooses among the APIs the mandate allows.
+// ---------------------------------------------------------------------------------------------------------------
+
+export const AGENT_TASK_VERSION = "subetha-agent-task-v1";
+export const CALL_REQUEST_VERSION = "subetha-call-request-v1";
+export const CALL_REPLY_VERSION = "subetha-call-reply-v1";
+export const AGENT_ANSWER_VERSION = "subetha-agent-answer-v1";
+export const TASK_VERDICT_VERSION = "subetha-task-verdict-v2";
+
+/** One API the worker may ask to be paid for, as the task presents it. `id` is a short handle for the tool call. */
+export interface AgentApi extends ApiTarget {
+  readonly id: string;
+  readonly description: string;
+}
+
+/** A -> B: the task in words, and the set of APIs it may use. Carries no budget, no key and no payment terms. */
+export interface AgentTaskEnvelope {
+  readonly version: typeof AGENT_TASK_VERSION;
+  readonly taskId: string;
+  readonly instruction: string;
+  readonly apis: readonly AgentApi[];
+  readonly maxCalls: number;
+}
+
+/** B -> A: "pay for one call to this API". A request, never an authorisation: the requester's policy decides. */
+export interface CallRequest {
+  readonly version: typeof CALL_REQUEST_VERSION;
+  readonly taskId: string;
+  readonly seq: number;
+  readonly api: ApiTarget;
+}
+
+/** A -> B: the answer to one request. `handed_over` names the call directory to work in. */
+export interface CallReply {
+  readonly version: typeof CALL_REPLY_VERSION;
+  readonly taskId: string;
+  readonly seq: number;
+  readonly outcome: "handed_over" | "refused" | "failed";
+  readonly callNumber?: number;
+  readonly reason?: string;
+}
+
+/** A statement of the answer together with the exact text of the proven response it rests on. */
+export interface AnswerClaim {
+  readonly text: string;
+  readonly callNumber: number;
+  readonly quote: string;
+}
+
+/** B -> A: the task result. Untrusted text; the requester checks every claim against what it decrypted itself. */
+export interface AgentAnswer {
+  readonly version: typeof AGENT_ANSWER_VERSION;
+  readonly taskId: string;
+  readonly answer: string;
+  readonly claims: readonly AnswerClaim[];
+}
+
+/**
+ * `backed`: the quote is a whole value of the JSON response the requester decrypted for a verified call, and the
+ * claim's text contains it. `quote_too_weak`: the quote is too short or too common to point at one value (`true`, a
+ * single digit). `response_not_json` / `response_too_complex`: the response is not one JSON value, or is JSON beyond
+ * the reader's limits; such a response backs nothing.
+ */
+export type ClaimStatus = "backed" | "call_unknown" | "call_not_verified" | "quote_too_weak" | "response_not_json" | "response_too_complex" | "quote_not_in_response" | "quote_not_in_claim";
+
+export interface TaskVerdictCall {
+  readonly callNumber: number;
+  readonly api: ApiTarget;
+  readonly paymentId: string;
+  readonly total: string;
+  readonly verified: boolean;
+  /** `null` when verified; `no_verdict` when the call was paid for and never decided. */
+  readonly unverifiedReason: string | null;
+  readonly inboundTxRef?: string;
+  readonly outboundTxRef?: string;
+  readonly responseSha256?: string;
+  readonly responseBytes?: number;
+}
+
+export interface TaskVerdict {
+  readonly version: typeof TASK_VERDICT_VERSION;
+  readonly taskId: string;
+  /** Every call the requester reserved budget for, from its own ledger. Nothing here comes from the worker. */
+  readonly calls: readonly TaskVerdictCall[];
+  /** Requests the requester refused before any payment. */
+  readonly refusals: readonly { readonly host?: string; readonly path?: string; readonly reason: string }[];
+  readonly answer: { readonly present: boolean; readonly text: string };
+  /** `where`: for a backed claim, the JSON path of the quoted value in the proven response. */
+  readonly claims: readonly (AnswerClaim & { readonly status: ClaimStatus; readonly where: readonly string[] })[];
+  /** Numbers written in the answer or a claim that appear in no verified, requester-decrypted response. */
+  readonly unbackedNumbers: readonly string[];
+  /** Sentences of the answer that contain no matched quote. Nothing about them was compared with any response. */
+  readonly uncheckedSentences: readonly string[];
+  readonly summary: {
+    readonly paidCalls: number;
+    readonly verifiedCalls: number;
+    readonly claims: number;
+    readonly backedClaims: number;
+    readonly consumed: string;
+    readonly totalMax: string;
+    /**
+     * About the submitted quotes only. `all_matched`: at least one claim and every claim's quote matched a proven
+     * response. It says nothing about the answer's text or about what a claim means: see `notChecked`.
+     */
+    readonly quotes: "all_matched" | "some_matched" | "none_matched";
+    readonly uncheckedSentences: number;
+  };
+  /** What this check leaves open, stated with every verdict (the first lines of `nonClaims`). */
+  readonly notChecked: readonly string[];
+  readonly nonClaims: readonly string[];
+}
+
+/** The two things the quote check leaves open. Shown wherever a task verdict is shown. */
+export const TASK_NOT_CHECKED: readonly string[] = Object.freeze([
+  "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+  "what a claim means: a claim can quote a value the API really returned and still say something false about it",
+]);
+
+/** What a task verdict does not say. Printed with every task verdict. */
+export const TASK_NON_CLAIMS: readonly string[] = Object.freeze([
+  ...TASK_NOT_CHECKED,
+  "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
+  "that the worker used no other source of information, or made no unpaid request elsewhere",
+  "that the worker chose the best API for the task",
+  ...NON_CLAIMS.filter((line) => !line.startsWith("that the deliverable's text") && !line.startsWith("the quality or correctness")),
 ]);

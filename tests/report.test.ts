@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { escapeHtml, formatUnits6, percent, renderReport, reportInputFromEvidence, reportInputFromHome, type ReportInput } from "../agents/requester/src/report.js";
+import { escapeHtml, FEE_NOTE, formatUnits6, partiesFromEnv, percent, RELAYER_NOTE, renderReport, reportInputFromEvidence, reportInputFromHome, VERIFIED_HEADLINE, VERIFIED_LEAD, type ReportInput } from "../agents/requester/src/report.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
@@ -72,7 +72,7 @@ describe("report helpers", () => {
 describe("renderReport: call states", () => {
   it("verified call: headline, every check PASS, amounts, explorer links for both legs", () => {
     const html = renderReport(input());
-    expect(html).toContain('<span class="state">Verified</span>: the worker called the API you named');
+    expect(html).toContain(`<span class="state">Verified</span>: ${escapeHtml(VERIFIED_HEADLINE)}`);
     expect(html).not.toContain('<span class="badge fail">');
     expect(html).toContain("0.002 test USDC");
     expect(html).toContain(`href="https://sepolia.basescan.org/tx/${TX_IN}"`);
@@ -89,12 +89,17 @@ describe("renderReport: call states", () => {
       }),
     );
     expect(html).toContain('<span class="state">Not verified</span>');
-    expect(html).not.toContain("the worker called the API you named");
+    expect(html).not.toContain(escapeHtml(VERIFIED_HEADLINE));
     expect(html).toContain("The worker returned no proof bundle");
     expect(html).toContain("<code>no_bundle</code>");
     expect(html).toContain("Counted against the budget");
-    expect(html).toContain('<span class="badge fail">FAIL</span>');
-    expect(html).toContain("The requester had no proven response to decrypt.");
+    // What the Router states about the purchase is a fact, and it failed; the checks of a session that never
+    // happened are not shown as passes or fails.
+    expect(html).toContain('The Router reports the purchase as delivered <span class="dim">status <code>awaiting_session</code></span></td><td class="result"><span class="badge fail">FAIL</span>');
+    expect(html.match(/<span class="badge fail">FAIL<\/span>/g)?.length).toBe(1);
+    expect(html).not.toContain('<span class="badge pass">PASS</span>');
+    expect(html.match(/NOT EVALUATED/g)?.length).toBe(10);
+    expect(html).toContain("no proof bundle");
     // No outbound leg: no second explorer link.
     expect(html.match(/sepolia\.basescan\.org\/tx\//g)?.length).toBe(1);
   });
@@ -115,7 +120,7 @@ describe("renderReport: call states", () => {
 
   it("a verdict whose `verified` is not exactly true is never rendered as verified", () => {
     for (const value of ["true", 1, undefined, null]) {
-      expect(renderReport(input({ verdicts: [verdict({ verified: value })] }))).not.toContain("the worker called the API you named");
+      expect(renderReport(input({ verdicts: [verdict({ verified: value })] }))).not.toContain(escapeHtml(VERIFIED_HEADLINE));
     }
   });
 
@@ -214,7 +219,7 @@ describe("report input", () => {
     const html = renderReport(built!);
     expect(html).toBe(readFileSync(path.join(repo, "evidence", "report-testnet-full-20261204.html"), "utf8"));
     expect(html).toContain("Refused before any payment");
-    expect(html).toContain("the worker called the API you named");
+    expect(html).toContain(escapeHtml(VERIFIED_HEADLINE));
     expect(html).toContain("Not verified");
   });
 });
