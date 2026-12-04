@@ -47,8 +47,10 @@ export interface LiveConfig {
   readonly apis: readonly ApiChoice[];
   readonly trust: "mozilla" | "lab-fixture-ca";
   readonly pacing: PacingLimits;
-  /** The usage file shared with the launcher's pacing (same format). */
+  /** The service's own pacing notes (the launcher's format). Single writer: nothing else may write this file. */
   readonly usageFile: string;
+  /** Paid runs are paused after this many runs in a row whose payment status could not be established. */
+  readonly ambiguousLimit: number;
   readonly stepTimeoutMs: number;
 }
 
@@ -130,9 +132,21 @@ export function configOf(env: Env, repoRoot: string): LiveConfig {
       maxSessions: int(env, "DEMO_ROUTER_MAX_SESSIONS", ROUTER_DEFAULT_PACING.maxSessions, 1000),
       sessionSeconds: int(env, "DEMO_ROUTER_SESSION_SECONDS", ROUTER_DEFAULT_PACING.sessionSeconds, 100_000),
     },
-    usageFile: path.resolve(text(env, "DEMO_USAGE_FILE") ?? path.join(repoRoot, "runtime", "router-usage.log")),
+    // The service's OWN pacing notes: it is the only writer. Not the launcher's `DEMO_USAGE_FILE`.
+    usageFile: path.resolve(text(env, "LIVE_USAGE_FILE") ?? path.join(dataDir, "router-usage.log")),
+    ambiguousLimit: Math.max(1, int(env, "LIVE_AMBIGUOUS_LIMIT", 3, 1000)),
     stepTimeoutMs: int(env, "LIVE_STEP_TIMEOUT_SECONDS", 150, 3600) * 1000,
   };
+}
+
+/** Steps a run can still have in front of it once its paid step has begun: plan, work, verify, ledger, report. */
+export const STEPS_FROM_PAID = 5;
+/** Per step, beyond its timeout: the grace before SIGKILL and the bounded cleanup of its process group. */
+export const STEP_CLEANUP_MS = 10_000;
+
+/** The longest a stopping service waits for the run in flight (the service manager's stop timeout must exceed it). */
+export function shutdownLimitMs(config: Pick<LiveConfig, "stepTimeoutMs">): number {
+  return STEPS_FROM_PAID * (config.stepTimeoutMs + STEP_CLEANUP_MS) + 10_000;
 }
 
 /** Names (never values) of the environment variables whose values must not appear in anything the service emits. */

@@ -23,7 +23,7 @@
         <label class="choice"><input type="radio" name="scenario" value="verified" checked>
           <span><strong>Call the API it was hired to call</strong><small>Expected: verified, with two transactions you can open on the block explorer.</small></span></label>
         <label class="choice"><input type="radio" name="scenario" value="skipped-api">
-          <span><strong>Return a report without calling the API</strong><small>Expected: not verified. The requester's payment goes to the Router; the Router records no payment to the API.</small></span></label>
+          <span><strong>Return a report without calling the API</strong><small>Expected: not verified. The requester's payment goes to the Router; no transaction to the API is obtained.</small></span></label>
         <label class="choice"><input type="radio" name="scenario" value="refused">
           <span><strong>Ask to be paid for a different API</strong><small>Expected: refused before any payment. Costs nothing, no transaction.</small></span></label>
       </fieldset>

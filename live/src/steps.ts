@@ -6,6 +6,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export interface RunDirs {
   readonly root: string;
@@ -88,98 +89,126 @@ export function workerEnvOf(env: Env, dirs: RunDirs): Record<string, string> {
   return { PATH: env["PATH"] ?? "/usr/bin:/bin", HOME: dirs.root, ...pick(env, WORKER_ENV), AGENT_WORKER_HOME: dirs.workerHome, AGENT_HANDOFF_DIR: dirs.handoffDir };
 }
 
-export type Exec = (file: string, args: readonly string[], options: { readonly cwd: string; readonly env: Record<string, string>; readonly timeoutMs: number; readonly killGraceMs?: number }) => Promise<{ readonly code: number; readonly stdout: string }>;
+export interface ExecOptions {
+  readonly cwd: string;
+  readonly env: Record<string, string>;
+  readonly timeoutMs: number;
+  readonly killGraceMs?: number;
+  /** Called when the tool's process group could not be confirmed gone within the cleanup limit. */
+  readonly onCleanupFailure?: () => void;
+  /** Test seams. */
+  readonly cleanupLimitMs?: number;
+  readonly supervisor?: string;
+  readonly signalGroup?: (pgid: number, signal: NodeJS.Signals) => void;
+}
+export type Exec = (file: string, args: readonly string[], options: ExecOptions) => Promise<{ readonly code: number; readonly stdout: string }>;
 
 const MAX_STDOUT = 4 * 1024 * 1024;
 /** After SIGTERM, how long the process group gets before SIGKILL. */
 export const KILL_GRACE_MS = 3000;
-/** After the tool itself exited, how long its output pipe may stay open (held by something it started). */
-const DRAIN_MS = 1000;
-
-/** True while any process of the group exists (EPERM = it exists and is not ours to signal). */
-function groupAlive(pgid: number): boolean {
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-function signalGroup(pgid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pgid, signal);
-  } catch {
-    // The group is already gone.
-  }
-}
-
-/** Stops a whole process group: SIGTERM, SIGKILL after `graceMs`, and resolves only when nothing of it is left. */
-export function stopGroup(pgid: number, graceMs: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (!groupAlive(pgid)) return resolve();
-    signalGroup(pgid, "SIGTERM");
-    const kill = setTimeout(() => signalGroup(pgid, "SIGKILL"), graceMs);
-    const poll = setInterval(() => {
-      if (groupAlive(pgid)) return;
-      clearTimeout(kill);
-      clearInterval(poll);
-      resolve();
-    }, 25);
-  });
-}
+/** After the supervisor was told to stop everything (SIGKILL to the group), how long its exit may take. */
+export const CLEANUP_LIMIT_MS = 5000;
+const SUPERVISOR = fileURLToPath(new URL("./supervise.mjs", import.meta.url));
 
 /**
- * Runs one tool in its own process group. stderr is dropped: it is for a person at a terminal and may name local
- * paths. On timeout (or too much output) the WHOLE group is stopped — the tool and anything it started, such as the
- * native prover — and the promise resolves only when the group is gone, so the next step or run never overlaps an
- * orphan. The same sweep runs after a normal exit if the tool left something behind.
+ * Runs one tool under a small supervisor process (`supervise.mjs`), in a process group of its own. stderr is dropped:
+ * it is for a person at a terminal and may name local paths.
+ *
+ * The supervisor is the group's leader and stays alive until nothing else of the group is left. That gives two
+ * properties this function relies on:
+ * - when a step returns, the tool AND everything it started (such as the native prover) are gone — after a timeout,
+ *   after too much output, and also after a normal exit that left something behind;
+ * - this process signals the group only while the supervisor has not been reaped, so the group id it signals cannot
+ *   have been given to an unrelated process in the meantime. After the supervisor's exit it signals nothing.
+ *
+ * Cleanup is bounded. The supervisor stops the group by itself (SIGTERM, then SIGKILL to the whole group, itself
+ * included). If it has not exited some time after it should have, this process sends SIGKILL to the group, and if
+ * even then no exit is seen within `CLEANUP_LIMIT_MS`, the step ends as failed and `onCleanupFailure` is called: the
+ * caller must then stop the service instead of starting anything next to processes that may still be alive.
  */
 export const nodeExec: Exec = (file, args, options) =>
   new Promise((resolve) => {
     const grace = options.killGraceMs ?? KILL_GRACE_MS;
-    let child: ChildProcess;
+    const cleanupLimit = options.cleanupLimitMs ?? CLEANUP_LIMIT_MS;
+    const signal = options.signalGroup ?? ((pgid: number, name: NodeJS.Signals): void => void process.kill(-pgid, name));
+    let supervisor: ChildProcess;
     try {
-      child = spawn(file, [...args], { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "ignore"], detached: true });
+      supervisor = spawn(process.execPath, [options.supervisor ?? SUPERVISOR, String(options.timeoutMs), String(grace), file, ...args], { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "ignore", "pipe"], detached: true });
     } catch {
       resolve({ code: 1, stdout: "" });
       return;
     }
-    const pgid = child.pid;
+    const pgid = supervisor.pid;
     const chunks: Buffer[] = [];
     let size = 0;
-    let aborted = false;
+    let tooMuch = false;
+    let status = "";
+    let reaped = false;
     let settled = false;
-    let drain: NodeJS.Timeout | undefined;
 
-    const finish = (code: number): void => {
+    const codeOf = (): number => {
+      if (tooMuch) return 124;
+      try {
+        const reported = (JSON.parse(status.split("\n")[0] ?? "") as { code?: unknown }).code;
+        return typeof reported === "number" && Number.isInteger(reported) ? reported : 1;
+      } catch {
+        // The supervisor ended without reporting: the tool's outcome is unknown, which is a failure.
+        return 1;
+      }
+    };
+    const finish = (failedCleanup: boolean): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      if (drain !== undefined) clearTimeout(drain);
-      const stdout = aborted ? "" : Buffer.concat(chunks).toString("utf8");
-      // Whatever the tool started must be gone before the caller goes on.
-      void (pgid === undefined ? Promise.resolve() : stopGroup(pgid, grace)).then(() => resolve({ code, stdout }));
+      clearTimeout(backstop);
+      clearTimeout(giveUp);
+      const code = failedCleanup ? 124 : codeOf();
+      resolve({ code, stdout: code === 124 ? "" : Buffer.concat(chunks).toString("utf8") });
+      if (failedCleanup) options.onCleanupFailure?.();
     };
-    const abort = (): void => {
-      if (aborted || settled) return;
-      aborted = true;
-      chunks.length = 0;
-      // 124: the conventional "timed out" status.
-      finish(124);
+    /** Only while the supervisor has not been reaped does the group id certainly still belong to it. */
+    const signalWhileOurs = (name: NodeJS.Signals): void => {
+      if (reaped || pgid === undefined) return;
+      try {
+        signal(pgid, name);
+      } catch {
+        // The group is already gone.
+      }
     };
-    const timer = setTimeout(abort, options.timeoutMs);
+    let giveUp: NodeJS.Timeout | undefined;
+    // The supervisor should be gone by `timeout + grace`. If it is not, stop the group from here, and bound that too.
+    const backstop = setTimeout(() => {
+      signalWhileOurs("SIGKILL");
+      giveUp = setTimeout(() => finish(true), cleanupLimit);
+    }, options.timeoutMs + grace + 2000);
 
-    child.stdout?.on("data", (chunk: Buffer) => {
-      if (aborted) return;
+    supervisor.stdout?.on("data", (chunk: Buffer) => {
+      if (tooMuch) return;
       size += chunk.length;
-      if (size > MAX_STDOUT) return abort();
+      if (size > MAX_STDOUT) {
+        tooMuch = true;
+        chunks.length = 0;
+        // Ask the supervisor to stop everything now.
+        signalWhileOurs("SIGTERM");
+        return;
+      }
       chunks.push(chunk);
     });
-    child.on("error", () => finish(1));
-    child.on("exit", (code) => {
-      // Normally `close` follows at once. If something the tool started still holds the pipe, do not wait for it.
-      drain = setTimeout(() => finish(code ?? 1), DRAIN_MS);
-      child.once("close", () => finish(code ?? 1));
+    (supervisor.stdio[3] as NodeJS.ReadableStream | null | undefined)?.on("data", (chunk: Buffer) => {
+      if (status.length < 256) status += chunk.toString("utf8");
+    });
+    supervisor.on("error", () => {
+      reaped = true;
+      finish(false);
+    });
+    supervisor.on("exit", () => {
+      // From here on nothing is signalled: the supervisor's id may be reused by the system.
+      reaped = true;
+      // `close` (all output read) follows at once; do not wait long for a stray holder of the pipes.
+      const drain = setTimeout(() => finish(false), 1000);
+      supervisor.once("close", () => {
+        clearTimeout(drain);
+        finish(false);
+      });
     });
   });
 
@@ -194,12 +223,12 @@ function parse(stdout: string): unknown {
 const apiText = (api: ApiTargetText): string => `${api.method}:${api.host}${api.path}`;
 
 /** The steps as child processes of the repository's own tools. */
-export function cliSteps(options: { readonly repoRoot: string; readonly env: Env; readonly timeoutMs: number; readonly exec?: Exec }): Steps {
+export function cliSteps(options: { readonly repoRoot: string; readonly env: Env; readonly timeoutMs: number; readonly exec?: Exec; readonly onCleanupFailure?: () => void }): Steps {
   const exec = options.exec ?? nodeExec;
   const requesterCli = path.join(options.repoRoot, "agents/requester/src/cli.ts");
   const workerCli = path.join(options.repoRoot, "agents/worker/src/cli.ts");
   const run = async (cli: string, env: Record<string, string>, args: readonly string[]): Promise<StepResult> => {
-    const result = await exec(process.execPath, ["--import", "tsx", cli, ...args], { cwd: options.repoRoot, env, timeoutMs: options.timeoutMs });
+    const result = await exec(process.execPath, ["--import", "tsx", cli, ...args], { cwd: options.repoRoot, env, timeoutMs: options.timeoutMs, ...(options.onCleanupFailure === undefined ? {} : { onCleanupFailure: options.onCleanupFailure }) });
     const json = parse(result.stdout);
     return { ok: result.code === 0, ...(json === undefined ? {} : { json }) };
   };

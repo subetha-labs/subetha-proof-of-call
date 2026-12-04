@@ -21,6 +21,10 @@ export const MAX_STREAMS_PER_ADDRESS = 4;
 const STREAM_LIMIT_MS = 10 * 60_000;
 /** Open connections the service accepts at a time; further ones are closed at once. */
 export const MAX_CONNECTIONS = 256;
+/** Requests one address may have in progress at a time (event streams and unfinished uploads included). */
+export const MAX_REQUESTS_PER_ADDRESS = 8;
+/** How long a request body (at most 2 KB) may take to arrive. */
+export const BODY_DEADLINE_MS = 5000;
 
 function isLoopback(address: string): boolean {
   return address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
@@ -53,6 +57,8 @@ export interface ServerDeps {
   /** Directory of the static page files. */
   readonly publicDir: string;
   readonly log?: (line: string) => void;
+  /** Test seam: the deadline for a request body. */
+  readonly bodyDeadlineMs?: number;
 }
 
 function linksOf(id: string, hasReport: boolean): Record<string, string> {
@@ -73,7 +79,7 @@ export function runView(record: RunRecord, queue: QueueView): unknown {
           checkItYourself:
             record.result?.outcome === "refused_before_payment"
               ? "No transaction exists for this run: the mandate check refused the call before the Router was asked for anything."
-              : "result.payment says what is known about the requester's payment. Open result.inboundTxUrl (requester -> Router) and, if present, result.outboundTxUrl (the Router's credential -> the API) on the block explorer; when outboundTxUrl is absent, the Router recorded no payment to the API. The zkTLS checks themselves are the Router's statement; see whatVerifiedMeans.",
+              : "result.payment says what is known about the requester's payment. Open result.inboundTxUrl (requester -> Router) and result.outboundTxUrl (the Router's credential -> the API) on the block explorer when they are present. When one is absent, no transaction reference was obtained for it: that payment's status is unknown here, which is not a statement that it did not happen. The zkTLS checks themselves are the Router's statement; see whatVerifiedMeans.",
           whatVerifiedMeans: WHAT_VERIFIED_MEANS,
           whoIsTrusted: WHO_IS_TRUSTED,
         }
@@ -98,6 +104,8 @@ export function createLiveServer(deps: ServerDeps): Server {
   }
   let streams = 0;
   const streamsBy = new Map<string, number>();
+  const inFlight = new Map<string, number>();
+  const bodyDeadlineMs = deps.bodyDeadlineMs ?? BODY_DEADLINE_MS;
 
   const send = (response: ServerResponse, status: number, type: string, body: string, extra: Record<string, string> = {}): void => {
     let out = body;
@@ -128,30 +136,34 @@ export function createLiveServer(deps: ServerDeps): Server {
 
   const addressOf = (request: IncomingMessage): string => clientAddressOf(request.socket.remoteAddress, request.headers["x-forwarded-for"], config.trustProxy);
 
-  const readBody = (request: IncomingMessage): Promise<string | undefined> =>
+  /** The body as text, or why not: `too_large`, or `too_slow` (it did not arrive within the deadline). */
+  const readBody = (request: IncomingMessage): Promise<{ readonly text: string } | "too_large" | "too_slow"> =>
     new Promise((resolve) => {
       let size = 0;
       const chunks: Buffer[] = [];
       let settled = false;
-      const finish = (value: string | undefined): void => {
+      const finish = (value: { readonly text: string } | "too_large" | "too_slow"): void => {
         if (!settled) {
           settled = true;
+          clearTimeout(deadline);
           resolve(value);
         }
       };
+      // A body of at most 2 KB arrives at once from an honest client; one that trickles in is cut off here, long
+      // before the server's general request timeout, so it cannot hold a connection for that long.
+      const deadline = setTimeout(() => finish("too_slow"), bodyDeadlineMs);
       request.on("data", (chunk: Buffer) => {
         size += chunk.length;
         if (size > MAX_BODY) {
-          // Answer 413 first (the caller sees why); the rest of the body is read and dropped, bounded by the
-          // server's request timeout, and the connection is closed after the answer.
-          finish(undefined);
+          // Answer 413 first (the caller sees why); the connection is closed after the answer.
+          finish("too_large");
           chunks.length = 0;
           return;
         }
         chunks.push(chunk);
       });
-      request.on("end", () => finish(Buffer.concat(chunks).toString("utf8")));
-      request.on("error", () => finish(undefined));
+      request.on("end", () => finish({ text: Buffer.concat(chunks).toString("utf8") }));
+      request.on("error", () => finish("too_slow"));
     });
 
   const start = (response: ServerResponse, input: CreateInput, address: string): void => {
@@ -202,6 +214,21 @@ export function createLiveServer(deps: ServerDeps): Server {
 
   const server = createServer((request, response) => {
     void (async () => {
+      // Requests in progress per address (event streams and unfinished uploads included). The address is known as
+      // soon as the headers are in, before any body, so one address cannot fill the service with slow requests.
+      const from = addressOf(request);
+      const busy = (inFlight.get(from) ?? 0) + 1;
+      inFlight.set(from, busy);
+      response.once("close", () => {
+        const left = (inFlight.get(from) ?? 1) - 1;
+        if (left <= 0) inFlight.delete(from);
+        else inFlight.set(from, left);
+      });
+      if (busy > MAX_REQUESTS_PER_ADDRESS) {
+        fail(response, 429, "too_many_requests", "Too many requests from this address are in progress. Wait for them to finish.", { "retry-after": "5", connection: "close" });
+        request.destroy();
+        return;
+      }
       const method = request.method ?? "GET";
       const raw = request.url ?? "/";
       if (raw.length > MAX_URL) return fail(response, 414, "url_too_long", "The address is too long.");
@@ -216,10 +243,16 @@ export function createLiveServer(deps: ServerDeps): Server {
       if (route === "/api/runs" && method === "POST") {
         if (!(request.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return fail(response, 415, "json_only", "Send content-type: application/json.");
         const body = await readBody(request);
-        if (body === undefined) return fail(response, 413, "body_too_large", `The request body may be at most ${MAX_BODY} bytes.`, { connection: "close" });
+        if (body === "too_large") return fail(response, 413, "body_too_large", `The request body may be at most ${MAX_BODY} bytes.`, { connection: "close" });
+        if (body === "too_slow") {
+          fail(response, 408, "body_too_slow", "The request body did not arrive in time.", { connection: "close" });
+          // Nothing more is read from this connection.
+          request.destroy();
+          return;
+        }
         let input: unknown;
         try {
-          input = JSON.parse(body) as unknown;
+          input = JSON.parse(body.text) as unknown;
         } catch {
           return fail(response, 400, "bad_json", "The request body is not JSON.");
         }

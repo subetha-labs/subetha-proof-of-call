@@ -72,6 +72,11 @@ export interface RunRecord {
   finishedAt?: string;
   steps: PublicStep[];
   result?: PublicResult;
+  /**
+   * True when the output guard withheld this run's details: what is shown is a bare projection (fixed texts, step
+   * states, the payment status), not the run's own record.
+   */
+  withheld?: true;
 }
 
 /** What every status answer adds about the queue. */

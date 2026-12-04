@@ -34,6 +34,7 @@
     var node = $("status");
     var queue = status.queued > 0 ? " " + status.queued + " waiting." : "";
     if (!status.acceptingRuns) { node.textContent = "New runs are paused by the operator. Earlier runs can still be read."; node.className = "status no"; }
+    else if (status.paidRunsOff) { node.textContent = (status.paidRunsOff === "paid_runs_paused" ? "Paid runs are paused by the service until an operator has looked at recent failed runs." : "Paid runs are off: the service cannot account for its spending right now.") + " The “different API” scenario still runs (it costs nothing)."; node.className = "status no"; }
     else if (!status.paidRunsPossible) { node.textContent = "Today's test budget for paid runs is used up. The “different API” scenario still runs (it costs nothing)."; node.className = "status no"; }
     else { node.textContent = "Ready. Paid runs use the team's test funds (" + units(status.remainingTodayAtomic) + " left today)." + (status.running ? " One run is in progress." : "") + queue; node.className = "status ok"; }
     var apis = $("apis");
@@ -79,11 +80,19 @@
     if (!result) { box.hidden = true; return; }
     box.hidden = false;
     box.appendChild(el("p", "headline " + result.outcome, result.headline));
+    var known = result.payment || (result.paid ? "unknown" : "none");
+    // What is said about the requester's payment follows result.payment, never the outcome alone.
+    var NOT_VERIFIED = {
+      none: "Nothing shows that the API was called, so the call is not accepted. The requester signed no payment.",
+      signed: "The requester signed a payment for the Router (no transaction reference was obtained for it), but nothing shows that the API was called, so the call is not accepted. The amount counts against the budget.",
+      settlement_confirmed: "The requester's payment to the Router was settled, but nothing shows that the API was called, so the call is not accepted. The amount counts against the budget.",
+      unknown: "Nothing shows that the API was called, so the call is not accepted. Whether the requester's payment went through could not be established; the amount stays counted against the budget."
+    };
     var lines = {
       refused_before_payment: "The requester compared the API the worker asked for with the mandate and refused. It signed nothing, asked the Router for nothing, and no funds moved.",
       verified: "The Router's zkTLS Verifier witnessed the call, and the requester decrypted the proven response with its own key. Nothing the worker said was used to reach this verdict.",
-      not_verified: "The requester's payment went to the Router, but nothing shows that the API was called, so the call is not accepted. The amount still counts against the budget.",
-      failed: {
+      not_verified: NOT_VERIFIED[known] || NOT_VERIFIED.unknown,
+      failed: run.withheld ? "This service withheld the details of this run: its record did not pass the check that runs before anything is stored or shown. The payment status below is still the real one." : {
         none: "The run stopped before the requester signed any payment. Nothing was paid.",
         signed: "The run stopped after the requester had signed a payment for the Router. No settlement transaction is recorded here; the amount counts as spent.",
         settlement_confirmed: "The run stopped after the requester's payment to the Router was settled. The amount counts as spent.",
@@ -92,7 +101,7 @@
     };
     var PAYMENT = {
       none: "none: the requester signed nothing",
-      signed: "signed by the requester; no settlement transaction is recorded in this result",
+      signed: "signed by the requester. No transaction reference was obtained; settlement status unknown",
       settlement_confirmed: "settled (the Router reported the transaction below)",
       unknown: "unknown: the run broke before this could be established; the amount stays counted as spent"
     };
@@ -111,7 +120,7 @@
     var payment = result.payment || (result.paid ? "unknown" : "none");
     fact(facts, "Requester's payment", PAYMENT[payment] || payment);
     if (result.inboundTxUrl) fact(facts, "Requester → Router", link(result.inboundTxUrl, result.inboundTx));
-    if (payment !== "none") fact(facts, "Router's credential → API", result.outboundTxUrl ? link(result.outboundTxUrl, result.outboundTx) : "not recorded: the Router reports no payment to the API for this purchase");
+    if (payment !== "none") fact(facts, "Router's credential → API", result.outboundTxUrl ? link(result.outboundTxUrl, result.outboundTx) : "No transaction reference was obtained; payment status unknown");
     if (payment === "none") fact(facts, "Transactions", "none: nothing was signed");
     if (result.tlsMode) fact(facts, "zkTLS mode", result.tlsMode);
     if (result.responseSha256) fact(facts, "Proven response", (result.responseBytes || "?") + " bytes, sha256 " + result.responseSha256);

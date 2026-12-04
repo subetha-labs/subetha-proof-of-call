@@ -87,6 +87,16 @@ export interface RunnerDeps {
   readonly onQuote?: () => void;
   /** Called with values of the tools' output that must never be emitted (credentials, keys, order values). */
   readonly sensitive?: (value: string) => void;
+  /**
+   * Called immediately before the step that may pay. It records (durably) that the paid step begins. An answer
+   * other than undefined is a reason code: the run is cancelled there, with nothing signed.
+   */
+  readonly beforePaidStep?: () => string | undefined;
+  /**
+   * Given the report page the requester's tool wrote into the run's PRIVATE working directory, checks it and, if it
+   * may be shown, publishes it; answers the public path, or undefined when it was withheld.
+   */
+  readonly publishReport?: (privateFile: string) => string | undefined;
 }
 
 /** Field names of the tools' JSON whose values are never public. The values are registered with the output guard. */
@@ -193,6 +203,13 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
         throw new Halt("refusal_step_failed");
       }
     } else {
+      // The last moment a run can be cancelled: after this gate comes the step that may pay. A reason here means
+      // the service is stopping (or cannot write down that the step begins); nothing was signed, and nothing will be.
+      const halt = deps.beforePaidStep?.();
+      if (halt !== undefined) {
+        stepOf("plan").state = "skipped";
+        throw new Halt(halt);
+      }
       deps.onQuote?.();
       planAttempted = true;
       // Until the tool or the ledger says otherwise, a started plan-call may have paid: keep the whole cap counted.
@@ -314,7 +331,9 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
         }
       }
       const report = await deps.steps.report(dirs, reportFile);
-      if (report.ok && existsSync(reportFile)) extra.reportPath = `/runs/${record.id}/report`;
+      // The tool wrote the page into private storage; only a checked copy becomes public.
+      const published = report.ok && existsSync(reportFile) ? deps.publishReport?.(reportFile) : undefined;
+      if (published !== undefined) extra.reportPath = published;
       ok = ledger.ok && report.ok;
     } catch {
       ok = false;

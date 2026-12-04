@@ -3,7 +3,8 @@
  * much of the team's test funds a day and the whole deployment may spend. All amounts are in the asset's smallest
  * unit. Nothing here talks to the network.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 
 import { writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 
@@ -43,7 +44,10 @@ export class RateLimiter {
 }
 
 export interface BudgetState {
-  /** UTC day (`YYYY-MM-DD`) the daily figure belongs to. */
+  /**
+   * The latest UTC day (`YYYY-MM-DD`) this budget has ever seen: a high-water mark. `spentToday` belongs to it.
+   * It only moves forward; while the clock shows an earlier day, paid runs are refused.
+   */
   readonly day: string;
   readonly spentToday: string;
   readonly spentLifetime: string;
@@ -53,56 +57,139 @@ export interface BudgetState {
 
 export type BudgetVerdict = { readonly ok: true } | { readonly ok: false; readonly reason: "budget_exhausted_today" | "budget_exhausted" | "budget_unavailable" };
 
+/**
+ * Why paid runs are off, when they are:
+ * `missing` = there is no budget file (it must be created explicitly, once; see `initializeBudget`);
+ * `unreadable` = the file exists and is not a valid budget (it is left exactly as it is, for the operator);
+ * `unwritable` = a write failed, so what is on disk no longer matches;
+ * `clock_behind` = the clock shows a day before the latest day this budget has seen.
+ */
+export type BudgetTrouble = "missing" | "unreadable" | "unwritable" | "clock_behind";
+
 const dayOf = (nowMs: number): string => new Date(nowMs).toISOString().slice(0, 10);
 const AMOUNT = /^[0-9]{1,30}$/;
+const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const RESERVATION_ID = /^[0-9a-f]{12}$/;
+
+interface Loaded {
+  readonly day: string;
+  readonly today: bigint;
+  readonly lifetime: bigint;
+  readonly reservations: ReadonlyMap<string, bigint>;
+}
+
+/** Reads and validates a whole budget file. Nothing is taken from a file that is not valid in every part. */
+function parseBudget(text: string): Loaded | undefined {
+  let saved: unknown;
+  try {
+    saved = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return undefined;
+  const { day, spentToday, spentLifetime, reservations } = saved as Record<string, unknown>;
+  if (typeof day !== "string" || !DAY.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) return undefined;
+  if (typeof spentToday !== "string" || !AMOUNT.test(spentToday) || typeof spentLifetime !== "string" || !AMOUNT.test(spentLifetime)) return undefined;
+  const held = new Map<string, bigint>();
+  if (reservations !== undefined) {
+    if (typeof reservations !== "object" || reservations === null || Array.isArray(reservations)) return undefined;
+    for (const [id, value] of Object.entries(reservations)) {
+      if (!RESERVATION_ID.test(id) || typeof value !== "string" || !AMOUNT.test(value)) return undefined;
+      held.set(id, BigInt(value));
+    }
+  }
+  const today = BigInt(spentToday);
+  const lifetime = BigInt(spentLifetime);
+  if (today > lifetime) return undefined;
+  return { day, today, lifetime, reservations: held };
+}
+
+export type InitResult = { readonly ok: true } | { readonly ok: false; readonly reason: "budget_exists" | "data_directory_in_use" | "write_failed" };
+
+/**
+ * Creates the budget file of a NEW deployment: zero spent, no reservations. It refuses when a budget file exists, and
+ * when the data directory already holds runs or working files — then the file was lost, not never there, and
+ * starting from zero would hand the whole lifetime cap out again.
+ */
+export function initializeBudget(dataDir: string, nowMs: number, write: (file: string, state: BudgetState) => void = writePrivateJson): InitResult {
+  const file = path.join(dataDir, "budget.json");
+  if (existsSync(file)) return { ok: false, reason: "budget_exists" };
+  for (const name of ["runs", "work", "evidence", "recovery"]) {
+    const dir = path.join(dataDir, name);
+    try {
+      if (existsSync(dir) && readdirSync(dir).length > 0) return { ok: false, reason: "data_directory_in_use" };
+    } catch {
+      return { ok: false, reason: "data_directory_in_use" };
+    }
+  }
+  try {
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    write(file, { day: dayOf(nowMs), spentToday: "0", spentLifetime: "0", reservations: {} });
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: "write_failed" };
+  }
+}
 
 /**
  * The spending caps. A paid run reserves its mandate cap before it is accepted, and the reservation is WRITTEN TO
  * DISK first: a crash between signing and settling leaves it in the file, and the next process must resolve it
  * (`unresolved()` / `settle`) before anything else. It is settled to what the requester's own ledger says was spent.
- * If the file cannot be read or written, paid runs stop: an unknown state never turns into "nothing spent yet".
+ *
+ * An unknown state never turns into "nothing spent yet":
+ * - no file → paid runs are off until the file is created explicitly (`initializeBudget`);
+ * - a file that is not valid in every part → paid runs are off, and the file is never rewritten or reconciled;
+ * - a failed write → paid runs are off;
+ * - a clock that shows a day before the latest day seen → paid runs are off, and the day's figure is kept.
  */
 export class Budget {
   #day: string;
-  #today: bigint;
-  #lifetime: bigint;
+  #today = 0n;
+  #lifetime = 0n;
   readonly #reservations = new Map<string, bigint>();
   readonly #inherited = new Set<string>();
-  #broken = false;
+  #trouble: Exclude<BudgetTrouble, "clock_behind"> | undefined;
+  #behind = false;
   readonly #write: (file: string, state: BudgetState) => void;
 
   constructor(private readonly file: string, private readonly caps: { readonly daily: bigint; readonly lifetime: bigint }, nowMs: number, write: (file: string, state: BudgetState) => void = writePrivateJson) {
     this.#write = write;
     this.#day = dayOf(nowMs);
-    this.#today = 0n;
-    this.#lifetime = 0n;
-    if (existsSync(file)) {
-      try {
-        const saved = JSON.parse(readFileSync(file, "utf8")) as Partial<BudgetState>;
-        if (typeof saved.day !== "string" || typeof saved.spentToday !== "string" || typeof saved.spentLifetime !== "string" || !AMOUNT.test(saved.spentToday) || !AMOUNT.test(saved.spentLifetime)) throw new Error("shape");
-        const reservations = saved.reservations ?? {};
-        if (typeof reservations !== "object" || reservations === null || Array.isArray(reservations)) throw new Error("shape");
-        for (const [id, value] of Object.entries(reservations)) {
-          if (!RESERVATION_ID.test(id) || typeof value !== "string" || !AMOUNT.test(value)) throw new Error("shape");
-          // Left by a process that stopped before settling: counted until the owner of this object resolves it.
-          this.#reservations.set(id, BigInt(value));
-          this.#inherited.add(id);
-        }
-        this.#lifetime = BigInt(saved.spentLifetime);
-        this.#today = saved.day === this.#day ? BigInt(saved.spentToday) : 0n;
-      } catch {
-        // A budget file that cannot be read must not turn into "nothing spent yet".
-        this.#broken = true;
-      }
+    if (!existsSync(file)) {
+      this.#trouble = "missing";
+      return;
     }
+    let loaded: Loaded | undefined;
+    try {
+      loaded = parseBudget(readFileSync(file, "utf8"));
+    } catch {
+      loaded = undefined;
+    }
+    if (loaded === undefined) {
+      // Nothing of the file is used, and nothing will be written over it.
+      this.#trouble = "unreadable";
+      return;
+    }
+    this.#day = loaded.day;
+    this.#today = loaded.today;
+    this.#lifetime = loaded.lifetime;
+    for (const [id, amount] of loaded.reservations) {
+      // Left by a process that stopped before settling: counted until the owner of this object resolves it.
+      this.#reservations.set(id, amount);
+      this.#inherited.add(id);
+    }
+    this.#roll(nowMs);
   }
 
+  /** Moves the day mark forward only. A clock that shows an earlier day changes nothing and turns paid runs off. */
   #roll(nowMs: number): void {
     const day = dayOf(nowMs);
-    if (day !== this.#day) {
+    if (day > this.#day) {
       this.#day = day;
       this.#today = 0n;
+      this.#behind = false;
+    } else {
+      this.#behind = day < this.#day;
     }
   }
 
@@ -113,19 +200,26 @@ export class Budget {
   }
 
   #persist(): boolean {
+    if (this.#trouble !== undefined) return false;
     try {
       this.#write(this.file, this.state());
       return true;
     } catch {
       // What is on disk no longer matches: stop paid runs until an operator looks.
-      this.#broken = true;
+      this.#trouble = "unwritable";
       return false;
     }
   }
 
-  check(amount: bigint, nowMs: number): BudgetVerdict {
+  /** Why paid runs are off right now, or undefined when the budget is usable. */
+  trouble(nowMs: number): BudgetTrouble | undefined {
+    if (this.#trouble !== undefined) return this.#trouble;
     this.#roll(nowMs);
-    if (this.#broken) return { ok: false, reason: "budget_unavailable" };
+    return this.#behind ? "clock_behind" : undefined;
+  }
+
+  check(amount: bigint, nowMs: number): BudgetVerdict {
+    if (this.trouble(nowMs) !== undefined) return { ok: false, reason: "budget_unavailable" };
     const held = this.#held();
     if (this.#lifetime + held + amount > this.caps.lifetime) return { ok: false, reason: "budget_exhausted" };
     if (this.#today + held + amount > this.caps.daily) return { ok: false, reason: "budget_exhausted_today" };
@@ -145,13 +239,19 @@ export class Budget {
     return verdict;
   }
 
-  /** Reservations a previous process left unsettled (run id and amount). */
+  /** Reservations a previous process left unsettled (run id and amount). Empty when the file could not be used. */
   unresolved(): { readonly id: string; readonly amount: bigint }[] {
+    if (this.#trouble === "missing" || this.#trouble === "unreadable") return [];
     return [...this.#inherited].map((id) => ({ id, amount: this.#reservations.get(id) ?? 0n }));
   }
 
-  /** Ends the reservation of run `id`: `spent` (0 when nothing was reserved or signed) is added to the day and lifetime figures. */
+  /**
+   * Ends the reservation of run `id`: `spent` (0 when nothing was reserved or signed) is added to the day and
+   * lifetime figures. The spending is attributed to the day mark even if the clock is behind it. With a missing or
+   * unreadable file this does nothing at all: such a file is never written.
+   */
   settle(id: string, spent: bigint, nowMs: number): void {
+    if (this.#trouble === "missing" || this.#trouble === "unreadable") return;
     this.#roll(nowMs);
     const had = this.#reservations.delete(id);
     this.#inherited.delete(id);
@@ -172,11 +272,11 @@ export class Budget {
 
   /** What a visitor may know: whether paid runs are possible, and the day's remaining amount. */
   view(nowMs: number): { readonly paidRunsPossible: boolean; readonly remainingToday: string; readonly dailyCap: string } {
-    this.#roll(nowMs);
+    const off = this.trouble(nowMs) !== undefined;
     const held = this.#held();
     const leftToday = this.caps.daily - this.#today - held;
     const leftLifetime = this.caps.lifetime - this.#lifetime - held;
-    const left = this.#broken ? 0n : leftToday < leftLifetime ? leftToday : leftLifetime;
+    const left = off ? 0n : leftToday < leftLifetime ? leftToday : leftLifetime;
     return { paidRunsPossible: left > 0n, remainingToday: (left > 0n ? left : 0n).toString(), dailyCap: this.caps.daily.toString() };
   }
 }

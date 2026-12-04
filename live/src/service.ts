@@ -2,17 +2,25 @@
  * The live demo as a service object, without HTTP: accepts run requests, queues them one at a time, paces paid runs
  * against the Router's limits, keeps the spending caps, stores the public records and deletes each run's private
  * working files when it ends.
+ *
+ * What is kept where, under the data directory:
+ * - `runs/<id>/record.json`, `runs/<id>/report.html` — PUBLIC: only what passed the output guard is written here,
+ *   and only this is ever served;
+ * - `work/<id>/` — private working files of the run in flight (keys, hand-off, the unchecked report);
+ * - `recovery/<id>.json` — private: whether the run's paid step had begun (what a restart needs to know);
+ * - `evidence/<id>/` — private: what is kept of a run whose payment status could not be established;
+ * - `budget.json`, `paid-admission.json`, the usage file — the books.
  */
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { pacingOf } from "../../demo/preflight-live.js";
-import { privateDir, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
+import { privateDir, writePrivate, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import type { ApiChoice, LiveConfig } from "./config.js";
 import { NO_GUARD, type OutputGuard } from "./guard.js";
-import { Budget, RateLimiter, type BudgetState } from "./limits.js";
-import { SCENARIOS, type QueueView, type RunRecord, type Scenario } from "./model.js";
+import { Budget, RateLimiter, type BudgetState, type BudgetTrouble } from "./limits.js";
+import { SCENARIOS, type PaymentStatus, type QueueView, type RunRecord, type Scenario } from "./model.js";
 import { runScenario, stepsOf, type RunOutcome } from "./runner.js";
 import type { RunDirs, Steps } from "./steps.js";
 
@@ -39,6 +47,38 @@ export interface ServiceDeps {
   readonly guard?: OutputGuard;
   /** Test seam: how the budget file is written. */
   readonly writeBudget?: (file: string, state: BudgetState) => void;
+  /** Test seam: how the private recovery state of a run is written. */
+  readonly writeRecovery?: (file: string, state: RecoveryState) => void;
+}
+
+/** What a restart needs to know about a run, kept apart from the public record. */
+export interface RecoveryState {
+  readonly id: string;
+  /** The amount reserved for the run. */
+  readonly cap: string;
+  /** True from the moment before the step that may pay is started. */
+  readonly paidStepBegun: boolean;
+  readonly at: string;
+}
+
+/** Whether paid runs are admitted after ambiguous failures (a run whose payment status could not be established). */
+export interface PaidAdmission {
+  readonly consecutiveAmbiguous: number;
+  readonly paused: boolean;
+  readonly pausedAt?: string;
+}
+
+export type ResumeResult = { readonly ok: true } | { readonly ok: false; readonly reason: "write_failed" };
+
+/** The operator's explicit step after looking at `evidence/`: paid runs are admitted again. */
+export function resumePaidRuns(dataDir: string): ResumeResult {
+  try {
+    privateDir(dataDir);
+    writePrivateJson(path.join(dataDir, "paid-admission.json"), { consecutiveAmbiguous: 0, paused: false } satisfies PaidAdmission);
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: "write_failed" };
+  }
 }
 
 /** The usage file is rewritten without its expired lines once it has this many. */
@@ -56,24 +96,34 @@ export function isRunId(value: string): boolean {
   return RUN_ID.test(value);
 }
 
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
 export class LiveService {
   readonly #config: LiveConfig;
   readonly #steps: Steps;
   readonly #now: () => number;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #log: (line: string) => void;
+  /** The service's own, complete view of each run (never served as it is). */
   readonly #records = new Map<string, RunRecord>();
+  /** What is stored and served for each run: a copy that passed the output guard, or a bare projection. */
+  readonly #public = new Map<string, RunRecord>();
   readonly #queue: string[] = [];
   readonly #reserved = new Map<string, bigint>();
   readonly #subscribers = new Map<string, Set<(record: RunRecord) => void>>();
   readonly #rate: RateLimiter;
   readonly #budget: Budget;
   readonly #guard: OutputGuard;
+  readonly #writeRecovery: (file: string, state: RecoveryState) => void;
   readonly #runsDir: string;
   readonly #workDir: string;
+  readonly #recoveryDir: string;
+  readonly #evidenceDir: string;
+  readonly #admissionFile: string;
+  #admission: PaidAdmission;
   #working: Promise<void> | undefined;
   #current: string | undefined;
-  /** The run in flight has reached the point where it may pay (it is no longer cancellable). */
+  /** The run in flight has reached the step that may pay (it is no longer cancellable). */
   #currentStarted = false;
   #stopping = false;
   #wakeStop: () => void = () => undefined;
@@ -86,91 +136,184 @@ export class LiveService {
     this.#sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#log = deps.log ?? (() => undefined);
     this.#guard = deps.guard ?? NO_GUARD;
+    this.#writeRecovery = deps.writeRecovery ?? writePrivateJson;
     this.#stopSignal = new Promise((resolve) => {
       this.#wakeStop = resolve;
     });
     privateDir(this.#config.dataDir);
     this.#runsDir = privateDir(path.join(this.#config.dataDir, "runs"));
+    this.#recoveryDir = privateDir(path.join(this.#config.dataDir, "recovery"));
+    this.#evidenceDir = privateDir(path.join(this.#config.dataDir, "evidence"));
     this.#workDir = path.join(this.#config.dataDir, "work");
+    this.#admissionFile = path.join(this.#config.dataDir, "paid-admission.json");
     this.#rate = new RateLimiter(this.#config);
+    this.#admission = this.#loadAdmission();
     this.#budget = new Budget(path.join(this.#config.dataDir, "budget.json"), { daily: this.#config.dailyBudget, lifetime: this.#config.lifetimeBudget }, this.#now(), deps.writeBudget);
-    // First the books: every reservation a previous process left open is resolved (conservatively) from the stored
-    // records. Only then are that process's private working files removed.
-    this.#load();
+    const trouble = this.#budget.trouble(this.#now());
+    if (trouble === "missing" || trouble === "unreadable") {
+      // Nothing is reconciled, rewritten or cleaned up: the budget file (if any), the old working files and the
+      // recovery states stay exactly as they are, for the operator.
+      this.#log(trouble === "missing" ? "live: there is no budget file; paid runs are off until it is created once with `init-budget` (see live/DEPLOY.md)" : "live: the budget file is not valid; it was left untouched and paid runs are off until an operator has repaired it (see live/DEPLOY.md)");
+      this.#loadRecords(false);
+      privateDir(this.#workDir);
+      return;
+    }
+    if (trouble === "clock_behind") this.#log("live: the clock shows a day before the last day the budget has seen; paid runs are off until it catches up");
+    // First the books: every reservation a previous process left open is resolved (conservatively) from the private
+    // recovery states. Only then are that process's private working files removed.
+    this.#loadRecords(true);
     rmSync(this.#workDir, { recursive: true, force: true });
     privateDir(this.#workDir);
   }
 
-  #load(): void {
-    /** Runs the previous process did not finish: whether their paid plan-call had been started. */
-    const interrupted = new Map<string, boolean>();
+  #loadAdmission(): PaidAdmission {
+    if (!existsSync(this.#admissionFile)) return { consecutiveAmbiguous: 0, paused: false };
+    try {
+      const saved = JSON.parse(readFileSync(this.#admissionFile, "utf8")) as Partial<PaidAdmission>;
+      if (typeof saved.consecutiveAmbiguous !== "number" || !Number.isSafeInteger(saved.consecutiveAmbiguous) || saved.consecutiveAmbiguous < 0 || typeof saved.paused !== "boolean") throw new Error("shape");
+      return { consecutiveAmbiguous: saved.consecutiveAmbiguous, paused: saved.paused, ...(typeof saved.pausedAt === "string" ? { pausedAt: saved.pausedAt } : {}) };
+    } catch {
+      // A file that cannot be read is not "no failures yet".
+      this.#log("live: the paid-admission file is not valid; paid runs stay paused until an operator runs `resume-paid`");
+      return { consecutiveAmbiguous: 0, paused: true };
+    }
+  }
+
+  /** Counts a paid run's ending: an unknown payment status adds to the streak and may pause paid runs; a known one ends the streak. */
+  #countAmbiguity(ambiguous: boolean): void {
+    if (this.#admission.paused) return;
+    if (!ambiguous && this.#admission.consecutiveAmbiguous === 0) return;
+    const consecutive = ambiguous ? this.#admission.consecutiveAmbiguous + 1 : 0;
+    const paused = consecutive >= this.#config.ambiguousLimit;
+    this.#admission = { consecutiveAmbiguous: consecutive, paused, ...(paused ? { pausedAt: new Date(this.#now()).toISOString() } : {}) };
+    if (paused) this.#log("live: paid runs are paused after repeated runs whose payment status could not be established; look at evidence/ and run `resume-paid`");
+    try {
+      writePrivateJson(this.#admissionFile, this.#admission);
+    } catch {
+      // The streak could not be recorded: do not go on spending on a count that would be lost.
+      this.#admission = { ...this.#admission, paused: true };
+    }
+  }
+
+  #readRecovery(id: string): RecoveryState | undefined {
+    try {
+      const saved = JSON.parse(readFileSync(path.join(this.#recoveryDir, `${id}.json`), "utf8")) as Partial<RecoveryState>;
+      return saved.id === id && typeof saved.cap === "string" && /^[0-9]{1,30}$/.test(saved.cap) && typeof saved.paidStepBegun === "boolean" ? { id, cap: saved.cap, paidStepBegun: saved.paidStepBegun, at: typeof saved.at === "string" ? saved.at : "" } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Keeps, privately, what is known about a run whose payment status could not be established. */
+  #keepEvidence(id: string, note: Record<string, unknown>): void {
+    try {
+      const dir = privateDir(path.join(this.#evidenceDir, id));
+      const ledger = path.join(this.#workDir, id, "requester", "ledger.jsonl");
+      if (existsSync(ledger)) copyFileSync(ledger, path.join(dir, "ledger.jsonl"));
+      writePrivateJson(path.join(dir, "state.json"), { id, at: new Date(this.#now()).toISOString(), ...note });
+    } catch {
+      this.#log("live: evidence of an unresolved run could not be kept");
+    }
+  }
+
+  /**
+   * Reads the stored (public) records. With `reconcile`, the runs the previous process did not finish are closed and
+   * their reservations resolved from the private recovery states: released only when the paid step had certainly
+   * not begun, otherwise kept counted as spent, because the truth can no longer be found out.
+   */
+  #loadRecords(reconcile: boolean): void {
     for (const entry of readdirSync(this.#runsDir)) {
       if (!isRunId(entry)) continue;
       try {
         const record = JSON.parse(readFileSync(path.join(this.#runsDir, entry, "record.json"), "utf8")) as RunRecord;
         if (record.id !== entry) continue;
-        if (record.state !== "done") {
-          // The process stopped while this run was queued or running. The step states were stored before each step
-          // began, so a plan step that is still "pending" was never started: nothing can have been signed.
-          const mayHavePaid = record.steps.some((step) => step.key === "plan" && step.state !== "pending");
-          interrupted.set(record.id, mayHavePaid);
-          record.state = "done";
-          delete record.wait;
-          record.finishedAt = new Date(this.#now()).toISOString();
-          for (const step of record.steps) if (step.state === "pending" || step.state === "running") step.state = "skipped";
-          record.result = { outcome: "failed", headline: "The run did not finish", reason: "service_restarted", paid: mayHavePaid, payment: mayHavePaid ? "unknown" : "none" };
-          this.#save(record);
-        }
         this.#records.set(record.id, record);
+        this.#public.set(record.id, clone(record));
       } catch {
         // An unreadable record is skipped, not repaired.
       }
     }
-    // Reservations left open by the previous process. Released only when it is established that nothing was signed;
-    // otherwise the reserved amount stays counted (as spent), because the truth can no longer be found out.
+    const mayHavePaid = (record: RunRecord): boolean => {
+      if (record.scenario === "refused") return false;
+      const recovery = this.#readRecovery(record.id);
+      // No readable recovery state for a paid run: it cannot be shown that the paid step had not begun.
+      return recovery === undefined ? true : recovery.paidStepBegun;
+    };
+    for (const record of this.#records.values()) {
+      if (record.state === "done") continue;
+      const paid = mayHavePaid(record);
+      record.state = "done";
+      delete record.wait;
+      record.finishedAt = new Date(this.#now()).toISOString();
+      for (const step of record.steps) if (step.state === "pending" || step.state === "running") step.state = "skipped";
+      record.result = { outcome: "failed", headline: "The run did not finish", reason: "service_restarted", paid, payment: paid ? "unknown" : "none" };
+      this.#save(record);
+    }
+    // Without a usable budget file nothing is resolved and nothing private is removed.
+    if (!reconcile) return;
     for (const { id, amount } of this.#budget.unresolved()) {
-      const record = this.#records.get(id);
-      let spent = amount;
-      if (record !== undefined && interrupted.has(id)) {
-        spent = interrupted.get(id) === true ? amount : 0n;
-      } else if (record?.result !== undefined) {
-        // The run had finished and only the settlement was lost: take what its record says.
-        const consumed = record.result.budget?.consumed;
-        if (record.result.payment === "none" && (consumed === undefined || consumed === "0")) spent = 0n;
-        else if (record.result.payment !== "unknown" && consumed !== undefined && /^[0-9]{1,30}$/.test(consumed)) spent = BigInt(consumed);
+      const recovery = this.#readRecovery(id);
+      const counted = recovery !== undefined && !recovery.paidStepBegun ? 0n : amount;
+      if (counted > 0n) {
+        this.#keepEvidence(id, { reason: "service_restarted", reserved: amount.toString(), countedAsSpent: counted.toString(), recovery: recovery ?? null });
+        this.#countAmbiguity(true);
       }
-      this.#budget.settle(id, spent, this.#now());
+      this.#budget.settle(id, counted, this.#now());
       this.#log("live: a reservation left by an earlier process was resolved");
     }
+    // The recovery states have served their purpose (what had to be kept is under evidence/).
+    rmSync(this.#recoveryDir, { recursive: true, force: true });
+    privateDir(this.#recoveryDir);
     this.#prune();
   }
 
-  /** A record that would carry a forbidden value is replaced by a bare one before it is stored or sent. */
-  #withheld(record: RunRecord): void {
-    this.#log("live: a run record was withheld by the output guard before it was stored");
-    const paid = record.result?.paid ?? record.steps.some((step) => step.key === "plan" && step.state !== "pending");
-    const payment = record.result?.payment ?? (paid ? "unknown" : "none");
-    for (const step of record.steps) delete step.note;
-    delete record.wait;
-    record.result = { outcome: "failed", headline: "The result of this run was withheld", reason: "withheld_by_output_guard", paid, payment };
-    if (record.state !== "done") {
-      record.state = "done";
-      record.finishedAt = new Date(this.#now()).toISOString();
-    }
+  /**
+   * The copy of a record that may be stored and served. A record that passes the output guard is copied as it is.
+   * One that does not is replaced by a projection built from fixed values only (no visitor text, no tool text, no
+   * notes), which is checked again; if even that fails, a still barer one is used. The service's own record is not
+   * changed by this: the run goes on, and its payment and recovery state are kept elsewhere.
+   */
+  #publicOf(record: RunRecord): RunRecord {
+    if (this.#guard.clean(JSON.stringify(record))) return clone(record);
+    if (this.#public.get(record.id)?.withheld !== true) this.#log("live: a run record was withheld by the output guard before it was stored");
+    const done = record.state === "done";
+    const paid = record.result?.paid ?? record.scenario !== "refused";
+    const payment: PaymentStatus = record.result?.payment ?? (paid ? "unknown" : "none");
+    const result = done ? { result: { outcome: "failed" as const, headline: "The result of this run was withheld", reason: "withheld_by_output_guard", paid, payment } } : {};
+    const times = { ...(record.startedAt === undefined ? {} : { startedAt: record.startedAt }), ...(record.finishedAt === undefined ? {} : { finishedAt: record.finishedAt }) };
+    const configured = this.#apiOf(record.api.key);
+    const bare: RunRecord = {
+      id: record.id,
+      scenario: record.scenario,
+      api: { key: record.api.key, method: "GET", host: configured?.host ?? "withheld.invalid", path: configured?.path ?? "/" },
+      createdAt: record.createdAt,
+      state: record.state,
+      ...times,
+      steps: stepsOf(record.scenario).map((step, index) => ({ ...step, state: record.steps[index]?.state ?? "skipped" })),
+      ...result,
+      withheld: true,
+    };
+    if (this.#guard.clean(JSON.stringify(bare))) return bare;
+    return { id: record.id, scenario: record.scenario, api: { key: "withheld", method: "GET", host: "withheld.invalid", path: "/" }, createdAt: record.createdAt, state: record.state, steps: [], ...result, withheld: true };
   }
 
-  #save(record: RunRecord): void {
-    // Checked BEFORE it is written: what is stored is what will be served.
-    if (!this.#guard.clean(JSON.stringify(record))) this.#withheld(record);
+  /** Stores the public copy of the record (and only that) and returns it. */
+  #save(record: RunRecord): RunRecord {
+    const shown = this.#publicOf(record);
     const dir = path.join(this.#runsDir, record.id);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writePrivateJson(path.join(dir, "record.json"), record);
+    // A published report belongs to a finished record that names it; a withheld record names none.
+    if (shown.withheld === true || (shown.state === "done" && shown.result?.reportPath === undefined)) rmSync(path.join(dir, "report.html"), { force: true });
+    writePrivateJson(path.join(dir, "record.json"), shown);
+    this.#public.set(record.id, shown);
+    return shown;
   }
 
   #prune(): void {
     const done = [...this.#records.values()].filter((record) => record.state === "done").sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
     for (const record of done.slice(this.#config.retainRuns)) {
       this.#records.delete(record.id);
+      this.#public.delete(record.id);
       rmSync(path.join(this.#runsDir, record.id), { recursive: true, force: true });
     }
   }
@@ -187,6 +330,14 @@ export class LiveService {
     if (current?.wait !== undefined) eta += Math.max(0, Math.ceil((Date.parse(current.wait.untilAt) - this.#now()) / 1000));
     for (const ahead of this.#queue.slice(0, index)) eta += this.#records.get(ahead)?.scenario === "refused" ? FREE_SECONDS : PAID_SECONDS;
     return { position: index + 1, etaSeconds: eta };
+  }
+
+  /** Why paid runs are off, if they are (fixed words; nothing about amounts or files). */
+  #paidOff(now: number): { readonly error: string; readonly detail: string } | undefined {
+    if (this.#admission.paused) return { error: "paid_runs_paused", detail: "Paid runs are paused by the service after repeated runs whose payment status could not be established, until an operator has looked. The refused scenario costs nothing and still runs." };
+    const trouble: BudgetTrouble | undefined = this.#budget.trouble(now);
+    if (trouble === undefined) return undefined;
+    return { error: "budget_unavailable", detail: "The service cannot account for its spending right now, so paid runs are off. The refused scenario costs nothing and still runs." };
   }
 
   /** Validates and queues a run. `address` is the caller's network address (for the rate limit only; not stored). */
@@ -216,6 +367,8 @@ export class LiveService {
     const id = randomBytes(6).toString("hex");
     const cap = scenario === "refused" ? 0n : BigInt(api.perCallMax);
     if (cap > 0n) {
+      const off = this.#paidOff(now);
+      if (off !== undefined) return { ok: false, status: 503, ...off };
       // The reservation is on disk before the run exists: a crash at any later point finds it there.
       const budget = this.#budget.reserve(id, cap, now);
       if (!budget.ok) {
@@ -224,8 +377,15 @@ export class LiveService {
             ? "Today's test-fund budget for paid runs is used up. The refused scenario costs nothing and still runs; paid runs open again at 00:00 UTC."
             : budget.reason === "budget_exhausted"
               ? "The demo's test-fund budget is used up. The refused scenario still runs."
-              : "The service cannot record its spending right now, so paid runs are off. The refused scenario still runs.";
+              : "The service cannot account for its spending right now, so paid runs are off. The refused scenario costs nothing and still runs.";
         return { ok: false, status: 503, error: budget.reason, detail };
+      }
+      // What a restart needs: the paid step of this run has not begun.
+      try {
+        this.#writeRecovery(path.join(this.#recoveryDir, `${id}.json`), { id, cap: cap.toString(), paidStepBegun: false, at: new Date(now).toISOString() });
+      } catch {
+        this.#budget.settle(id, 0n, now);
+        return { ok: false, status: 503, error: "budget_unavailable", detail: "The service cannot account for its spending right now, so paid runs are off. The refused scenario costs nothing and still runs." };
       }
     }
     this.#rate.record(address, now);
@@ -242,10 +402,10 @@ export class LiveService {
     this.#records.set(id, record);
     this.#reserved.set(id, cap);
     this.#queue.push(id);
-    this.#save(record);
+    const shown = this.#save(record);
     const queue = this.#queueView(id);
     this.#kick();
-    return { ok: true, record, queue };
+    return { ok: true, record: shown, queue };
   }
 
   #kick(): void {
@@ -277,6 +437,13 @@ export class LiveService {
     }
   }
 
+  /** Ends the books of a run: the reservation is settled durably and its recovery state removed. */
+  #settle(id: string, spent: bigint): void {
+    this.#budget.settle(id, spent, this.#now());
+    this.#reserved.delete(id);
+    rmSync(path.join(this.#recoveryDir, `${id}.json`), { force: true });
+  }
+
   /** Ends a run that has not started anything: nothing was signed, its reservation is released durably. */
   #cancel(record: RunRecord): void {
     for (const step of record.steps) if (step.state === "pending" || step.state === "running") step.state = "skipped";
@@ -284,27 +451,25 @@ export class LiveService {
     record.state = "done";
     record.finishedAt = new Date(this.#now()).toISOString();
     record.result = { outcome: "failed", headline: "The run did not start: the service was stopping", reason: "service_stopping", paid: false, payment: "none" };
-    this.#budget.settle(record.id, 0n, this.#now());
-    this.#reserved.delete(record.id);
+    this.#settle(record.id, 0n);
     this.#publish(record);
   }
 
   /**
    * Stops taking and starting runs: new runs are refused, queued runs that have not started are cancelled (their
-   * reservations released on disk), and only a run that may already have paid is left to finish. `idle()` then
-   * resolves when that run is done.
+   * reservations released on disk), and a run in flight is cancelled at the latest immediately before its paid step.
+   * Only a run that has already reached that step is left to finish. `idle()` resolves when nothing is running.
    */
   stop(): void {
     if (this.#stopping) return;
     this.#stopping = true;
-    const keep = this.#current !== undefined && this.#currentStarted ? this.#current : undefined;
     for (const id of [...this.#queue]) {
-      if (id === keep || id === this.#current) continue;
+      if (id === this.#current) continue;
       const record = this.#records.get(id);
       if (record !== undefined && record.state !== "done") this.#cancel(record);
     }
-    // The current run, if it is still only waiting, is cancelled by its own loop when this wakes it.
     for (let index = this.#queue.length - 1; index >= 0; index -= 1) if (this.#queue[index] !== this.#current) this.#queue.splice(index, 1);
+    // The current run sees `#stopping` when it wakes from a pacing wait, or at the gate before its paid step.
     this.#wakeStop();
   }
 
@@ -318,16 +483,18 @@ export class LiveService {
   #note(line: string): void {
     try {
       mkdirSync(path.dirname(this.#config.usageFile), { recursive: true });
-      appendFileSync(this.#config.usageFile, `${Math.floor(this.#now() / 1000)} ${line}\n`);
+      appendFileSync(this.#config.usageFile, `${Math.floor(this.#now() / 1000)} ${line}\n`, { mode: 0o600 });
     } catch {
       // The pacing note is a guard for the next run; failing to write it does not change this one.
     }
   }
 
   /**
-   * Keeps the usage file small: once it is long, it is rewritten (temporary file, then rename) with only the lines
-   * that can still matter — quotes of the current and the previous clock minute, and sessions that were opened, not
-   * closed, and are younger than the Router's session deadline. Everything else can no longer change a pacing answer.
+   * Keeps the usage file small. This service is the file's ONLY writer (see live/DEPLOY.md: the launcher must use
+   * another file on the same host), so reading it, dropping what can no longer matter and replacing it cannot lose
+   * someone else's line. The replacement is written with the durable helper (temporary file, fsync, rename, fsync of
+   * the directory). Kept: quotes of the current and the previous clock minute, and sessions that were opened, not
+   * closed, and are younger than the Router's session deadline.
    */
   #compactUsage(): void {
     try {
@@ -349,17 +516,35 @@ export class LiveService {
       }
       for (const { at, line } of open.values()) if (at + (this.#config.pacing.sessionSeconds + 60) * 1000 > nowMs) kept.push(line);
       kept.sort((a, b) => Number(a.split(" ")[0]) - Number(b.split(" ")[0]));
-      const temp = `${this.#config.usageFile}.tmp-${process.pid}`;
-      writeFileSync(temp, kept.length === 0 ? "" : `${kept.join("\n")}\n`, { mode: 0o600 });
-      renameSync(temp, this.#config.usageFile);
+      writePrivate(this.#config.usageFile, kept.length === 0 ? "" : `${kept.join("\n")}\n`);
     } catch {
       // Compaction is housekeeping; the uncompacted file still gives the right pacing answer.
     }
   }
 
   #publish(record: RunRecord): void {
-    this.#save(record);
-    for (const listener of this.#subscribers.get(record.id) ?? []) listener(record);
+    const shown = this.#save(record);
+    for (const listener of this.#subscribers.get(record.id) ?? []) listener(shown);
+  }
+
+  /**
+   * The report page a tool wrote into private storage: checked, and only then copied into the public directory
+   * (temporary file, then rename, so a half-written page is never there). Answers the public path, or undefined.
+   */
+  #publishReport(id: string, privateFile: string): string | undefined {
+    try {
+      const html = readFileSync(privateFile, "utf8");
+      if (!this.#guard.clean(html)) {
+        this.#log("live: a report page was withheld by the output guard");
+        return undefined;
+      }
+      const dir = path.join(this.#runsDir, id);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writePrivate(path.join(dir, "report.html"), html);
+      return `/runs/${id}/report`;
+    } catch {
+      return undefined;
+    }
   }
 
   async #run(record: RunRecord): Promise<void> {
@@ -383,17 +568,18 @@ export class LiveService {
       }
       delete record.wait;
     }
-    // From here the run may pay: a stop request lets it finish.
-    this.#currentStarted = true;
 
     const root = privateDir(path.join(this.#workDir, record.id));
     const dirs: RunDirs = { root, requesterHome: path.join(root, "requester"), workerHome: path.join(root, "worker"), handoffDir: path.join(root, "handoff") };
-    const reportFile = path.join(this.#runsDir, record.id, "report.html");
+    // The tool writes its page here, in private storage; `#publishReport` decides whether a copy becomes public.
+    const privateReport = path.join(root, "report.html");
     record.state = "running";
     record.startedAt = new Date(this.#now()).toISOString();
     this.#publish(record);
 
     const session = `live:${record.id}`;
+    /** Whether this run noted a quote and an opened session in the usage file (only then is there something to close). */
+    let sessionNoted = false;
     // If the runner itself breaks, nothing is known: the whole reservation stays counted.
     let outcome: RunOutcome = { spent: reserved, session: paidScenario ? "held" : "none", payment: paidScenario ? "unknown" : "none" };
     try {
@@ -406,19 +592,38 @@ export class LiveService {
           onQuote: () => {
             this.#note("quote");
             this.#note(`open ${session}`);
+            sessionNoted = true;
           },
           sensitive: (value) => this.#guard.add(value),
+          // The gate before the step that may pay: the last point at which a stop cancels the run, and the point at
+          // which "the paid step has begun" is written down for a restart to find.
+          beforePaidStep: () => {
+            if (this.#stopping) return "service_stopping";
+            try {
+              this.#writeRecovery(path.join(this.#recoveryDir, `${record.id}.json`), { id: record.id, cap: reserved.toString(), paidStepBegun: true, at: new Date(this.#now()).toISOString() });
+            } catch {
+              return "recovery_state_not_writable";
+            }
+            this.#currentStarted = true;
+            return undefined;
+          },
+          publishReport: (file) => this.#publishReport(record.id, file),
         },
         record,
         api,
         dirs,
-        reportFile,
+        privateReport,
       );
     } finally {
       // A session that was never opened, or that ended with a proof, is free again; an unproven one is held by the Router until its deadline.
-      if (paidScenario && outcome.session !== "held") this.#note(`close ${session}`);
-      this.#budget.settle(record.id, outcome.spent, this.#now());
-      this.#reserved.delete(record.id);
+      if (sessionNoted && outcome.session !== "held") this.#note(`close ${session}`);
+      if (paidScenario) {
+        // A run whose payment status could not be established: keep what there is, privately, before the working files go.
+        if (outcome.payment === "unknown") this.#keepEvidence(record.id, { reason: record.result?.reason ?? "unexpected_error", reserved: reserved.toString(), countedAsSpent: outcome.spent.toString(), steps: record.steps.map((step) => ({ key: step.key, state: step.state })) });
+        // A run cancelled at the gate never tried to pay and says nothing about the health of the paid path.
+        if (this.#currentStarted) this.#countAmbiguity(outcome.payment === "unknown");
+      }
+      this.#settle(record.id, outcome.spent);
       // The private working files (the requester's call keys, the hand-off with the payment credential) are not kept.
       rmSync(root, { recursive: true, force: true });
       if ((record.state as RunRecord["state"]) !== "done") {
@@ -426,40 +631,22 @@ export class LiveService {
         record.finishedAt = new Date(this.#now()).toISOString();
         record.result = record.result ?? { outcome: "failed", headline: "The run did not finish", reason: "unexpected_error", paid: outcome.payment !== "none", payment: outcome.payment };
       }
-      // The report page was written by the requester's tool; it is checked like every other public text.
-      // A report whose record was withheld, or that the record does not name, is not kept either.
-      if (existsSync(reportFile)) {
-        let clean = false;
-        try {
-          clean = record.result?.reportPath !== undefined && this.#guard.clean(readFileSync(reportFile, "utf8"));
-        } catch {
-          clean = false;
-        }
-        if (!clean) {
-          rmSync(reportFile, { force: true });
-          if (record.result?.reportPath !== undefined) {
-            const { reportPath: _dropped, ...rest } = record.result;
-            record.result = rest;
-            this.#log("live: a report page was withheld by the output guard");
-          }
-        }
-      }
       this.#publish(record);
     }
   }
 
   get(id: string): { readonly record: RunRecord; readonly queue: QueueView } | undefined {
-    const record = isRunId(id) ? this.#records.get(id) : undefined;
+    const record = isRunId(id) ? this.#public.get(id) : undefined;
     return record === undefined ? undefined : { record, queue: this.#queueView(id) };
   }
 
   list(limit: number): RunRecord[] {
-    return [...this.#records.values()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, limit);
+    return [...this.#public.values()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, limit);
   }
 
-  /** The stored HTML report of a finished run, or undefined. */
+  /** The published HTML report of a run: only a page the stored public record names is ever served. */
   report(id: string): string | undefined {
-    if (!isRunId(id) || !this.#records.has(id)) return undefined;
+    if (!isRunId(id) || this.#public.get(id)?.result?.reportPath === undefined) return undefined;
     const file = path.join(this.#runsDir, id, "report.html");
     try {
       return existsSync(file) ? readFileSync(file, "utf8") : undefined;
@@ -468,12 +655,26 @@ export class LiveService {
     }
   }
 
-  status(): { readonly acceptingRuns: boolean; readonly paidRunsPossible: boolean; readonly remainingTodayAtomic: string; readonly dailyCapAtomic: string; readonly queued: number; readonly running: boolean; readonly apis: readonly { readonly key: string; readonly label: string; readonly url: string; readonly perCallMaxAtomic: string }[] } {
-    const budget = this.#budget.view(this.#now());
+  status(): {
+    readonly acceptingRuns: boolean;
+    readonly paidRunsPossible: boolean;
+    /** Why paid runs are off when that is not the budget being used up: a fixed code. */
+    readonly paidRunsOff?: string;
+    readonly remainingTodayAtomic: string;
+    readonly dailyCapAtomic: string;
+    readonly queued: number;
+    readonly running: boolean;
+    readonly apis: readonly { readonly key: string; readonly label: string; readonly url: string; readonly perCallMaxAtomic: string }[];
+  } {
+    const now = this.#now();
+    const budget = this.#budget.view(now);
+    const accepting = !this.#config.disabled && !this.#stopping;
+    const off = this.#paidOff(now);
     return {
-      acceptingRuns: !this.#config.disabled && !this.#stopping,
-      paidRunsPossible: !this.#config.disabled && !this.#stopping && budget.paidRunsPossible,
-      remainingTodayAtomic: budget.remainingToday,
+      acceptingRuns: accepting,
+      paidRunsPossible: accepting && off === undefined && budget.paidRunsPossible,
+      ...(off === undefined ? {} : { paidRunsOff: off.error }),
+      remainingTodayAtomic: off === undefined ? budget.remainingToday : "0",
       dailyCapAtomic: budget.dailyCap,
       queued: this.#queue.length - (this.#current === undefined ? 0 : 1),
       running: this.#current !== undefined,
