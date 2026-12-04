@@ -51,13 +51,23 @@ source demo/video/session.sh worker runtime/video-take-1 <env>
 
 右の端末は、**デモの変数を読み込んでいない新しいウインドウ**で開く。`session.sh worker` が `<env>` から取り出すのは zkTLS の lab の変数 3 つだけで、Router の認証情報と支払いの鍵は取り出さない（すでにその端末に入っている変数を消すことはしない）。worker のプロセス自体は `env -i` で起動され、受け取るのは `PATH`・`HOME`・worker の作業場所・受け渡しのディレクトリ・lab の変数だけ。
 
-別の API（自前の Provider など）を映すときは、`DEMO_PROFILE`・`DEMO_API_HOST`・`DEMO_API_PATH`・`DEMO_UPSTREAM_PAY_TO` を export するファイルを作り、requester の行の 4 番目の引数に渡す。
+別の API（自前の Provider など）を映すときは、`DEMO_PROFILE`・`DEMO_API_HOST`・`DEMO_API_PATH`・`DEMO_UPSTREAM_PAY_TO` を export するファイルを作り、requester の行の 4 番目の引数に渡す。自前の Provider の場合の中身（秘密の値は無い。`runtime/` の下に置けば Git の対象外）:
+
+```sh
+export DEMO_PROFILE=priv-a-x402-get
+export DEMO_API_HOST=provider-x402-base.subethalabs.com
+export DEMO_API_PATH=/v1/eth/snapshot
+export DEMO_UPSTREAM_PAY_TO=0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1
+```
+
+`DEMO_PROFILE` の値は Router の記録からの推定で、この手順ではまだ流していない。違っていれば Router が署名の前に断り、支払いは起きない。
 
 ### 動作の確認
 
 - ローカルの Router が動いていること（`curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8510/health` が `401` を返せば起動している）。
 - requester の test ウォレットに、1 テイクぶんの test USDC があること（下の表）。
 - 支払いの範囲を [REHEARSAL.md](REHEARSAL.md) に書き足してから始める。
+- 本番の録画の直前に、録画なしで 1 テイク流す。受信の決済は第三者の facilitator を通るので、そこが止まっていると `plan-call` が通らない。
 
 | 映す API | 1 回の呼び出し | 1 テイク（2 回） | mandate の値 |
 |---|---|---|---|

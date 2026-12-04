@@ -46,6 +46,10 @@ Also measured, read-only: `curl https://router.subethalabs.com/x402/v1/handover`
 
 Every terminal scene finishes on screen well inside the time its narration takes (the longest wait is about 4.5 s; the shortest narration of a paid scene is about 13 s). So the voice decides the length of every scene, no wait needs cutting, and nothing needs speeding up. The planned total is 3:35 at the author's measured reading pace.
 
+## Take 2 — scope note (written before the take)
+
+Second of the three takes in the scope above, against the own provider `GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot`: at most 2 paid calls of 0.011 test USDC each (API price 0.01 + Router fee 0.001), mandate caps 11000 per call and 30000 in total. Paid by the requester's test wallet to the local demo Router; the Router pays the provider's recipient `0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1`.
+
 ## Not rehearsed yet
 
 - The own provider (`provider-x402-base.subethalabs.com/v1/eth/snapshot`) with these commands, including the worker that skips the API. Its verified call is on record from the launcher (`evidence/testnet-own-provider-20261204T051146Z.json`).
