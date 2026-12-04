@@ -180,7 +180,8 @@ export async function startGatewayDouble(options: {
         };
         double.executions.set(req.paymentId, { ...created, ...(req.slotId === undefined ? {} : { slotId: req.slotId }) });
         if (step === "drop_after_admit") return request.socket.destroy();
-        return send(response, 200, view(req.paymentId));
+        // The real gateway answers a new admission 202 (witness/src/gateway.ts) and a matching retry 200.
+        return send(response, 202, view(req.paymentId));
       }
 
       const match = /^\/v1\/executions\/([^/]+)$/.exec(url.pathname);

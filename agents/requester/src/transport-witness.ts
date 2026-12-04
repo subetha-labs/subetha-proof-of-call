@@ -248,7 +248,8 @@ export class WitnessTransport implements RequesterTransport {
         updateExecution(this.#callDir(call), { lastState: "unknown" }, this.#now);
         return { outcome: "unknown" };
       }
-      if (answer.status === 200 || answer.status === 201) {
+      // The gateway answers a new admission 202 and a matching retry 200 (witness/src/gateway.ts).
+      if (answer.status === 200 || answer.status === 201 || answer.status === 202) {
         const view = this.#boundView(answer.body, call, record);
         if (view === undefined) {
           updateExecution(this.#callDir(call), { lastState: "unknown:view_unbound" }, this.#now);
