@@ -323,6 +323,14 @@ describe("the quote rule", () => {
     const wide = `{"note":"planted 9999 price","v":[${Array.from({ length: 600 }, (_, index) => index + 10).join(",")}]}`;
     expect(readJsonValues(wide)).toEqual({ kind: "too_complex" });
     expect(quotedAt(wide, "9999")).toEqual([]);
+    // The count limit is exact: 512 values are read, the 513th is not taken (wherever it stands, whatever its kind).
+    const values = (count: number): string => `[${Array.from({ length: count }, (_, index) => index + 10).join(",")}]`;
+    const atLimit = readJsonValues(values(512));
+    expect(atLimit.kind === "json" && atLimit.leaves.length).toBe(512);
+    expect(readJsonValues(values(513))).toEqual({ kind: "too_complex" });
+    expect(readJsonValues(`{"v":${values(512)},"last":"planted 9999 price"}`)).toEqual({ kind: "too_complex" });
+    // Containers after the last allowed value add no value and are still read.
+    expect(readJsonValues(`{"v":${values(512)},"empty":{},"none":[]}`).kind).toBe("json");
     const calls = [{ callNumber: 1, api: { method: "GET" as const, host: "api.example.com", port: 443 as const, path: "/v1/eth/snapshot" }, paymentId: "pay-1", total: "11000", verified: true, unverifiedReason: null, response: Buffer.from(deep) }];
     const answer = { version: "subetha-agent-answer-v1" as const, taskId: "task-1", answer: "The price is 9999.", claims: [{ text: "The price is 9999", callNumber: 1, quote: "9999" }] };
     const verdict = decideTaskVerdict({ mandate, ledger: [], calls, answer });

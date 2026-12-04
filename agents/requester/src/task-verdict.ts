@@ -120,8 +120,17 @@ export function readJsonValues(text: string): JsonRead {
       return undefined;
     }
   };
+  /** Takes one scalar value. The count limit is exact: the value after the last allowed one is refused, not taken. */
+  const leaf = (path: string, value: string): boolean => {
+    if (leaves.length >= MAX_JSON_LEAVES) {
+      overLimit = true;
+      return false;
+    }
+    leaves.push({ path, text: value });
+    return true;
+  };
   const value = (path: string, depth: number): boolean => {
-    if (depth > MAX_JSON_DEPTH || leaves.length > MAX_JSON_LEAVES) {
+    if (depth > MAX_JSON_DEPTH) {
       overLimit = true;
       return false;
     }
@@ -160,14 +169,12 @@ export function readJsonValues(text: string): JsonRead {
     if (char === '"') {
       const parsed = string();
       if (parsed === undefined) return false;
-      leaves.push({ path, text: parsed });
-      return true;
+      return leaf(path, parsed);
     }
     const scalar = /^(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)/.exec(text.slice(at, at + 64));
     if (scalar === null) return false;
     at += scalar[0].length;
-    leaves.push({ path, text: scalar[0] });
-    return true;
+    return leaf(path, scalar[0]);
   };
   const whole = value("", 0);
   // The limit decides before anything else: a document the reader gave up on is never "not JSON".
