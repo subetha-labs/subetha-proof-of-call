@@ -90,9 +90,9 @@ const connection = (): WorkerConnection => ({
 
 /** The gateway double's facts read, over every task home of the core (the witness would read them from the Router). */
 function factsFrom(paymentId: string) {
-  if (!existsSync(baseDir)) return undefined;
-  for (const task of readdirSync(baseDir)) {
-    const calls = path.join(baseDir, task, "requester-home", "calls");
+  const homes = [world.home, ...(existsSync(baseDir) ? readdirSync(baseDir).map((task) => path.join(baseDir, task, "requester-home")) : [])];
+  for (const home of homes) {
+    const calls = path.join(home, "calls");
     if (!existsSync(calls)) continue;
     for (const entry of readdirSync(calls)) {
       const call = readJson(path.join(calls, entry, "call.json")) as Record<string, unknown> | undefined;
@@ -296,6 +296,61 @@ describe("toolkit MCP server: hiring by ENS name", () => {
     expect(resumed.ok && resumed.ended).toBe("done");
     expect(world.router.counts.purchase).toBe(1);
     expect(resolutions).toBe(before);
+  });
+
+  describe("stop points of a hire (world's own home, through the seam)", () => {
+    const API = { id: PROVIDER.id, description: PROVIDER.description, target: { method: "GET" as const, host: PROVIDER.host, path: PROVIDER.path } };
+    const runIn = async (hooks: { shouldStop?: () => boolean; beforeCall?: () => Promise<void> }) => {
+      const seam = seamOf();
+      const resolved = await seam.resolve(NAME);
+      if (!resolved.ok) throw new Error(resolved.reason);
+      return seam.run({ home: world.home, handoffDir: world.handoff, trust: "lab-fixture-ca", worker: (readHire(world.home)?.worker as never) ?? resolved.worker, instruction: "Report the ETH reference price.", apis: [API], ...hooks });
+    };
+    const notEnded = (): void => {
+      expect((readJson(path.join(world.home, "hire-input.json")) as Record<string, unknown>)["ended"]).toBeUndefined();
+      expect(existsSync(path.join(world.home, "hire.lock"))).toBe(false);
+    };
+
+    it("a stop asked during the quote pacing plans nothing; the resumed hire plans that request then", async () => {
+      current = snapshotOf(hostWorker("a"));
+      let stop = false;
+      let paced = 0;
+      const stopped = await runIn({ shouldStop: () => stop, beforeCall: async () => {
+        paced += 1;
+        stop = true;
+      } });
+      expect(stopped).toEqual({ ok: false, reason: "requester_stopping" });
+      expect(paced).toBe(1);
+      expect(world.router.counts.quote).toBe(0);
+      expect(readHire(world.home)?.seqs.map((entry) => entry.history[entry.history.length - 1]?.state)).toEqual(["planning"]);
+      notEnded();
+      const resumed = await runIn({ beforeCall: async () => void (paced += 1) });
+      expect(resumed.ok && resumed.ended).toBe("done");
+      expect(paced).toBe(2);
+      expect(world.router.counts.purchase).toBe(1);
+    });
+
+    it("a stop asked once a call is reserved: that call is paid, verified and supplied first; nothing is bought twice", async () => {
+      current = snapshotOf(hostWorker("a"));
+      let stop = false;
+      const quote = world.router.privateQuote.bind(world.router);
+      world.router.privateQuote = async (input) => {
+        stop = true;
+        return quote(input);
+      };
+      const stopped = await runIn({ shouldStop: () => stop });
+      world.router.privateQuote = quote;
+      expect(stopped).toEqual({ ok: false, reason: "requester_stopping" });
+      expect(world.router.counts.purchase).toBe(1);
+      expect(readHire(world.home)?.seqs[0]?.history.map((state) => state.state)).toEqual(["received", "planning", "call_ended", "supplying", "supplied"]);
+      expect(readHire(world.home)?.supplied[0]).toMatchObject({ outcome: "verified", callNumber: 1 });
+      expect(readHire(world.home)?.result).toBeUndefined();
+      notEnded();
+      const resumed = await runIn({});
+      expect(resumed.ok && resumed.ended).toBe("done");
+      expect(resumed.ok && resumed.verdict?.worker).toMatchObject({ acceptanceValid: true, answerSignatureValid: true });
+      expect(world.router.counts.purchase).toBe(1);
+    });
   });
 
   it("ENS hires share the requester's quote pacing", async () => {
