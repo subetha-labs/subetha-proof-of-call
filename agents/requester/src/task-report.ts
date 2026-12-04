@@ -47,9 +47,12 @@ export function readTrace(handoffDir: string): string[] {
 }
 
 const CLAIM_TEXT: Readonly<Record<ClaimStatus, string>> = {
-  backed: "Backed by a proven response",
+  backed: "The quote matched a proven response",
   call_unknown: "Not backed: the requester paid for no such call",
   call_not_verified: "Not backed: that call was not verified",
+  quote_too_weak: "Not backed: the quote is too short or too common to point at one value",
+  response_not_json: "Not backed: the response is not JSON, and only a whole JSON value can back a quote",
+  response_too_complex: "Not backed: the response is too deeply nested or too large to be read value by value",
   quote_not_in_response: "Not backed: the quoted value is not in the response the requester decrypted",
   quote_not_in_claim: "Not backed: the claim does not contain the value it quotes",
 };
@@ -84,7 +87,10 @@ const TASK_STYLE = `
 .history td{padding:12px 12px 12px 0;border-top:1px solid #e6e9ee;vertical-align:top}
 .trace{font-size:16px;color:#3a4350;margin:0;padding-left:22px}
 .grade{font-size:26px;font-weight:700;margin:0 0 6px}
-.grade.full{color:#1f7a3d}.grade.partial{color:#8a5a00}.grade.none{color:#b42318}
+.grade.all_matched{color:#1f7a3d}.grade.some_matched{color:#8a5a00}.grade.none_matched{color:#b42318}
+.limits{border:2px solid #8a5a00;background:#fdf3dc;border-radius:10px;padding:14px 18px;margin:14px 0}
+.limits p{margin:0 0 6px}.limits ul{margin:0;padding-left:22px}
+.unchecked li{margin:0 0 6px}
 `;
 
 export function renderTaskReport(input: TaskReportInput): string {
@@ -96,7 +102,20 @@ export function renderTaskReport(input: TaskReportInput): string {
     return units === undefined ? `${e(atomic)} <span class="dim">(smallest unit)</span>` : `${e(units)} test USDC`;
   };
   const summary = verdict.summary;
-  const grade = summary.grounding === "full" ? "Every claim is backed by a proven API response" : summary.grounding === "partial" ? "Some of the answer is backed by proven API responses" : "Nothing in the answer is backed by a proven API response";
+  // The headline speaks about the submitted quotes only. It never says the answer is right or complete.
+  const grade =
+    summary.quotes === "all_matched"
+      ? `All ${summary.claims} submitted ${summary.claims === 1 ? "quote" : "quotes"} matched proven API responses`
+      : summary.quotes === "some_matched"
+        ? `${summary.backedClaims} of ${summary.claims} submitted quotes matched proven API responses`
+        : summary.claims === 0
+          ? "The worker submitted no quote: nothing in the answer was compared with a proven API response"
+          : "None of the submitted quotes matched a proven API response";
+  const limits = `<div class="limits"><p><strong>Not checked:</strong></p><ul>${verdict.notChecked.map((line) => `<li>${e(line)}</li>`).join("")}</ul></div>`;
+  const unchecked =
+    !verdict.answer.present || verdict.uncheckedSentences.length === 0
+      ? ""
+      : `<h4>Sentences of the answer with no matched quote</h4><ul class="unchecked">${verdict.uncheckedSentences.map((sentence) => `<li><span class="badge warn">NOT CHECKED</span> ${e(sentence)}</li>`).join("")}</ul>`;
   const claims =
     verdict.claims.length === 0
       ? '<p class="dim">The worker listed no claim.</p>'
@@ -104,7 +123,7 @@ export function renderTaskReport(input: TaskReportInput): string {
           .map((claim) => {
             const ok = claim.status === "backed";
             const where = ok ? ` at <code>${claim.where.map(e).join("</code>, <code>")}</code>` : "";
-            return `<tr><td class="mark"><span class="badge ${ok ? "pass" : "fail"}">${ok ? "BACKED" : "NOT BACKED"}</span></td><td>${e(claim.text)}<br><span class="dim">${e(CLAIM_TEXT[claim.status])}. Quoted value <code>${e(claim.quote)}</code>, call ${e(claim.callNumber)}${where}.</span></td></tr>`;
+            return `<tr><td class="mark"><span class="badge ${ok ? "pass" : "fail"}">${ok ? "QUOTE MATCHED" : "NOT BACKED"}</span></td><td>${e(claim.text)}<br><span class="dim">${e(CLAIM_TEXT[claim.status])}. Quoted value <code>${e(claim.quote)}</code>, call ${e(claim.callNumber)}${where}.</span></td></tr>`;
           })
           .join("")}</table>`;
   const numbers = verdict.unbackedNumbers.length === 0 ? "" : `<p><span class="badge warn">CHECK</span> Numbers written in the answer that appear in no proven response: ${verdict.unbackedNumbers.map((value) => `<code>${e(value)}</code>`).join(", ")}.</p>`;
@@ -150,15 +169,17 @@ export function renderTaskReport(input: TaskReportInput): string {
 </table>
 </div>
 
-<h2>The answer, and what backs it</h2>
-<div class="card ${summary.grounding === "full" ? "ok" : summary.grounding === "partial" ? "refused" : "bad"}">
-<p class="grade ${summary.grounding}">${e(grade)}</p>
-<p class="dim">${e(summary.backedClaims)} of ${e(summary.claims)} ${summary.claims === 1 ? "claim" : "claims"} backed; ${e(summary.verifiedCalls)} of ${e(summary.paidCalls)} paid ${summary.paidCalls === 1 ? "call" : "calls"} verified.</p>
-<h4>The worker's answer (its own words)</h4>
+<h2>The answer, and which of its quotes matched</h2>
+<div class="card ${summary.quotes === "all_matched" ? "ok" : summary.quotes === "some_matched" ? "refused" : "bad"}">
+<p class="grade ${summary.quotes}">${e(grade)}</p>
+<p class="dim">${e(summary.backedClaims)} of ${e(summary.claims)} submitted ${summary.claims === 1 ? "quote" : "quotes"} matched; ${e(summary.verifiedCalls)} of ${e(summary.paidCalls)} paid ${summary.paidCalls === 1 ? "call" : "calls"} verified; ${e(summary.uncheckedSentences)} ${summary.uncheckedSentences === 1 ? "sentence" : "sentences"} of the answer with no matched quote.</p>
+${limits}
+<h4>The worker's answer (its own words, not checked as a text)</h4>
 <p class="answer">${verdict.answer.present ? e(verdict.answer.text) : '<span class="dim">The worker returned no readable answer.</span>'}</p>
-<h4>Claims checked by the requester</h4>
+<h4>Quotes the requester compared with the proven responses</h4>
 ${claims}
 ${numbers}
+${unchecked}
 </div>
 
 <h2>API calls the requester paid for</h2>
@@ -178,7 +199,7 @@ ${refusals}
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified call</strong>: the API was called with the payment credential issued for that purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p><strong>Backed claim</strong>: the value the claim quotes is a whole value of the response the requester decrypted for a verified call, and the claim contains it. It shows where the value came from. It does not show that the worker's reasoning or wording is right.</p>
+<p><strong>Matched quote</strong>: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It shows where that value came from. It does not show that the claim is true, that the answer's other sentences are true, or that the worker's reasoning is right.</p>
 <p><strong>Complete history</strong>: every call paid through this mandate is listed, whatever the worker says. Requests the worker may have made elsewhere on its own are outside this record.</p>
 <p>These are statements to a requester who trusts the Router. The full list of what a task verdict does not say is saved with it (<code>nonClaims</code>).</p>
 </div>

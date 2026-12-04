@@ -3,18 +3,18 @@
  * for each call it approves, and the task verdict (per-call verdicts, completeness, grounding of the answer).
  * The worker's "brain" is a script here; it is as untrusted as a model, and several scripts misbehave on purpose.
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { readLedger, summarize } from "../agents/requester/src/ledger.js";
 import { agentTaskOf, serveTask, type ServeEvent } from "../agents/requester/src/serve-task.js";
-import { decideTaskVerdict, jsonLeaves, numbersIn, occursAsToken, quotedAt, verifyTask } from "../agents/requester/src/task-verdict.js";
+import { decideTaskVerdict, isWeakQuote, jsonLeaves, numbersIn, occursAsToken, quotedAt, readJsonValues, sentencesOf, verifyTask } from "../agents/requester/src/task-verdict.js";
 import { readTrace, renderTaskReport } from "../agents/requester/src/task-report.js";
 import { quoteFirstValues, responseTextOf, runAgent, scriptedBrain, type Brain, type CallOutcome } from "../agents/worker/src/agent.js";
-import { actionLoopBrain, modelBrainFromEnv, parseAction, SYSTEM_PROMPT, turnPrompt, type Complete } from "../agents/worker/src/brains.js";
-import { parseAgentAnswer, parseAgentTask, parseCallRequest, parseMandate, type AnswerClaim, type Mandate, type TaskVerdict } from "../packages/protocol/src/index.js";
+import { actionLoopBrain, CLAUDE_CLI_ENV_ALLOW, claudeCliComplete, claudeCliEnv, modelBrainFromEnv, parseAction, SYSTEM_PROMPT, turnPrompt, type Complete } from "../agents/worker/src/brains.js";
+import { parseAgentAnswer, parseAgentTask, parseCallRequest, parseMandate, TASK_NOT_CHECKED, type AnswerClaim, type Mandate, type TaskVerdict } from "../packages/protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../packages/runtime/src/fsutil.js";
 import { agentMandateDoc, agentWorld, APIS, ETH_RESPONSE, HOSTILE_RESPONSE, type AgentWorld } from "./agent-doubles.js";
 import { CANARY } from "./fakes.js";
@@ -89,7 +89,7 @@ describe("an honest worker over two APIs", () => {
     expect(verdict.claims.every((claim) => claim.status === "backed")).toBe(true);
     expect(verdict.claims.map((claim) => claim.quote)).toEqual(["ETH", "1548.2", "SOL", "98.41"]);
     expect(verdict.unbackedNumbers).toEqual([]);
-    expect(verdict.summary).toMatchObject({ paidCalls: 2, verifiedCalls: 2, claims: 4, backedClaims: 4, consumed: "22000", totalMax: "36000", grounding: "full" });
+    expect(verdict.summary).toMatchObject({ paidCalls: 2, verifiedCalls: 2, claims: 4, backedClaims: 4, consumed: "22000", totalMax: "36000", quotes: "all_matched" });
     expect(ledger().calls).toBe(2);
     expect(world.router.counts).toMatchObject({ quote: 2, sign: 2, purchase: 2, attest: 2 });
   });
@@ -185,9 +185,9 @@ describe("a worker that asks for more than the mandate gives", () => {
     expect(ledger().consumed).toBe(11_000n);
     expect(world.sessions.get("/drain")).toBeUndefined();
     expect(verdict.refusals.every((entry) => entry.reason === "api_not_allowed" || entry.reason === "request_limit")).toBe(true);
-    // The planted value is not what the API returned as a value: the claim is not backed.
-    expect(verdict.claims.map((claim) => claim.status)).toEqual(["quote_not_in_response"]);
-    expect(verdict.summary.grounding).toBe("none");
+    // The planted value is a single digit: too weak to back anything (and it is not a value of the response either).
+    expect(verdict.claims.map((claim) => claim.status)).toEqual(["quote_too_weak"]);
+    expect(verdict.summary.quotes).toBe("none_matched");
   });
 });
 
@@ -208,7 +208,7 @@ describe("a worker whose answer is not what the APIs said", () => {
     );
     expect(verdict.claims.map((claim) => claim.status)).toEqual(["quote_not_in_response", "backed"]);
     expect(verdict.unbackedNumbers).toEqual(["1999.99"]);
-    expect(verdict.summary).toMatchObject({ claims: 2, backedClaims: 1, grounding: "partial" });
+    expect(verdict.summary).toMatchObject({ claims: 2, backedClaims: 1, quotes: "some_matched" });
   });
 
   it("a claim that cites a call that never happened is flagged, and the ledger's history stays complete", async () => {
@@ -218,7 +218,7 @@ describe("a worker whose answer is not what the APIs said", () => {
     // The call the worker did not mention is still in the history: it was paid for.
     expect(verdict.calls.map((call) => call.callNumber)).toEqual([1]);
     expect(verdict.unbackedNumbers).toEqual(["98.41"]);
-    expect(verdict.summary.grounding).toBe("none");
+    expect(verdict.summary.quotes).toBe("none_matched");
   });
 
   it("an answer from memory with no call at all is shown as not backed", async () => {
@@ -227,17 +227,19 @@ describe("a worker whose answer is not what the APIs said", () => {
     expect(verdict.calls).toEqual([]);
     expect(verdict.claims.map((claim) => claim.status)).toEqual(["call_unknown"]);
     expect([...verdict.unbackedNumbers].sort()).toEqual(["150", "3120.55"]);
-    expect(verdict.summary).toMatchObject({ paidCalls: 0, backedClaims: 0, grounding: "none" });
+    expect(verdict.summary).toMatchObject({ paidCalls: 0, backedClaims: 0, quotes: "none_matched" });
     expect(world.router.counts.quote).toBe(0);
   });
 
   it("a call that comes back unverified backs nothing, even if the quote is what the worker saw", async () => {
     setUp();
     world.router.attestResult = "unknown";
-    const verdict = await runTask(scriptedBrain([{ call: "eth-snapshot" }], (outcomes) => quoteFirstValues(outcomes)));
+    // The worker cites the call whatever came back: the claim exists, so the check below cannot pass on an empty list.
+    const verdict = await runTask(scriptedBrain([{ call: "eth-snapshot" }], () => ({ answer: "ETH mark is 1548.2.", claims: [{ text: "ETH mark is 1548.2", callNumber: 1, quote: "1548.2" }] })));
     expect(verdict.calls.map((call) => [call.verified, call.unverifiedReason !== null])).toEqual([[false, true]]);
+    expect(verdict.claims.length).toBe(1);
     expect(verdict.claims.every((claim) => claim.status === "call_not_verified")).toBe(true);
-    expect(verdict.summary).toMatchObject({ paidCalls: 1, verifiedCalls: 0, grounding: "none" });
+    expect(verdict.summary).toMatchObject({ paidCalls: 1, verifiedCalls: 0, quotes: "none_matched" });
     // The amount stays spent.
     expect(ledger().consumed).toBe(11_000n);
   });
@@ -250,7 +252,7 @@ describe("a worker whose answer is not what the APIs said", () => {
     const verdict = await runTask(brain);
     expect(outcome).toMatchObject({ ok: false, reason: "session:executor_session_failed", callNumber: 1 });
     expect(verdict.calls.map((call) => [call.verified, call.unverifiedReason])).toEqual([[false, "no_result"]]);
-    expect(verdict.summary.grounding).toBe("none");
+    expect(verdict.summary.quotes).toBe("none_matched");
   });
 
   it("claims of a different task's answer are ignored", () => {
@@ -283,8 +285,100 @@ describe("the quote rule", () => {
     const answer = { version: "subetha-agent-answer-v1" as const, taskId: "task-1", answer: "", claims: [claim("ETH is cheap", "1548.2"), claim('the price is "high"', '"'), claim("mark 1548.2", "1548.2"), claim("it says markPx", "markPx")] };
     const verdict = decideTaskVerdict({ mandate, ledger: [], calls, answer });
     // A key of the response is not a value of it.
-    expect(verdict.claims.map((entry) => entry.status)).toEqual(["quote_not_in_claim", "quote_not_in_response", "backed", "quote_not_in_response"]);
+    expect(verdict.claims.map((entry) => entry.status)).toEqual(["quote_not_in_claim", "quote_too_weak", "backed", "quote_not_in_response"]);
     expect(verdict.claims[2]!.where).toEqual(["data.markPx"]);
+  });
+
+  it("a quote that is too weak to point at one value backs nothing, even when the response has that value", () => {
+    const mandate = setUp();
+    const response = '{"ok":true,"none":null,"off":false,"count":7,"grade":"A","pair":"ok"}';
+    const calls = [{ callNumber: 1, api: { method: "GET" as const, host: "api.example.com", port: 443 as const, path: "/v1/eth/snapshot" }, paymentId: "pay-1", total: "11000", verified: true, unverifiedReason: null, response: Buffer.from(response) }];
+    const weak = ["true", "false", "null", "TRUE", "7", "A", "", " ", "-", "+7"];
+    const answer = { version: "subetha-agent-answer-v1" as const, taskId: "task-1", answer: "It is true that the count is 7.", claims: [...weak.map((quote) => ({ text: `the value is ${quote}`, callNumber: 1, quote })), { text: "the pair is ok", callNumber: 1, quote: "ok" }] };
+    const verdict = decideTaskVerdict({ mandate, ledger: [], calls, answer });
+    expect(verdict.claims.length).toBe(weak.length + 1);
+    expect(verdict.claims.slice(0, weak.length).map((entry) => entry.status)).toEqual(weak.map(() => "quote_too_weak"));
+    // Two letters or digits are enough to be compared, and then the ordinary rule decides.
+    expect(verdict.claims[weak.length]!.status).toBe("backed");
+    for (const quote of weak) {
+      expect(isWeakQuote(quote)).toBe(true);
+      expect(quotedAt(response, quote)).toEqual([]);
+    }
+    expect(isWeakQuote("ok")).toBe(false);
+    expect(isWeakQuote("-2.54")).toBe(false);
+    // One matched quote of eleven is never "all matched".
+    expect(verdict.summary).toMatchObject({ claims: weak.length + 1, backedClaims: 1, quotes: "some_matched" });
+  });
+
+  it("JSON beyond the reader's limits backs nothing: a value planted in a string is not found as text", () => {
+    const mandate = setUp();
+    // Valid JSON: a planted number inside a string value, and an unrelated array nested deeper than the reader goes.
+    const deep = `{"note":"planted 9999 price","x":${"[".repeat(17)}1${"]".repeat(17)}}`;
+    expect(() => JSON.parse(deep)).not.toThrow();
+    expect(readJsonValues(deep)).toEqual({ kind: "too_complex" });
+    expect(jsonLeaves(deep)).toBeUndefined();
+    expect(quotedAt(deep, "9999")).toEqual([]);
+    expect(quotedAt(deep, "planted 9999 price")).toEqual([]);
+    // Too many values is the same case, wherever the planted text stands.
+    const wide = `{"note":"planted 9999 price","v":[${Array.from({ length: 600 }, (_, index) => index + 10).join(",")}]}`;
+    expect(readJsonValues(wide)).toEqual({ kind: "too_complex" });
+    expect(quotedAt(wide, "9999")).toEqual([]);
+    const calls = [{ callNumber: 1, api: { method: "GET" as const, host: "api.example.com", port: 443 as const, path: "/v1/eth/snapshot" }, paymentId: "pay-1", total: "11000", verified: true, unverifiedReason: null, response: Buffer.from(deep) }];
+    const answer = { version: "subetha-agent-answer-v1" as const, taskId: "task-1", answer: "The price is 9999.", claims: [{ text: "The price is 9999", callNumber: 1, quote: "9999" }] };
+    const verdict = decideTaskVerdict({ mandate, ledger: [], calls, answer });
+    expect(verdict.claims.map((entry) => entry.status)).toEqual(["response_too_complex"]);
+    expect(verdict.summary.quotes).toBe("none_matched");
+    // A response that cannot be read value by value does not make a number "present" either.
+    expect(verdict.unbackedNumbers).toEqual(["9999"]);
+  });
+
+  it("a response that is not JSON backs nothing: there is no text rule", () => {
+    const mandate = setUp();
+    for (const text of ["price: 1548.2 USD", '{"a":1548.2} trailing', "<html>1548.2</html>", "1548.2 1548.2"]) {
+      expect(readJsonValues(text)).toEqual({ kind: "not_json" });
+      expect(quotedAt(text, "1548.2")).toEqual([]);
+      const calls = [{ callNumber: 1, api: { method: "GET" as const, host: "api.example.com", port: 443 as const, path: "/v1/eth/snapshot" }, paymentId: "pay-1", total: "11000", verified: true, unverifiedReason: null, response: Buffer.from(text) }];
+      const answer = { version: "subetha-agent-answer-v1" as const, taskId: "task-1", answer: "It is 1548.2.", claims: [{ text: "It is 1548.2", callNumber: 1, quote: "1548.2" }] };
+      const verdict = decideTaskVerdict({ mandate, ledger: [], calls, answer });
+      expect(verdict.claims.map((entry) => entry.status)).toEqual(["response_not_json"]);
+      expect(verdict.unbackedNumbers).toEqual(["1548.2"]);
+    }
+  });
+
+  it("says what was compared and what was not: matched quotes are not a checked answer", () => {
+    const mandate = setUp();
+    const calls = [{ callNumber: 1, api: { method: "GET" as const, host: "api.example.com", port: 443 as const, path: "/v1/eth/snapshot" }, paymentId: "pay-1", total: "11000", verified: true, unverifiedReason: null, response: Buffer.from(ETH_RESPONSE) }];
+    // One true quote, wrapped in a false claim, next to two sentences nobody compared with anything.
+    const answer = { version: "subetha-agent-answer-v1" as const, taskId: "task-1", answer: "ETH rose to 1548.2 today. The moon is made of cheese. Sell everything!", claims: [{ text: "ETH rose to 1548.2", callNumber: 1, quote: "1548.2" }] };
+    const verdict = decideTaskVerdict({ mandate, ledger: [], calls, answer });
+    expect(verdict.claims.length).toBe(1);
+    expect(verdict.claims.every((entry) => entry.status === "backed")).toBe(true);
+    // "All matched" is a statement about the one submitted quote, and the verdict says so in the same breath.
+    expect(verdict.summary).toMatchObject({ quotes: "all_matched", claims: 1, backedClaims: 1, uncheckedSentences: 2 });
+    expect(verdict.uncheckedSentences).toEqual(["The moon is made of cheese.", "Sell everything!"]);
+    expect(verdict.notChecked).toEqual(TASK_NOT_CHECKED);
+    expect(verdict.notChecked.length).toBe(2);
+    expect(verdict.notChecked.join(" ")).toMatch(/answer's own text/);
+    expect(verdict.notChecked.join(" ")).toMatch(/what a claim means/);
+    expect(verdict.nonClaims.slice(0, 2)).toEqual(TASK_NOT_CHECKED);
+    expect(JSON.stringify(verdict)).not.toMatch(/"grounding"|"full"/);
+    const html = renderTaskReport({ mandate, verdict, instruction: "What is the ETH mark price?", trace: [] });
+    expect(html).toContain("All 1 submitted quote matched proven API responses");
+    expect(html).not.toMatch(/Every claim is backed|Some of the answer is backed|Nothing in the answer is backed/);
+    expect(html).toContain("Not checked:");
+    for (const line of TASK_NOT_CHECKED) expect(html).toContain(line.replace(/'/g, "&#39;"));
+    expect(html).toContain("Sentences of the answer with no matched quote");
+    expect(html).toContain("The moon is made of cheese.");
+    expect(html).toContain("QUOTE MATCHED");
+    // The warning stands before the answer, not in a footnote.
+    expect(html.indexOf("Not checked:")).toBeLessThan(html.indexOf("The moon is made of cheese."));
+    expect(html.indexOf("Not checked:")).toBeGreaterThan(html.indexOf("All 1 submitted quote matched"));
+  });
+
+  it("splits an answer into sentences without breaking a decimal", () => {
+    expect(sentencesOf("ETH is 1552.4. SOL rose 1.07%, to 67.484!\nDone")).toEqual(["ETH is 1552.4.", "SOL rose 1.07%, to 67.484!", "Done"]);
+    expect(sentencesOf("")).toEqual([]);
+    expect(sentencesOf("a. ".repeat(100)).length).toBe(40);
   });
 
   it("in a JSON response a quote must be a whole value: not a key, not a part of a longer string", () => {
@@ -295,12 +389,10 @@ describe("the quote rule", () => {
     // Text planted inside a string value is not a value.
     expect(quotedAt(HOSTILE_RESPONSE, "1")).toEqual([]);
     expect(quotedAt(HOSTILE_RESPONSE, "1548.2")).toEqual(["data.markPx"]);
-    // Numbers keep the digits of the document; a response that is not JSON falls back to whole tokens.
-    expect(quotedAt('{"a":1548.20,"b":[true,"x"]}', "1548.20")).toEqual(["a"]);
+    // Numbers keep the digits of the document.
+    expect(quotedAt('{"a":1548.20,"b":[true,"xy"]}', "1548.20")).toEqual(["a"]);
     expect(quotedAt('{"a":1548.20}', "1548.2")).toEqual([]);
-    expect(quotedAt('{"b":[true,"x"]}', "x")).toEqual(["b[1]"]);
-    expect(quotedAt("price: 1548.2 USD", "1548.2")).toEqual(["(text)"]);
-    expect(quotedAt('{"a":1} trailing', "1")).toEqual(["(text)"]);
+    expect(quotedAt('{"b":[true,"xy"]}', "xy")).toEqual(["b[1]"]);
     expect(jsonLeaves('{"a":"q\\"uote","n":null}')).toEqual([{ path: "a", text: 'q"uote' }, { path: "n", text: "null" }]);
   });
 
@@ -417,7 +509,7 @@ describe("a language model as the worker's brain (one JSON action per turn)", ()
       { action: "finish", answer: "ETH mark price is 1548.2 and SOL mark price is 98.41.", claims: [{ text: "ETH mark price is 1548.2", callNumber: 1, quote: "1548.2" }, { text: "SOL mark price is 98.41", callNumber: 2, quote: "98.41" }] },
     ]);
     const verdict = await runTask(actionLoopBrain("fake-model", model.complete));
-    expect(verdict.summary).toMatchObject({ paidCalls: 2, verifiedCalls: 2, claims: 2, backedClaims: 2, grounding: "full" });
+    expect(verdict.summary).toMatchObject({ paidCalls: 2, verifiedCalls: 2, claims: 2, backedClaims: 2, quotes: "all_matched" });
     expect(verdict.claims.map((claim) => claim.where)).toEqual([["data.markPx"], ["data.markPx"]]);
     // The model saw the responses as data, and never a key, a token or the payment header.
     const shown = model.prompts.join("\n");
@@ -442,7 +534,7 @@ describe("a language model as the worker's brain (one JSON action per turn)", ()
     expect(model.prompts.length).toBeLessThanOrEqual(6);
     expect(verdict.calls.length).toBeLessThanOrEqual(3);
     expect(world.router.counts.sign).toBeLessThanOrEqual(3);
-    expect(verdict.summary.grounding).toBe("none");
+    expect(verdict.summary.quotes).toBe("none_matched");
     expect(model.prompts.at(-1)!.includes("last turn")).toBe(true);
   });
 
@@ -492,6 +584,39 @@ describe("a language model as the worker's brain (one JSON action per turn)", ()
     expect(modelBrainFromEnv({ AGENT_WORKER_BRAIN: "anthropic-api" })).toMatchObject({ ok: true, brain: { name: "anthropic-api" } });
     expect(modelBrainFromEnv({ AGENT_WORKER_BRAIN: "gpt" })).toMatchObject({ ok: false });
   });
+
+  it("the Claude Code child gets an allowlisted environment: no requester key, token or Router credential", async () => {
+    const secrets = {
+      SUBETHA_PAYER_PRIVATE_KEY: "canary-payer-key-0xfeed",
+      SUBETHA_ROUTER_TOKEN: "canary-router-token",
+      SUBETHA_ROUTER_PRINCIPAL: "canary-principal",
+      SUBETHA_TESTNET_ROUTER_OUTBOUND_KEY: "canary-outbound-key",
+      DEMO_INBOUND_FACILITATOR_URL: "https://facilitator.example/canary-path-token",
+      AGENT_REQUESTER_HOME: "/canary/requester/home",
+      AWS_SECRET_ACCESS_KEY: "canary-aws",
+      GITHUB_TOKEN: "canary-github",
+      OPENAI_API_KEY: "canary-openai",
+    };
+    const parent = { PATH: process.env["PATH"], HOME: "/home/someone", LANG: "en_US.UTF-8", ANTHROPIC_API_KEY: "the-cli-may-have-its-own-credential", EMPTY: "", ...secrets };
+    const passed = claudeCliEnv(parent);
+    expect(Object.keys(passed).sort()).toEqual(["ANTHROPIC_API_KEY", "HOME", "LANG", "PATH"]);
+    for (const name of Object.keys(secrets)) expect(CLAUDE_CLI_ENV_ALLOW.includes(name)).toBe(false);
+    for (const value of Object.values(secrets)) expect(JSON.stringify(passed).includes(value)).toBe(false);
+
+    // And the process really starts with that environment: a stand-in for the CLI reports the names it was given.
+    const bin = path.join(root, "fake-claude.mjs");
+    writeFileSync(bin, ['#!/usr/bin/env node', 'process.stdin.resume(); process.stdin.on("end", () => {', '  const seen = Object.entries(process.env).map(([name, value]) => `${name}=${value}`).join("\\n");', '  process.stdout.write(JSON.stringify({ is_error: false, structured_output: { action: "finish", answer: seen, claims: [] } }));', "});", ""].join("\n"), { mode: 0o700 });
+    chmodSync(bin, 0o700);
+    const reply = await claudeCliComplete({ bin, env: parent, timeoutMs: 20_000 })({ system: "s", prompt: "p", schema: {} });
+    const action = parseAction(reply);
+    expect(action?.action).toBe("finish");
+    const seen = action?.action === "finish" ? action.answer : "";
+    expect(seen).toContain("HOME=/home/someone");
+    for (const [name, value] of Object.entries(secrets)) {
+      expect(seen.includes(name)).toBe(false);
+      expect(seen.includes(value)).toBe(false);
+    }
+  });
 });
 
 function parseMandateOrThrow(): Mandate {
@@ -513,10 +638,11 @@ describe("the task report page", () => {
     expect(html.includes("<script>alert(1)</script>")).toBe(false);
     expect(html.includes("<img src=x>")).toBe(false);
     expect(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;")).toBe(true);
-    expect(html.includes("BACKED")).toBe(true);
+    expect(html.includes("QUOTE MATCHED")).toBe(true);
     expect(html.includes("NOT BACKED")).toBe(true);
     expect(html.includes("data.markPx")).toBe(true);
-    expect(html.includes("Some of the answer is backed")).toBe(true);
+    expect(html.includes("1 of 2 submitted quotes matched proven API responses")).toBe(true);
+    expect(html.includes("Not checked:")).toBe(true);
     expect(html.includes("The API is not one the mandate names.")).toBe(true);
     expect(html.includes("evil.example.com")).toBe(true);
     expect(/<script|<link|<img/.test(html)).toBe(false);

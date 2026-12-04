@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   parseAgentAnswer,
   TASK_NON_CLAIMS,
+  TASK_NOT_CHECKED,
   TASK_VERDICT_VERSION,
   type AgentAnswer,
   type AnswerClaim,
@@ -85,12 +86,23 @@ export interface JsonLeaf {
 }
 
 /**
- * The scalar values of a JSON text with their paths, or `undefined` if the text is not one JSON value. Numbers keep
- * the digits of the document (`1548.20` stays `1548.20`); keys are not values. Bounded depth and count.
+ * How a response reads as JSON. `too_complex` is JSON that goes beyond the reader's depth or count limits: it is
+ * kept apart from `not_json` so that nothing ever treats it as plain text (a quote planted inside one of its strings
+ * would then look like a token of the text).
  */
-export function jsonLeaves(text: string): JsonLeaf[] | undefined {
+export type JsonRead = { readonly kind: "json"; readonly leaves: JsonLeaf[] } | { readonly kind: "too_complex" } | { readonly kind: "not_json" };
+
+const MAX_JSON_DEPTH = 16;
+const MAX_JSON_LEAVES = 512;
+
+/**
+ * The scalar values of a JSON text with their paths. Numbers keep the digits of the document (`1548.20` stays
+ * `1548.20`); keys are not values. Bounded depth and count.
+ */
+export function readJsonValues(text: string): JsonRead {
   const leaves: JsonLeaf[] = [];
   let at = 0;
+  let overLimit = false;
   const space = (): void => {
     while (at < text.length && (text[at] === " " || text[at] === "\n" || text[at] === "\r" || text[at] === "\t")) at += 1;
   };
@@ -109,7 +121,10 @@ export function jsonLeaves(text: string): JsonLeaf[] | undefined {
     }
   };
   const value = (path: string, depth: number): boolean => {
-    if (depth > 16 || leaves.length > 512) return false;
+    if (depth > MAX_JSON_DEPTH || leaves.length > MAX_JSON_LEAVES) {
+      overLimit = true;
+      return false;
+    }
     space();
     const char = text[at];
     if (char === "{") {
@@ -154,22 +169,41 @@ export function jsonLeaves(text: string): JsonLeaf[] | undefined {
     leaves.push({ path, text: scalar[0] });
     return true;
   };
-  if (!value("", 0)) return undefined;
+  const whole = value("", 0);
+  // The limit decides before anything else: a document the reader gave up on is never "not JSON".
+  if (overLimit) return { kind: "too_complex" };
+  if (!whole) return { kind: "not_json" };
   space();
-  return at === text.length ? leaves : undefined;
+  return at === text.length ? { kind: "json", leaves } : { kind: "not_json" };
+}
+
+/** The scalar values of a JSON text, or `undefined` if the text is not one JSON value within the reader's limits. */
+export function jsonLeaves(text: string): JsonLeaf[] | undefined {
+  const read = readJsonValues(text);
+  return read.kind === "json" ? read.leaves : undefined;
 }
 
 /**
- * Where a quote stands in a response. For a JSON response the quote must be a whole value (never a key, never a part
- * of a longer string): the paths of the values equal to it are returned. For any other response it must occur as a
- * whole token, and the result is `["(text)"]`. An empty result means the response does not back the quote.
+ * A quote that cannot point at one value: nothing but punctuation, a JSON literal (`true`, `false`, `null`), or
+ * fewer than two letters or digits (a single digit, a single letter). Such a quote matches almost any response, so
+ * it backs nothing.
+ */
+export function isWeakQuote(quote: string): boolean {
+  const trimmed = quote.trim();
+  if (/^(true|false|null)$/i.test(trimmed)) return true;
+  return (trimmed.match(/[A-Za-z0-9]/g) ?? []).length < 2;
+}
+
+/**
+ * Where a quote stands in a response. Only a JSON response can back a quote, and the quote must be a whole value of
+ * it (never a key, never a part of a longer string): the paths of the values equal to it are returned. A response
+ * that is not JSON, or JSON beyond the reader's limits, backs nothing: there is no text rule.
  */
 export function quotedAt(response: string, quote: string): string[] {
-  // Punctuation alone (a quote mark, a comma) backs nothing.
-  if (!/[A-Za-z0-9]/.test(quote)) return [];
-  const leaves = jsonLeaves(response);
-  if (leaves === undefined) return occursAsToken(response, quote) ? ["(text)"] : [];
-  return leaves.filter((leaf) => leaf.text === quote).map((leaf) => (leaf.path === "" ? "(value)" : leaf.path)).slice(0, 4);
+  if (isWeakQuote(quote)) return [];
+  const read = readJsonValues(response);
+  if (read.kind !== "json") return [];
+  return read.leaves.filter((leaf) => leaf.text === quote).map((leaf) => (leaf.path === "" ? "(value)" : leaf.path)).slice(0, 4);
 }
 
 function statusOf(claim: AnswerClaim, calls: ReadonlyMap<number, RecordedCall>): { status: ClaimStatus; where: string[] } {
@@ -177,10 +211,27 @@ function statusOf(claim: AnswerClaim, calls: ReadonlyMap<number, RecordedCall>):
   if (call === undefined) return { status: "call_unknown", where: [] };
   if (!call.verified || call.response === undefined) return { status: "call_not_verified", where: [] };
   const quote = claim.quote.trim();
-  const where = quotedAt(call.response.toString("utf8"), quote);
+  if (isWeakQuote(quote)) return { status: "quote_too_weak", where: [] };
+  const response = call.response.toString("utf8");
+  const read = readJsonValues(response);
+  if (read.kind === "too_complex") return { status: "response_too_complex", where: [] };
+  if (read.kind === "not_json") return { status: "response_not_json", where: [] };
+  const where = quotedAt(response, quote);
   if (where.length === 0) return { status: "quote_not_in_response", where: [] };
   if (!claim.text.includes(quote)) return { status: "quote_not_in_claim", where: [] };
   return { status: "backed", where };
+}
+
+const MAX_SENTENCES = 40;
+
+/** The sentences of an answer, bounded. A decimal point does not end a sentence. */
+export function sentencesOf(answer: string): string[] {
+  return answer
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence !== "")
+    .slice(0, MAX_SENTENCES)
+    .map((sentence) => sentence.slice(0, 300));
 }
 
 export interface TaskVerdictInput {
@@ -196,7 +247,11 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
   const byNumber = new Map(input.calls.map((call) => [call.callNumber, call]));
   const answer = input.answer !== undefined && input.answer.taskId === input.mandate.taskId ? input.answer : undefined;
   const claims = (answer?.claims ?? []).map((claim) => ({ ...claim, ...statusOf(claim, byNumber) }));
-  const verifiedText = input.calls.filter((call) => call.verified && call.response !== undefined).map((call) => call.response!.toString("utf8"));
+  // Only responses that read as JSON count as text a number can be found in (the same rule as for quotes).
+  const verifiedText = input.calls
+    .filter((call) => call.verified && call.response !== undefined)
+    .map((call) => call.response!.toString("utf8"))
+    .filter((text) => readJsonValues(text).kind === "json");
   const written = answer === undefined ? [] : numbersIn([answer.answer, ...answer.claims.map((claim) => claim.text)].join("\n"));
   // A number counts as present whatever its sign: "fell 1.60%" is a fair way to state a response's "-1.60". (Claims
   // are stricter: a claim's quote must be the value exactly, sign included.)
@@ -204,7 +259,10 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
   const summary = summarize(input.ledger);
   const verifiedCalls = input.calls.filter((call) => call.verified).length;
   const backedClaims = claims.filter((claim) => claim.status === "backed").length;
-  const grounding = backedClaims === 0 ? "none" : backedClaims === claims.length && unbackedNumbers.length === 0 && verifiedCalls === input.calls.length ? "full" : "partial";
+  // A statement about the submitted quotes and nothing else: the answer's text and each claim's meaning stay unchecked.
+  const quotes = backedClaims === 0 ? "none_matched" : backedClaims === claims.length ? "all_matched" : "some_matched";
+  const matched = claims.filter((claim) => claim.status === "backed").map((claim) => claim.quote.trim());
+  const uncheckedSentences = answer === undefined ? [] : sentencesOf(answer.answer).filter((sentence) => !matched.some((quote) => occursAsToken(sentence, quote)));
   const calls: TaskVerdictCall[] = input.calls.map((call) => ({
     callNumber: call.callNumber,
     api: call.api,
@@ -228,7 +286,9 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
     answer: { present: answer !== undefined, text: answer?.answer ?? "" },
     claims,
     unbackedNumbers,
-    summary: { paidCalls: input.calls.length, verifiedCalls, claims: claims.length, backedClaims, consumed: summary.consumed.toString(), totalMax: input.mandate.totalMax, grounding },
+    uncheckedSentences,
+    summary: { paidCalls: input.calls.length, verifiedCalls, claims: claims.length, backedClaims, consumed: summary.consumed.toString(), totalMax: input.mandate.totalMax, quotes, uncheckedSentences: uncheckedSentences.length },
+    notChecked: TASK_NOT_CHECKED,
     nonClaims: TASK_NON_CLAIMS,
   };
 }

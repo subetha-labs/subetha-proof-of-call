@@ -52,24 +52,32 @@ A task verdict is three separate statements. None of them takes a statement of t
 3. **Grounding of the answer.** The worker returns its answer and a list of claims. A claim is
    `{ text, callNumber, quote }`. The requester marks a claim **backed** only if all of these hold:
    - call `callNumber` is in the ledger and has a verified verdict;
-   - `quote` is found in the response the requester decrypted itself for that call. For a JSON response it must be a
-     **whole value** — a string value or a number exactly as the document writes it; never a key, never a part of a
-     longer string (so text planted inside a string value backs nothing). The JSON path of the value is recorded and
-     shown (`data.markPx`). For a response that is not JSON it must occur as a whole token (`548` does not match
-     inside `1548.2`, and `27.1` does not match `-27.1`);
+   - `quote` is strong enough to point at one value: not a JSON literal (`true`, `false`, `null`) and at least two
+     letters or digits (so not a single digit). A weaker quote matches almost any response and is `quote_too_weak`;
+   - the response the requester decrypted itself for that call is **one JSON value within the reader's limits**
+     (depth 16, 512 values). A response that is not JSON backs nothing (`response_not_json`), and JSON beyond the
+     limits backs nothing either (`response_too_complex`): there is no text rule, because text planted inside a
+     string of an unread document would otherwise look like a token of it;
+   - `quote` is a **whole value** of that JSON — a string value or a number exactly as the document writes it; never
+     a key, never a part of a longer string. The JSON path of the value is recorded and shown (`data.markPx`);
    - `quote` occurs literally in `text`.
    Otherwise the claim is shown with the reason it is not backed. In addition, every number written in the answer or
-   in a claim (three or more characters, not attached to a letter) that appears in no verified response is listed as
-   an **unbacked number**. This check ignores the sign ("fell 1.60%" for a response's `-1.60` is fine); a claim's
-   quote does not. The answer's free text is shown as the worker's own words.
+   in a claim (three or more characters, not attached to a letter) that appears in no verified JSON response is listed
+   as an **unbacked number**. This check ignores the sign ("fell 1.60%" for a response's `-1.60` is fine); a claim's
+   quote does not.
 
-   Grounding is `full` when there is at least one claim, every claim is backed, there is no unbacked number and every
-   paid call is verified; `none` when no claim is backed; `partial` otherwise.
+   The summary field `quotes` is about the submitted quotes and nothing else: `all_matched` when there is at least one
+   claim and every claim is backed, `none_matched` when none is, `some_matched` otherwise. It is deliberately not
+   called grounding of the answer (Codex review 1 of this branch): **the answer's text is not compared with the
+   claims, and the meaning of a claim is not checked**. A worker can submit one true quote next to any amount of
+   uncited prose, or quote a real value inside a false sentence. So every place a task verdict is shown — the report
+   page, the verdict JSON (`notChecked`, and the first lines of `nonClaims`), the MCP `finish` result — states these
+   two limits next to the result, and the sentences of the answer that contain no matched quote are listed as
+   **not checked** (`uncheckedSentences`).
 
-What a backed claim proves: the quoted text was returned by the named API in a call the Router's Verifier witnessed
-and the requester paid for. It does **not** prove that the model's reasoning, arithmetic or wording is right, that the
-quoted value means what the claim says, or that the model used no other source. Those limits are printed with every
-task verdict.
+What a matched quote proves: the quoted value was returned by the named API in a call the Router's Verifier witnessed
+and the requester paid for. It does **not** prove that the claim is true, that the model's reasoning, arithmetic or
+wording is right, that the quoted value means what the claim says, or that the model used no other source.
 
 ## 4. Limits that shape the experience
 
@@ -101,7 +109,8 @@ unrelated hello API). No Provider change is needed.
 - `subetha-call-request-v1` (B → A): task id, sequence number, one API target.
 - `subetha-call-reply-v1` (A → B): `handed_over` with the call number, or `refused` / `failed` with a reason code.
 - `subetha-agent-answer-v1` (B → A): answer text and claims.
-- `subetha-task-verdict-v1`: the requester's record (section 3).
+- `subetha-task-verdict-v2`: the requester's record (section 3). v2 replaced `summary.grounding` by `summary.quotes`
+  and added `uncheckedSentences` and `notChecked`; the testnet evidence of 2026-12-04 was recorded as v1.
 
 All worker-written files are parsed strictly: exact keys, bounded sizes, plain text without control characters.
 
@@ -126,7 +135,10 @@ All worker-written files are parsed strictly: exact keys, bounded sizes, plain t
   - `claude-cli`: the locally installed Claude Code in non-interactive mode (`claude -p --output-format json
     --json-schema … --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence
     --system-prompt …`, flags read from `claude --help` of 2.1.334), run in an empty temporary directory with the
-    prompt on standard input. The model has no tool of any kind. It uses whatever login Claude Code has on the
+    prompt on standard input and an **allowlisted environment** (`CLAUDE_CLI_ENV_ALLOW`: path, home, user, locale,
+    temporary directory, the CLI's own config and credential variables, proxy and certificate settings — nothing
+    else of the starting shell, so a requester key or Router token there never reaches the model's process).
+    The model has no tool of any kind. It uses whatever login Claude Code has on the
     machine, so it is **for the owner's own machine only** (local runs, the recording). It must not sit behind a
     hosted service: a subscription login is a personal credential, not a way to serve other people's requests.
   - `anthropic-api`: the Anthropic API through the official SDK (`@anthropic-ai/sdk`, structured output with a JSON

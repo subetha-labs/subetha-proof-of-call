@@ -132,17 +132,61 @@ export function actionLoopBrain(name: string, complete: Complete, options: { rea
 }
 
 /**
+ * The only environment variables the Claude Code child process is given: what a command-line program needs to run
+ * (path, home, user, locale, temporary directory, terminal), what the CLI needs to find its own login and reach the
+ * network (its config directory, its own credential variables, proxy and certificate settings). Everything else of
+ * the caller's environment stays out, so a requester key, a Router token or any other secret that happens to be in
+ * the shell that starts the worker never reaches the model's process.
+ */
+export const CLAUDE_CLI_ENV_ALLOW: readonly string[] = Object.freeze([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TMPDIR",
+  "TERM",
+  "XDG_CONFIG_HOME",
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "NO_PROXY",
+  "https_proxy",
+  "http_proxy",
+  "no_proxy",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+]);
+
+/** The child's environment: the allowed names that are set, nothing else. */
+export function claudeCliEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of CLAUDE_CLI_ENV_ALLOW) {
+    const value = env[name];
+    if (typeof value === "string" && value !== "") out[name] = value;
+  }
+  return out;
+}
+
+/**
  * One turn through the locally installed Claude Code in non-interactive mode (`claude -p`). Flags as printed by
  * `claude --help` of version 2.1.x: no built-in tools (`--tools ""`), no MCP servers, no slash commands or skills, no
- * session saved, a replaced system prompt, a JSON schema for the reply. It runs in an empty temporary directory. The
- * prompt goes in on standard input, never on the command line.
+ * session saved, a replaced system prompt, a JSON schema for the reply. It runs in an empty temporary directory with
+ * an allowlisted environment (`claudeCliEnv`). The prompt goes in on standard input, never on the command line.
  */
-export function claudeCliComplete(options: { readonly bin?: string; readonly model?: string; readonly timeoutMs?: number } = {}): Complete {
+export function claudeCliComplete(options: { readonly bin?: string; readonly model?: string; readonly timeoutMs?: number; readonly env?: Readonly<Record<string, string | undefined>> } = {}): Complete {
   return ({ system, prompt, schema }) =>
     new Promise<unknown>((resolve, reject) => {
       const cwd = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-brain-"));
       const args = ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--system-prompt", system, "--json-schema", JSON.stringify(schema), ...(options.model === undefined ? [] : ["--model", options.model])];
-      const child = execFile(options.bin ?? "claude", args, { cwd, timeout: options.timeoutMs ?? 180_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+      const child = execFile(options.bin ?? "claude", args, { cwd, env: claudeCliEnv(options.env ?? process.env), timeout: options.timeoutMs ?? 180_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
         rmSync(cwd, { recursive: true, force: true });
         // Nothing of the CLI's error text is passed on: it can carry account details.
         if (error !== null) return reject(new Error("claude_cli_failed"));
