@@ -224,7 +224,7 @@ export function containsSecret(text: string, secrets: readonly string[]): boolea
 export const WORK_ORDER_NOTE =
   "Hiring an agent that runs on another machine is not built. A zkTLS verdict is about the TLS session of the paid call, and that session has to run where the Router's Verifier can be reached: today the Verifier listens on this host only. " +
   "So an outside agent cannot run the call itself. What can be offered without changing that: the outside agent asks this host to make each paid call on its behalf (it chooses the calls and writes the answer; the calls are made, paid and verified here). " +
-  "The verdict then says which paid calls were made for that agent and which quoted values of its answer came from them; it does not say the outside agent's own machine made any call.";
+  "The verdict then says which paid calls were made for that agent and which submitted claim quotes match whole values in those verified responses (not how the answer was produced); it does not say the outside agent's own machine made any call.";
 
 export class RequesterCore {
   readonly #deps: CoreDeps;

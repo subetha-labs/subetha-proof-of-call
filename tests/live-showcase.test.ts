@@ -82,7 +82,7 @@ describe("routes of the presentation", () => {
     expect(html).toContain("Receipts for paid API calls.");
     expect(html).toContain("Reveal the evidence");
     expect(html).toContain("Same answer. Different evidence.");
-    expect(html).toContain("Call verification trusts the Router as witness. Answer correctness is not checked.");
+    expect(html).toContain("Call verification trusts the Router as witness and, in proxy mode, the Router-to-provider network path. Answer correctness is not checked.");
     expect(html).not.toContain(SHOWCASE_BODY_FILE);
     expect(html).toContain('data-report-base="/showcase/" data-report-suffix="/report" data-fresh-run-href="/run"');
     expect(html).not.toMatch(/<script(?![^>]*src=)/);
@@ -781,9 +781,11 @@ describe.skipIf(!existsSync(CHROME))("in a browser, with the keyboard only: reve
     } finally {
       cdp?.close();
       // Wait for Chrome to be gone before its profile is removed.
-      const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve() : new Promise<void>((resolve) => chrome.once("exit", () => resolve()));
+      const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve(true) : new Promise<boolean>((resolve) => chrome.once("exit", () => resolve(true)));
       chrome.kill("SIGKILL");
-      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+      const gone = await Promise.race([exited, new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10_000))]);
+      // If Chrome did not exit, its profile is kept (it may still be in use) and the test fails with a cleanup error.
+      if (!gone) throw new Error(`cleanup: Chrome did not exit within 10 s; its profile was kept at ${profile}`);
       rmSync(profile, { recursive: true, force: true });
     }
   }, 90_000);

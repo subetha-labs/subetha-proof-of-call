@@ -278,7 +278,7 @@ export const TASK_RULES: readonly string[] = [
 
 /** Shown with every task result. The two limits are the first lines of the verdict's `notChecked`. */
 export const WHAT_A_TASK_RESULT_MEANS =
-  "zkTLS-verified call: the Router's Verifier witnessed the call and the requester decrypted the proven response itself. Matched quote: the quoted value is a whole value of the JSON response of such a call, and the claim's text contains it. NOT checked: the answer's own text (a sentence without a matched quote is not checked at all), and what a claim means (a claim can quote a real value and still say something false). Statements to a requester who trusts the Router.";
+  "zkTLS-verified call: the Router's Verifier witnessed the call and the requester decrypted the proven response itself. Matched quote: the quoted value is a whole value of the JSON response of such a call, and the claim's text contains it. NOT checked: the answer's own text (a sentence without a matched quote is not checked at all), and what a claim means (a claim can quote a real value and still say something false). Statements to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path.";
 
 export class AgentTasks {
   readonly #deps: AgentTasksDeps;

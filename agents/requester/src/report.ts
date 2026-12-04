@@ -498,7 +498,7 @@ ${input.verdicts.map(verdictCard).join("\n")}
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified</strong> means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p>It is a statement about the call, made to a requester who trusts the Router. It does not show who ran the session.</p>
+<p>It is a statement about the call, made to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path (worker collusion with an attacker on that path is outside the guarantee). It does not show who ran the session.</p>
 <p><strong>What a verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
 <ul>${NON_CLAIMS.map((line) => `<li>${e(line)}</li>`).join("")}</ul>
 </div>

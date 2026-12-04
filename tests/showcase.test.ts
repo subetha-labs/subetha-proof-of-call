@@ -132,7 +132,7 @@ describe("showcase page", () => {
   it("never calls a worker honest or a liar, and never promises a correct answer", () => {
     const text = `${html}\n${js}`.toLowerCase();
     for (const word of ["liar", "lying", "honest", "trustless", "guarantee", "proves the answer", "answer is correct", `${"dele"}${"gat"}`]) expect(text).not.toContain(word);
-    expect(html).toContain("Call verification trusts the Router as witness. Answer correctness is not checked.");
+    expect(html).toContain("Call verification trusts the Router as witness and, in proxy mode, the Router-to-provider network path. Answer correctness is not checked.");
     expect(html).toContain("Controlled demonstration · recorded testnet runs");
   });
 

@@ -135,7 +135,8 @@ through a narrow interface; it is not a demonstration of protection against a ho
 - **(a) Calls made on the outside agent's behalf.** The requester's host exposes a task-scoped worker endpoint; the
   outside agent asks for calls and writes the answer; the session runs on the requester's host. This is what the
   live `/mcp` endpoint already does with the team as requester. It truthfully shows which paid calls were made for
-  that agent and which quoted values came from them. It does not show that the agent's own machine made any call,
+  that agent and which submitted claim quotes match whole values in those verified responses (not how the answer was
+  produced). It does not show that the agent's own machine made any call,
   and the agent never holds a payment credential. Here the separation is real: only the tool interface crosses.
 - **(b) The outside agent runs the executor itself.** This needs the Verifier reachable from its machine
   (authentication, exposure and abuse limits for the Verifier), which the Router's zkTLS scope excludes today. It
