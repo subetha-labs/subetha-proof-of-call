@@ -233,7 +233,8 @@ uv run --no-project --with pillow python demo/video/build.py build
 - **端末（録画 A）**: 新しい `<run>` の名前（`runtime/video-take-2` など）で `source demo/video/session.sh …` を左右ともやり直し、D1 から撮る。前のテイクの支払いは戻らない（1 テイクにつき 2 回ぶん）。mandate は 1 つの `<run>` に 1 つなので、同じ `<run>` の使い回しはできない。
 - **レポートと BaseScan（録画 B）**: 使うことにした録画 A のテイクの `<run>` で、`requester report` と `txlinks 1` をやり直す。
 - **声**: 場面単位で読み直せばよい。画面の録り直しは要らない。
-- 途中で失敗したとき（`plan-call` や `work` がエラー）: 画面をそのまま残して Claude に見せる。上限や設定は変えない。
+- **worker の場面（D4）で `FAILED at stage: session`、`executor_session_failed` が出たとき**: Provider が支払いつきの要求に 200 以外を返した場合に起きる（2026-12-04 の繰り返し実行で、自前の Provider への 11 回のうち 1 回。理由は分かっていない）。requester から Router への支払い（0.011 test USDC）は済んでいて、上流への支払いは起きていない。その呼び出しは再開できない。3 分待って、新しい `<run>` で D1 から撮り直す。続けて起きるなら、予備の第三者の test API に切り替える。
+- そのほかの失敗（`plan-call` や `work` がエラー）: 画面をそのまま残して Claude に見せる。上限や設定は変えない。失敗の場面ごとの説明は [../RELIABILITY.md](../RELIABILITY.md) の「Failure modes」。
 
 ## 6. 提出の前の確認
 

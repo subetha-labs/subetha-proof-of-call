@@ -62,8 +62,10 @@ function task(doc) {
 }
 
 function refused(doc) {
+  // Only the policy stage is a refusal by the mandate. Any other stage is a step that failed (for example the
+  // worker's session), and must not read as a refusal.
   return [
-    red(`REFUSED at the ${doc.stage} check`),
+    red(doc.stage === "policy" ? "REFUSED at the policy check" : `FAILED at stage: ${doc.stage}`),
     row("reason", doc.reason),
     ...("signed" in doc ? [row("payment signed", doc.signed ? "yes" : green("no"))] : []),
   ];
