@@ -1,7 +1,7 @@
 /**
  * Wiring of the witness gateway from the service's environment (D1-A: inside the live service process; D1-B:
- * standalone). Nothing here is started by importing it. Values that are secrets (the operator principal's token) are
- * read from the environment and never printed.
+ * standalone). Nothing here is started by importing it. No secret is configured here: the
+ * Router facts read is authorized by each caller's own credentials (T3b).
  *
  *   WITNESS_ENABLED=1|0             global admission switch (default 0)
  *   WITNESS_ORIGIN                  e.g. https://witness.subethalabs.com
@@ -9,9 +9,7 @@
  *   WITNESS_DATA_DIR                execution store (in the unit's ReadWritePaths=)
  *   WITNESS_TMP_DIR                 per-execution directories (RuntimeDirectory=proof-of-call-witness, tmpfs)
  *   WITNESS_CAPACITY                tickets (default 2)
- *   WITNESS_ROUTER_PUBLIC_BASE      the witness Router's public API as reached from the gateway (loopback)
- *   WITNESS_ROUTER_INTERNAL_BASE    the loopback facts read (T3b)
- *   WITNESS_ROUTER_OPERATOR_PRINCIPAL / WITNESS_ROUTER_OPERATOR_TOKEN
+ *   WITNESS_ROUTER_FACTS_PORT       the witness Router's loopback facts listener (its ROUTER_PRIVATE_FACTS_PORT, T3b)
  *   WITNESS_SLOT_PRINCIPALS         JSON {principalId: sha256(token)} allowed to reserve slots (optional)
  *   WITNESS_CATALOGUE_FILE          the versioned catalogue of enabled zkTLS profiles (JSON)
  *   WITNESS_EXECUTOR_VERSION        reported executor version
@@ -35,7 +33,7 @@ export interface BuiltWitness {
 }
 
 /** Builds the gateway from the environment. Throws with a fixed message (naming the variable, never its value). */
-export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouterFacts; readonly containment?: ContainmentCheck; readonly scheduler?: FifoScheduler } = {}): BuiltWitness {
+export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouterFacts; readonly containment?: ContainmentCheck; readonly scheduler?: FifoScheduler; readonly onFatal?: (reason: string) => void } = {}): BuiltWitness {
   const need = (name: string): string => {
     const value = envValue(env, name);
     if (value === undefined) throw new Error(`witness: set ${name}`);
@@ -63,11 +61,7 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
   });
   const facts =
     seams.facts ??
-    httpRouterFacts({
-      publicBase: need("WITNESS_ROUTER_PUBLIC_BASE"),
-      internalBase: need("WITNESS_ROUTER_INTERNAL_BASE"),
-      operator: { principalId: need("WITNESS_ROUTER_OPERATOR_PRINCIPAL"), token: need("WITNESS_ROUTER_OPERATOR_TOKEN") },
-    });
+    httpRouterFacts({ factsPort: Number(need("WITNESS_ROUTER_FACTS_PORT")) });
   gateway = new WitnessGateway({
     config: {
       origin: need("WITNESS_ORIGIN"),
@@ -86,6 +80,8 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
     owner: { pid: process.pid, bootId: currentBootId() },
     pidAlive,
     log: (event, fields) => process.stdout.write(`${JSON.stringify({ witness: event, ...(fields ?? {}) })}\n`),
+    // Fatal: exit so systemd kills the whole control group and restarts the unit into recovery (4.6, 5.3).
+    onFatal: seams.onFatal ?? (() => setImmediate(() => process.exit(70))),
   });
   return { gateway, scheduler };
 }

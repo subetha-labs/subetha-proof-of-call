@@ -41,13 +41,15 @@ import type { ExecutorRunner } from "./executor.js";
 import { SlidingLimiter, SlotBook } from "./limits.js";
 import { RouterFactsUnavailable, type Caller, type WitnessRouterFacts } from "./router-facts.js";
 import type { FifoScheduler } from "./scheduler.js";
-import { recordKey, RECORD_VERSION, type ExecutionRecord, type ExecutionStore } from "./store.js";
+import { PublishUncertain, recordKey, RECORD_VERSION, type ExecutionRecord, type ExecutionStore } from "./store.js";
 
 export const WITNESS_DESCRIPTION_VERSION = "subetha-witness-v1";
 
 const DAY_MS = 86_400_000;
 const ID = /^[A-Za-z0-9._-]{1,64}$/;
 const HEADER_VALUE = /^[\x21-\x7e]{1,512}$/;
+/** 409 answers of the T3b facts read: the caller owns the purchase; it is not executable. */
+const OWNED_REFUSALS = new Set(["payer_unrecorded", "facts_not_available", "facts_refused"]);
 
 export interface GatewayConfig {
   /** The witness origin (D1); part of every 7.3 text the gateway rebuilds. */
@@ -81,6 +83,12 @@ export interface GatewayDeps {
   readonly now?: () => number;
   /** Fixed-field events only (no caller value beyond the record key, no Router answer, no lab output). */
   readonly log?: (event: string, fields?: Readonly<Record<string, string | number | boolean>>) => void;
+  /**
+   * Called once on a fatal condition (an executor group not confirmed gone; store durability unknown). The gateway has
+   * already fenced the scheduler and turned admission off; the service should then exit so the unit's control-group
+   * kill and restart recovery (5.3) take over.
+   */
+  readonly onFatal?: (reason: string) => void;
 }
 
 export interface Answer {
@@ -130,6 +138,13 @@ export class WitnessGateway {
   readonly #getLimiter: SlidingLimiter;
   readonly #slots: SlotBook;
   readonly #locks = new Map<string, Promise<unknown>>();
+  /** Tickets held by this process per non-terminal record, independent of what a record re-read says. */
+  readonly #held = new Map<string, string>();
+  #fatalReason: string | undefined;
+  /** In memory only, never written: the owner's credentials for the session-start facts read of a queued record. */
+  readonly #callers = new Map<string, Caller>();
+  /** Recovered `admitted` records waiting for their owner's credentials. */
+  readonly #awaiting = new Set<string>();
   #ready = false;
   #admission: boolean;
   #trouble: string | undefined;
@@ -162,8 +177,30 @@ export class WitnessGateway {
 
   /** A process group of an executor could not be confirmed gone: nothing new starts next to it (live/src/steps.ts). */
   cleanupFailed(): void {
-    this.#trouble = "executor_cleanup_failed";
-    this.#log("executor_cleanup_failed");
+    this.#fatal("executor_cleanup_failed");
+  }
+
+  get fatal(): string | undefined {
+    return this.#fatalReason;
+  }
+
+  /** Stops everything new: admission off, the scheduler fenced (no queued job runs), the service told to exit. */
+  #fatal(reason: string): void {
+    if (this.#fatalReason !== undefined) return;
+    this.#fatalReason = reason;
+    this.#trouble = reason;
+    this.#admission = false;
+    this.#deps.scheduler.fence();
+    this.#log("fatal", { reason });
+    this.#deps.onFatal?.(reason);
+  }
+
+  /** Releases the ticket this process holds for a purchase, if any (tickets of a previous process mean nothing). */
+  #releaseHeld(paymentId: string): void {
+    const ticket = this.#held.get(paymentId);
+    if (ticket === undefined) return;
+    this.#held.delete(paymentId);
+    this.#deps.scheduler.release(ticket);
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -215,8 +252,10 @@ export class WitnessGateway {
             break;
           }
           store.write({ ...record, ticket: ticket.ticket });
-          // Nothing ran for an admitted record: any leftover directory is removed; the session starts from a fresh one.
-          scheduler.enqueue(ticket.ticket, () => this.#runExecution(record.paymentId));
+          this.#held.set(record.paymentId, ticket.ticket);
+          // Nothing ran for an admitted record: any leftover directory is removed; the session starts from a fresh one,
+          // once its owner's credentials are back (see #attachCaller).
+          this.#awaiting.add(record.paymentId);
           counts["requeued"]! += 1;
           break;
         }
@@ -246,6 +285,7 @@ export class WitnessGateway {
             break;
           }
           store.write({ ...record, ticket: ticket.ticket });
+          this.#held.set(record.paymentId, ticket.ticket);
           keepDirs.add(path.basename(dir));
           scheduler.enqueue(ticket.ticket, () => this.#guarded(record.paymentId, () => this.#prove(record.paymentId)));
           counts["reprove"]! += 1;
@@ -291,36 +331,44 @@ export class WitnessGateway {
     if (!limited.ok) return errorAnswer("rate_limited", { retryAfterMs: limited.retryAfterMs });
     if (!this.#ready) return errorAnswer("admission_off");
     // 3. Ownership through the Router's own purchase-read rule; unknown and unauthorized alike.
-    let facts: PurchaseFacts | "not_found";
+    let facts: PurchaseFacts | "not_found" | "refused";
     try {
       facts = await this.#deps.facts.purchase(request.paymentId, caller);
     } catch (error) {
-      this.#log("router_facts_unavailable", { code: error instanceof RouterFactsUnavailable ? error.code : "error" });
-      return errorAnswer("final_order_unavailable");
+      const code = error instanceof RouterFactsUnavailable ? error.code : "error";
+      this.#log("router_facts_unavailable", { code });
+      // 409 from the facts read: the caller owns the purchase but it is not executable (T3b). An existing record is
+      // still returned (step 4); a new admission is refused.
+      if (!OWNED_REFUSALS.has(code)) return errorAnswer("final_order_unavailable");
+      facts = "refused";
     }
-    if (facts === "not_found" || facts.paymentId !== request.paymentId) return errorAnswer("purchase_not_found");
+    if (facts === "not_found" || (facts !== "refused" && facts.paymentId !== request.paymentId)) return errorAnswer("purchase_not_found");
     const owned = facts;
     // 4–12: one admission transaction per purchase.
-    return this.#withLock(request.paymentId, () => this.#admit(request, owned, caller.principalId));
+    return this.#withLock(request.paymentId, () => this.#admit(request, owned, caller));
   }
 
-  async #admit(request: ExecutionRequest, facts: PurchaseFacts, principalId: string): Promise<Answer> {
+  async #admit(request: ExecutionRequest, facts: PurchaseFacts | "refused", caller: Caller): Promise<Answer> {
     const { store, scheduler } = this.#deps;
+    const principalId = caller.principalId;
     const now = this.#now();
     // 4. Existing execution: before any new-admission check (retries work while admission is off, the queue is
     //    full or the original signature has expired).
     const existing = store.read(request.paymentId);
     if (existing !== undefined) {
+      this.#attachCaller(existing, caller);
       const view = this.#view(existing);
       const same = existing.idempotencyKey === request.idempotencyKey && existing.finalOrderSha256 === request.finalOrderSha256;
       return same ? { status: 200, body: view } : errorAnswer("execution_exists", { view });
     }
+    if (facts === "refused") return errorAnswer("final_order_unavailable");
     // 5. Payer signature not expired (and at most 5 min ahead).
     if (!executionSignatureFresh(request.expiresAtMs, now)) return errorAnswer("signature_expired");
     // 6. Global admission switch.
     if (!this.admissionOn) return errorAnswer("admission_off");
     // 7. Purchase executable, session deadline far enough.
-    if (facts.status !== "awaiting_session") return errorAnswer("purchase_not_executable");
+    //    The witness runs GET (X-9; the facts parser refuses any other method) in proxy TLS mode only.
+    if (facts.status !== "awaiting_session" || facts.tlsMode !== "proxy") return errorAnswer("purchase_not_executable");
     if (facts.deadlines.sessionBy - now < MIN_SESSION_MS) return errorAnswer("deadline_too_close");
     // 8. Order and intent of this purchase.
     if (request.orderId !== facts.orderId || request.intentSha256 !== facts.intentSha256) return errorAnswer("order_mismatch");
@@ -366,10 +414,19 @@ export class WitnessGateway {
     try {
       store.write(record);
     } catch (error) {
+      if (error instanceof PublishUncertain) {
+        // The record may be visible and may survive: it is neither "nothing published" nor a usable admission.
+        // Stop; restart recovery finds the record (or not) and decides. R's GET then answers authoritatively.
+        this.#held.set(request.paymentId, ticket);
+        this.#fatal("store_durability_unknown");
+        return errorAnswer("admission_off");
+      }
       // Nothing was published: the unit goes back, no signature is marked used, the caller may retry.
       scheduler.release(ticket);
       throw error;
     }
+    this.#held.set(request.paymentId, ticket);
+    this.#callers.set(request.paymentId, caller);
     scheduler.enqueue(ticket, () => this.#runExecution(request.paymentId));
     this.#log("admitted", { key: recordKey(request.paymentId).slice(0, 16) });
     return { status: 202, body: this.#view(record) };
@@ -408,7 +465,39 @@ export class WitnessGateway {
     const record = this.#deps.store.read(paymentId);
     // Authoritative: the caller owns the purchase and no record is published (5.2, 6.1).
     if (record === undefined) return errorAnswer("execution_not_found");
+    this.#attachCaller(record, caller);
     return { status: 200, body: this.#view(record) };
+  }
+
+  /**
+   * T3b's facts read is authorized by the CALLER's principal, token and owner key, and the gateway never stores those
+   * (they are capabilities). So an `admitted` record recovered after a restart waits, holding its ticket, until its
+   * owner's next authenticated POST or GET (R polls with GET, 6.1); then it is queued with those credentials, kept in
+   * memory only. Past its session deadline it expires instead (`expireAwaiting`).
+   */
+  #attachCaller(record: ExecutionRecord, caller: Caller): void {
+    if (record.state !== "admitted" || !this.#awaiting.has(record.paymentId) || this.#fatalReason !== undefined) return;
+    const ticket = this.#held.get(record.paymentId);
+    if (ticket === undefined) return;
+    this.#awaiting.delete(record.paymentId);
+    this.#callers.set(record.paymentId, caller);
+    this.#deps.scheduler.enqueue(ticket, () => this.#runExecution(record.paymentId));
+  }
+
+  /** Recovered `admitted` records no owner came back for before the session deadline: `expired`, ticket released. */
+  expireAwaiting(): void {
+    const now = this.#now();
+    for (const paymentId of [...this.#awaiting]) {
+      const record = this.#deps.store.read(paymentId);
+      if (record === undefined || record.state !== "admitted") {
+        this.#awaiting.delete(paymentId);
+        continue;
+      }
+      if (record.sessionBy - now < MIN_SESSION_MS) {
+        this.#awaiting.delete(paymentId);
+        this.#terminal(record, { state: "expired", failure: { stage: "deadline", reason: "session_deadline_passed" } });
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -436,9 +525,39 @@ export class WitnessGateway {
     return { status: 201, body: { slotId: slot.slotId, expiresAtMs: slot.expiresAtMs } };
   }
 
-  /** Releases the tickets of expired slots (called by a timer of the HTTP layer and by tests). */
+  /** Releases the tickets of expired slots (called by `startMaintenance` and by tests). */
   sweepSlots(): void {
     this.#slots.sweep(this.#now());
+  }
+
+  /**
+   * Periodic upkeep while running: slot expiry every 5 s, retention (4.7) every `retentionEveryMs` (default hourly).
+   * Returns the function that stops it. Whoever mounts the gateway (standalone server or the live service) calls it.
+   */
+  startMaintenance(retentionEveryMs = 3_600_000): () => void {
+    const slots = setInterval(() => {
+      this.sweepSlots();
+      if (this.#fatalReason !== undefined) return;
+      try {
+        this.expireAwaiting();
+      } catch {
+        this.#fatal("store_durability_unknown");
+      }
+    }, 5_000);
+    const retention = setInterval(() => {
+      if (this.#fatalReason !== undefined) return;
+      try {
+        this.evict();
+      } catch {
+        this.#fatal("store_durability_unknown");
+      }
+    }, retentionEveryMs);
+    slots.unref();
+    retention.unref();
+    return () => {
+      clearInterval(slots);
+      clearInterval(retention);
+    };
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -485,32 +604,51 @@ export class WitnessGateway {
   #terminal(record: ExecutionRecord, patch: { readonly state: "bundle_ready" | "failed" | "expired"; readonly failure?: { readonly stage: ExecutionFailureStage; readonly reason: string }; readonly bundle?: { readonly sha256: string; readonly bytes: number } }): void {
     const { ticket: _ticket, ...rest } = record;
     const next: ExecutionRecord = { ...rest, state: patch.state, endedAtMs: Math.max(this.#now(), record.createdAtMs), ...(patch.failure === undefined ? {} : { failure: patch.failure }), ...(patch.bundle === undefined ? {} : { bundle: patch.bundle }) };
-    this.#deps.store.write(next);
-    if (record.ticket !== undefined) this.#deps.scheduler.release(record.ticket);
+    this.#write(next);
+    this.#releaseHeld(record.paymentId);
     this.#deps.runner.remove(this.#dirOf(record.paymentId));
     this.#log("terminal", { key: recordKey(record.paymentId).slice(0, 16), state: patch.state, ...(patch.failure === undefined ? {} : { stage: patch.failure.stage, reason: patch.failure.reason }) });
   }
 
   #advance(record: ExecutionRecord, state: "started" | "session_done" | "proving"): ExecutionRecord {
     const next: ExecutionRecord = { ...record, state, ...(state === "started" ? { startedAtMs: Math.max(this.#now(), record.createdAtMs) } : {}) };
-    this.#deps.store.write(next);
+    this.#write(next);
     return next;
   }
 
-  /** Any unexpected error ends the execution terminally (never leaves a ticket held or plaintext behind). */
+  /** A state write during execution. Any store failure is fatal: durability is unknown, recovery decides (5.3). */
+  #write(record: ExecutionRecord): void {
+    try {
+      this.#deps.store.write(record);
+    } catch (error) {
+      this.#fatal("store_durability_unknown");
+      throw error;
+    }
+  }
+
+  /**
+   * Any unexpected error ends the execution terminally (never leaves a ticket held or plaintext behind), unless the
+   * gateway is in a fatal state: then the record and its directory are left exactly as they are for restart recovery.
+   */
   async #guarded(paymentId: string, body: () => Promise<void>): Promise<void> {
     try {
       await body();
     } catch {
       this.#log("execution_error", { key: recordKey(paymentId).slice(0, 16) });
+      if (this.#fatalReason !== undefined) return;
       try {
         const record = this.#deps.store.read(paymentId);
         if (record !== undefined && !isTerminal(record)) {
           const stage: ExecutionFailureStage = record.state === "admitted" ? "admission" : record.state === "started" ? "session" : "prove";
           this.#terminal(record, { state: "failed", failure: { stage, reason: "internal_error" } });
+        } else {
+          // Already terminal (or gone): the ticket this process holds still goes back.
+          this.#releaseHeld(paymentId);
         }
       } catch {
-        // The store itself fails: leave the record for recovery; the directory is still removed below.
+        // The store itself fails: fatal; leave the record and the directory for recovery.
+        this.#fatal("store_durability_unknown");
+        return;
       }
       this.#deps.runner.remove(this.#dirOf(paymentId));
     }
@@ -526,14 +664,18 @@ export class WitnessGateway {
         this.#terminal(record, { state: "expired", failure: { stage: "deadline", reason: "session_deadline_passed" } });
         return;
       }
-      // Session start (4.4): re-read the facts (loopback; ownership was settled at admission), re-check, re-acquire.
-      let facts: PurchaseFacts | "not_found";
-      try {
-        facts = await port.facts(paymentId);
-      } catch {
-        facts = "not_found";
+      // Session start (4.4): re-read the facts with the owner's credentials (memory only), re-check, re-acquire.
+      const caller = this.#callers.get(paymentId);
+      this.#callers.delete(paymentId);
+      let facts: PurchaseFacts | "not_found" = "not_found";
+      if (caller !== undefined) {
+        try {
+          facts = await port.purchase(paymentId, caller);
+        } catch {
+          facts = "not_found";
+        }
       }
-      if (facts === "not_found" || facts.status !== "awaiting_session" || facts.orderId !== record.orderId || facts.intentSha256 !== record.intentSha256) {
+      if (facts === "not_found" || facts.status !== "awaiting_session" || facts.tlsMode !== "proxy" || facts.orderId !== record.orderId || facts.intentSha256 !== record.intentSha256) {
         this.#terminal(record, { state: "failed", failure: { stage: "admission", reason: "final_order_unavailable" } });
         return;
       }
@@ -577,7 +719,14 @@ export class WitnessGateway {
       return;
     }
     // Bundle and digest durable first, then the state, then the directory goes (4.6).
-    const sha256 = store.writeBundle(paymentId, proved.bundle);
+    let sha256: string;
+    try {
+      sha256 = store.writeBundle(paymentId, proved.bundle);
+    } catch (error) {
+      // Durability of the bundle unknown: recovery publishes it (complete digest) or re-proves (5.3).
+      this.#fatal("store_durability_unknown");
+      throw error;
+    }
     this.#terminal(record, { state: "bundle_ready", bundle: { sha256, bytes: proved.bundle.length } });
   }
 
@@ -624,9 +773,13 @@ export class WitnessGateway {
     const { store } = this.#deps;
     const retention = this.#retention();
     const now = this.#now();
-    const kept = store
-      .list()
-      .records.filter((record) => record.state === "bundle_ready" && record.bundle !== undefined && record.bundle.evictedAtMs === undefined)
+    const all = store.list().records;
+    // Completes an eviction interrupted between the tombstone and the unlink (the tombstone is written first).
+    for (const record of all) {
+      if (record.bundle?.evictedAtMs !== undefined && store.hasBundleFiles(record.paymentId)) store.removeBundle(record.paymentId);
+    }
+    const kept = all
+      .filter((record) => record.state === "bundle_ready" && record.bundle !== undefined && record.bundle.evictedAtMs === undefined)
       .sort((a, b) => (a.endedAtMs ?? a.createdAtMs) - (b.endedAtMs ?? b.createdAtMs));
     let total = kept.reduce((sum, record) => sum + record.bundle!.bytes, 0);
     let evicted = 0;

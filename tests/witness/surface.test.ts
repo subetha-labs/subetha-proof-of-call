@@ -172,7 +172,8 @@ describe("wiring from the environment", () => {
     };
     expect(() => witnessFromEnv({ ...env, WITNESS_ORIGIN: "" }, { facts: h.facts })).toThrow("witness: set WITNESS_ORIGIN");
     expect(() => witnessFromEnv({ ...env, WITNESS_CAPACITY: "0" }, { facts: h.facts })).toThrow("WITNESS_CAPACITY");
-    expect(() => witnessFromEnv(env)).toThrow("witness: set WITNESS_ROUTER_PUBLIC_BASE");
+    expect(() => witnessFromEnv(env)).toThrow("witness: set WITNESS_ROUTER_FACTS_PORT");
+    expect(() => witnessFromEnv({ ...env, WITNESS_ROUTER_FACTS_PORT: "x" })).toThrow("facts port");
     const built = witnessFromEnv(env, { facts: h.facts, containment: () => ({ ok: true }) });
     expect((await built.gateway.start()).ok).toBe(true);
     expect(built.gateway.admissionOn).toBe(false);

@@ -124,9 +124,8 @@ export function startWitnessServer(gateway: WitnessGateway, options: WitnessHttp
   const server = createServer(witnessHandler(gateway, options));
   server.requestTimeout = 30_000;
   server.headersTimeout = 10_000;
-  const sweep = setInterval(() => gateway.sweepSlots(), 5_000);
-  sweep.unref();
-  server.on("close", () => clearInterval(sweep));
+  const stopMaintenance = gateway.startMaintenance();
+  server.on("close", stopMaintenance);
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.port, options.host, () => resolve(server));

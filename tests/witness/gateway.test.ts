@@ -121,6 +121,26 @@ describe("admission order (4.2): each failure has its fixed code and starts noth
     const b = h.purchase({ deadlines: { credentialExpiresAt: Date.now() + 600_000, sessionBy: Date.now() + 10_000 } });
     await refused(h, b, await h.request(b), [409, "deadline_too_close"]);
   });
+  it("step 7: only proxy TLS mode is executed", async () => {
+    const h = await setup();
+    const p = h.purchase({ tlsMode: "mpc" });
+    await refused(h, p, await h.request(p), [409, "purchase_not_executable"]);
+  });
+  it("T3b 409 payer_unrecorded / facts_not_available: a new execution is refused; an existing record is still returned", async () => {
+    const h = await setup();
+    const p = h.purchase();
+    h.facts.refusals.set(p.paymentId, "payer_unrecorded");
+    await refused(h, p, await h.request(p), [503, "final_order_unavailable"]);
+    const q = h.purchase();
+    h.facts.refusals.set(q.paymentId, "facts_not_available");
+    await refused(h, q, await h.request(q), [503, "final_order_unavailable"]);
+    h.facts.refusals.delete(q.paymentId);
+    expect((await h.post(q, await h.request(q))).status).toBe(202);
+    await h.scheduler.drain();
+    h.facts.refusals.set(q.paymentId, "facts_not_available");
+    expect((await h.post(q, await h.request(q))).status).toBe(200);
+    expect(h.runs()).toHaveLength(2);
+  });
   it("step 8: another purchase's order", async () => {
     const h = await setup();
     const p = h.purchase();

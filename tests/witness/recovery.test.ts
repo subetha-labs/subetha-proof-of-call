@@ -56,7 +56,7 @@ async function sessionLeftBehind(h: Harness, p: Purchase): Promise<string> {
 }
 
 describe("restart recovery (5.3)", () => {
-  it("admitted (crash after publication, before the session): re-queued, final order re-acquired, one session", async () => {
+  it("admitted (crash after publication, before the session): holds its unit, re-queued on the owner's next GET with its credentials, one session", async () => {
     const h = fresh();
     h.build();
     const p = h.purchase();
@@ -64,9 +64,33 @@ describe("restart recovery (5.3)", () => {
     const result = await h.gateway.start();
     expect(result.ok && result.recovered["requeued"]).toBe(1);
     await h.scheduler.drain();
+    // No owner credentials yet (never stored): nothing runs, the unit stays held.
+    expect(h.runs()).toEqual([]);
+    expect(h.scheduler.outstanding).toBe(1);
+    // A foreign caller does not release it.
+    expect((await h.get(p, { ownerKey: "owner-wrong" })).status).toBe(404);
+    expect(h.runs()).toEqual([]);
+    expect((await stateOf(h, p)).state).toBe("admitted");
+    await h.scheduler.drain();
     expect((await stateOf(h, p)).state).toBe("bundle_ready");
     expect(h.runs("executor-session")).toHaveLength(1);
     expect(h.scheduler.outstanding).toBe(0);
+  });
+
+  it("a recovered admitted record whose owner never returns expires at its session deadline and releases its unit", async () => {
+    const h = fresh();
+    h.build();
+    const p = h.purchase();
+    h.store.write(record(p, "admitted", { sessionBy: Date.now() + 60_000 }));
+    await h.gateway.start();
+    expect(h.scheduler.outstanding).toBe(1);
+    h.gateway.expireAwaiting();
+    expect(h.store.read(p.paymentId)?.state).toBe("admitted");
+    h.offsetMs = 40_000;
+    h.gateway.expireAwaiting();
+    expect(h.store.read(p.paymentId)?.state).toBe("expired");
+    expect(h.scheduler.outstanding).toBe(0);
+    expect(h.runs()).toEqual([]);
   });
 
   it("admitted past its session deadline: expired, no session", async () => {

@@ -90,7 +90,27 @@ function publish(file: string, bytes: Uint8Array): void {
   }
   closeSync(fd);
   renameSync(temp, file);
-  fsHooks.fsyncDir(path.dirname(file));
+  syncAfterRename(path.dirname(file));
+}
+
+/**
+ * Thrown when a file was renamed into place but its directory entry could not be made durable: the new content may
+ * or may not survive a crash, and it is already visible to readers. Callers must not treat this as "nothing was
+ * published"; the gateway stops and leaves the decision to restart recovery (5.3).
+ */
+export class PublishUncertain extends Error {
+  constructor() {
+    super("publication durability unknown");
+    this.name = "PublishUncertain";
+  }
+}
+
+function syncAfterRename(dir: string): void {
+  try {
+    fsHooks.fsyncDir(dir);
+  } catch {
+    throw new PublishUncertain();
+  }
 }
 
 export interface OwnerLock {
@@ -188,7 +208,7 @@ export class ExecutionStore {
       closeSync(fd);
       this.crashAt("record_tmp_written");
       renameSync(temp, file);
-      fsHooks.fsyncDir(this.executionsDir);
+      syncAfterRename(this.executionsDir);
       return;
     }
     publish(file, bytes);
@@ -253,6 +273,11 @@ export class ExecutionStore {
     } catch {
       return undefined;
     }
+  }
+
+  hasBundleFiles(paymentId: string): boolean {
+    const file = this.#bundleFile(paymentId);
+    return existsSync(file) || existsSync(`${file}.sha256`);
   }
 
   removeBundle(paymentId: string): void {

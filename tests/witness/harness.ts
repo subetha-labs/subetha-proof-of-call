@@ -45,8 +45,13 @@ export class FactsDouble implements WitnessRouterFacts {
   }
   async purchase(paymentId: string, caller: Caller): Promise<PurchaseFacts | "not_found"> {
     this.reads += 1;
-    return this.#lookup(paymentId, caller);
+    const found = this.#lookup(paymentId, caller);
+    // T3b's 409 answers for an owned purchase.
+    const refusal = this.refusals.get(paymentId);
+    if (found !== "not_found" && refusal !== undefined) throw new RouterFactsUnavailable(refusal);
+    return found;
   }
+  readonly refusals = new Map<string, "payer_unrecorded" | "facts_not_available">();
   async facts(paymentId: string): Promise<PurchaseFacts | "not_found"> {
     if (this.unreachable) throw new RouterFactsUnavailable("router_unreachable");
     return this.purchases.get(paymentId)?.facts ?? "not_found";
@@ -98,6 +103,7 @@ export class Harness {
   config: Partial<GatewayConfig> = {};
   /** Added to the gateway's clock (retention tests). */
   offsetMs = 0;
+  readonly fatals: string[] = [];
 
   constructor() {
     this.root = mkdtempSync(path.join(tmpdir(), "witness-gw-"));
@@ -129,6 +135,7 @@ export class Harness {
       owner: { pid: this.pid, bootId: this.bootId },
       pidAlive: (pid) => this.alive.has(pid),
       now: () => Date.now() + this.offsetMs,
+      onFatal: (reason) => this.fatals.push(reason),
       log: (event, fields) => this.logs.push(JSON.stringify({ event, ...(fields ?? {}) })),
     });
     this.gateway = gateway;
@@ -172,7 +179,7 @@ export class Harness {
       headerSha256: sha256Hex(`hdr-${MARKER}`),
       finalOrderB64: bytes.toString("base64"),
       target: { host: "api.example.com", port: 443, path: "/v1/price", method: "GET" },
-      tlsMode: "mpc",
+      tlsMode: "proxy",
       verifierAddress: "127.0.0.1:47001",
       payer: PAYER.address,
       profileId: "price-feed",

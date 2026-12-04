@@ -24,6 +24,7 @@ export class FifoScheduler implements Scheduler {
   readonly #onJobError: (error: unknown) => void;
   #running = false;
   #admitting = true;
+  #fenced = false;
   #idle: (() => void)[] = [];
 
   constructor(options: FifoSchedulerOptions) {
@@ -44,7 +45,7 @@ export class FifoScheduler implements Scheduler {
    * Not subject to the admission switch (the record already exists); still bounded by the capacity.
    */
   reserveRecovered(): { readonly ticket: string } | "full" {
-    if (this.#tickets.size >= this.#capacity) return "full";
+    if (this.#fenced || this.#tickets.size >= this.#capacity) return "full";
     const ticket = randomBytes(12).toString("hex");
     this.#tickets.set(ticket, "witness");
     return { ticket };
@@ -53,6 +54,8 @@ export class FifoScheduler implements Scheduler {
   enqueue(ticket: string, job: () => Promise<void>): void {
     // The contract: a ticketed job is never refused. An unknown ticket is a programming error, not a capacity answer.
     if (!this.#tickets.has(ticket)) throw new Error("enqueue without a held ticket");
+    // Fenced: accepted and dropped (never run); restart recovery owns the record.
+    if (this.#fenced) return;
     this.#queue.push({ ticket, job });
     this.#pump();
   }
@@ -69,6 +72,21 @@ export class FifoScheduler implements Scheduler {
     this.#admitting = false;
   }
 
+  /**
+   * Fatal stop (an executor group not confirmed gone, or store durability unknown): nothing more is dispatched, the
+   * queue is dropped (its records stay non-terminal on disk for restart recovery, 5.3), and no ticket is handed out.
+   */
+  fence(): void {
+    this.#fenced = true;
+    this.#admitting = false;
+    this.#queue.length = 0;
+    if (!this.#running) this.#pump();
+  }
+
+  get fenced(): boolean {
+    return this.#fenced;
+  }
+
   get outstanding(): number {
     return this.#tickets.size;
   }
@@ -80,7 +98,7 @@ export class FifoScheduler implements Scheduler {
 
   #pump(): void {
     if (this.#running) return;
-    const next = this.#queue.shift();
+    const next = this.#fenced ? undefined : this.#queue.shift();
     if (next === undefined) {
       const waiting = this.#idle;
       this.#idle = [];

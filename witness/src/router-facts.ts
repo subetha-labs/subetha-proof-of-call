@@ -1,11 +1,13 @@
 /**
  * Router facts adapter (design 4.3 (b), task T3a).
  *
- * 1. The caller-authorized lookup: the Router's existing `GET /v1/purchases/{id}` with the caller's principal, token
- *    and `ownerKey`. Its success IS the ownership check (the Router's own purchase-read rule, X-2). Unknown and
- *    unauthorized purchases give the same answer (`not_found`).
- * 2. Only then the loopback-only facts read on the witness Router (`GET /internal/v1/private/purchases/{id}/facts`,
- *    operator principal, T3b) for the fields the public projection lacks.
+ * The second form of 4.3 (b), as built by T3b (Router PR `task/witness-facts`, `docs/witness-facts.md`): one
+ * loopback-only read on the witness Router's separate facts listener,
+ * `GET http://127.0.0.1:<ROUTER_PRIVATE_FACTS_PORT>/internal/v1/private/purchases/{id}/facts`, that takes the
+ * CALLER's principal, token and `ownerKey` and applies the Router's own purchase-read authorization (X-2). Unknown and
+ * unauthorized purchases are the same `404` (`not_found`). `409 payer_unrecorded` (bought before T3b) and
+ * `409 facts_not_available` (before issuance / hand-over) refuse execution (fail closed). No forwarding header is
+ * ever sent (the listener answers 404 to any).
  *
  * `finalOrderB64` is a bearer secret (it contains the issued payment header): it is never logged, never put into an
  * error, and handed to the caller only inside the returned facts.
@@ -14,15 +16,13 @@ import { decodeCanonicalBase64, isChecksumAddress, MAX_FINAL_ORDER_BYTES, toChec
 
 export type Caller = { readonly principalId: string; readonly token: string; readonly ownerKey: string };
 
-/** What the gateway needs from the Router: `RouterFactsPort` (4.3), plus the two narrower reads it is built from. */
+/** What the gateway needs from the Router: `RouterFactsPort` (4.3) and the ownership answer of the same read. */
 export interface WitnessRouterFacts extends RouterFactsPort {
-  /** The caller-authorized lookup alone (ownership only; `GET /v1/executions/{id}` needs nothing else). */
-  owns(paymentId: string, caller: Caller): Promise<boolean>;
   /**
-   * The loopback facts read alone, WITHOUT an ownership check. Only for re-acquiring the final order at session start
-   * (4.4), for a record whose ownership was settled at admission.
+   * Ownership only (`GET /v1/executions/{id}`): true when the Router authorizes the caller for this purchase, also
+   * when its facts are refused with 409 (the caller owns it; the purchase is just not executable).
    */
-  facts(paymentId: string): Promise<PurchaseFacts | "not_found">;
+  owns(paymentId: string, caller: Caller): Promise<boolean>;
 }
 
 /** A Router answer the adapter cannot use (network failure, unexpected status, malformed facts). Never carries values. */
@@ -36,12 +36,8 @@ export class RouterFactsUnavailable extends Error {
 }
 
 export interface HttpRouterFactsOptions {
-  /** Base URL of the witness Router's public API as the gateway reaches it (loopback on the demo host). */
-  readonly publicBase: string;
-  /** Base URL of the loopback-only facts read. Must be a loopback http(s) URL. */
-  readonly internalBase: string;
-  /** Operator principal of the facts read (from the service's environment; never logged). */
-  readonly operator: { readonly principalId: string; readonly token: string };
+  /** The facts listener's port on 127.0.0.1 (`ROUTER_PRIVATE_FACTS_PORT` of the witness Router; not its main port). */
+  readonly factsPort: number;
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
 }
@@ -51,19 +47,12 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const HEADER_VALUE = /^[\x21-\x7e]{1,512}$/;
 /** The facts answer is small; the final order inside it is bounded by MAX_FINAL_ORDER_BYTES (base64 grows it 4/3). */
 const MAX_FACTS_BYTES = Math.ceil(MAX_FINAL_ORDER_BYTES / 3) * 4 + 16 * 1024;
-const MAX_PROJECTION_BYTES = 256 * 1024;
 const LOOPBACK_VERIFIER = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 const time = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-
-function loopbackUrl(base: string): URL {
-  const url = new URL(base);
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)) throw new Error("the internal facts base must be a loopback URL");
-  return url;
-}
 
 /** A loopback Verifier address `127.0.0.1:<port>` (X-3: it comes from S's purchase state only, and must be local). */
 export function isLoopbackVerifier(value: unknown): value is string {
@@ -142,47 +131,38 @@ async function readBody(response: Response, max: number): Promise<unknown> {
 export function httpRouterFacts(options: HttpRouterFactsOptions): WitnessRouterFacts {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 10_000;
-  const publicBase = new URL(options.publicBase);
-  const internalBase = loopbackUrl(options.internalBase);
-  if (!HEADER_VALUE.test(options.operator.principalId) || !HEADER_VALUE.test(options.operator.token)) throw new Error("the operator principal is not configured");
+  if (!Number.isSafeInteger(options.factsPort) || options.factsPort < 1 || options.factsPort > 65535) throw new Error("the Router facts port must be a TCP port");
+  // Loopback only, by construction: the host is fixed here, only the port is configuration.
+  const base = new URL(`http://127.0.0.1:${options.factsPort}`);
 
-  const get = async (url: URL, headers: Record<string, string>): Promise<Response> => {
+  type Read = { readonly kind: "facts"; readonly facts: PurchaseFacts } | { readonly kind: "not_found" } | { readonly kind: "refused"; readonly code: string };
+
+  const read = async (paymentId: string, caller: Caller): Promise<Read> => {
+    if (!ID.test(paymentId)) return { kind: "not_found" };
+    // Header values that cannot be sent are a caller who cannot own anything: the same answer as an unknown purchase.
+    if (!HEADER_VALUE.test(caller.principalId) || !HEADER_VALUE.test(caller.token) || !HEADER_VALUE.test(caller.ownerKey)) return { kind: "not_found" };
+    const url = new URL(`/internal/v1/private/purchases/${encodeURIComponent(paymentId)}/facts`, base);
+    let response: Response;
     try {
-      return await doFetch(url, { method: "GET", headers: { accept: "application/json", ...headers }, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+      // Exactly these headers: no Forwarded / X-Forwarded-* / X-Real-IP / X-Router-Source / Via (the listener refuses them).
+      response = await doFetch(url, {
+        method: "GET",
+        headers: { accept: "application/json", "x-router-principal": caller.principalId, authorization: `Bearer ${caller.token}`, "x-router-owner-key": caller.ownerKey },
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
     } catch {
       throw new RouterFactsUnavailable("router_unreachable");
     }
-  };
-
-  /** The caller-authorized lookup (4.3 (a)). Returns the projection, or `not_found` (unknown and unauthorized alike). */
-  const lookup = async (paymentId: string, caller: Caller): Promise<Record<string, unknown> | "not_found"> => {
-    if (!ID.test(paymentId)) return "not_found";
-    // Header values that cannot be sent are a caller who cannot own anything: the same answer as an unknown purchase.
-    if (!HEADER_VALUE.test(caller.principalId) || !HEADER_VALUE.test(caller.token) || !HEADER_VALUE.test(caller.ownerKey)) return "not_found";
-    const url = new URL(`/v1/purchases/${encodeURIComponent(paymentId)}`, publicBase);
-    const response = await get(url, { "x-router-principal": caller.principalId, authorization: `Bearer ${caller.token}`, "x-router-owner-key": caller.ownerKey });
     if (response.status === 401 || response.status === 403 || response.status === 404) {
       await response.body?.cancel();
-      return "not_found";
+      return { kind: "not_found" };
     }
-    if (response.status !== 200) {
-      await response.body?.cancel();
-      throw new RouterFactsUnavailable("router_status");
-    }
-    const body = await readBody(response, MAX_PROJECTION_BYTES);
-    if (!isRecord(body)) throw new RouterFactsUnavailable("router_projection_shape");
-    // The projection, when it names the purchase, must name this one.
-    if (body["paymentId"] !== undefined && body["paymentId"] !== paymentId) throw new RouterFactsUnavailable("router_projection_mismatch");
-    return body;
-  };
-
-  const facts = async (paymentId: string): Promise<PurchaseFacts | "not_found"> => {
-    if (!ID.test(paymentId)) return "not_found";
-    const url = new URL(`/internal/v1/private/purchases/${encodeURIComponent(paymentId)}/facts`, internalBase);
-    const response = await get(url, { "x-router-principal": options.operator.principalId, authorization: `Bearer ${options.operator.token}` });
-    if (response.status === 404) {
-      await response.body?.cancel();
-      return "not_found";
+    if (response.status === 409) {
+      // Owned, but not executable: `payer_unrecorded` or `facts_not_available` (anything else: a generic refusal).
+      const body = await readBody(response, 4096).catch(() => undefined);
+      const code = isRecord(body) && (body["error"] === "payer_unrecorded" || body["error"] === "facts_not_available") ? body["error"] : "facts_refused";
+      return { kind: "refused", code };
     }
     if (response.status !== 200) {
       await response.body?.cancel();
@@ -190,24 +170,19 @@ export function httpRouterFacts(options: HttpRouterFactsOptions): WitnessRouterF
     }
     const parsed = parsePurchaseFacts(await readBody(response, MAX_FACTS_BYTES), paymentId);
     if (parsed === undefined) throw new RouterFactsUnavailable("router_facts_shape");
-    return parsed;
+    return { kind: "facts", facts: parsed };
   };
 
   return {
     async owns(paymentId, caller) {
-      return (await lookup(paymentId, caller)) !== "not_found";
+      return (await read(paymentId, caller)).kind !== "not_found";
     },
-    facts,
     async purchase(paymentId, caller) {
-      const projection = await lookup(paymentId, caller);
-      if (projection === "not_found") return "not_found";
-      const read = await facts(paymentId);
-      // Owned per the Router but no facts: the facts read and the public read disagree; fail closed, not "not found".
-      if (read === "not_found") throw new RouterFactsUnavailable("router_facts_missing");
-      // Cross-check what both reads carry: the intent digest of the public projection (`private.intentSha256`).
-      const privatePart = projection["private"];
-      if (isRecord(privatePart) && privatePart["intentSha256"] !== undefined && privatePart["intentSha256"] !== read.intentSha256) throw new RouterFactsUnavailable("router_reads_disagree");
-      return read;
+      const answer = await read(paymentId, caller);
+      if (answer.kind === "not_found") return "not_found";
+      // 409: refuse execution (fail closed); the gateway answers final_order_unavailable.
+      if (answer.kind === "refused") throw new RouterFactsUnavailable(answer.code);
+      return answer.facts;
     },
   };
 }
