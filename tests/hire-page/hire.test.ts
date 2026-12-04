@@ -1,0 +1,621 @@
+/**
+ * `/hire` (witness design 10, requirements H-1..H-4, N-5) over HTTP, with doubles behind the requester: a fake ENS
+ * resolution port, the real worker service (lane W) on a loopback TLS server reached through the pinned transport,
+ * the Router and lab doubles, and the witness gateway double. The desk runs the same requester code as the toolkit
+ * (`ensHireSeam` → `hireEns`), and the live service's real gate (budget file, rate limits, pause).
+ */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import type { Server } from "node:http";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type { EnsResolutionPort } from "../../agents/requester/src/hire-ens.js";
+import { appendLedger } from "../../agents/requester/src/ledger.js";
+import { signPersonalWithKey } from "../../agents/requester/src/router.js";
+import { WitnessTransport } from "../../agents/requester/src/transport-witness.js";
+import { quoteFirstValues, scriptedBrain } from "../../agents/worker/src/agent.js";
+import { memoryOnlyBrain } from "../../agents/worker/src/brains.js";
+import { DEFAULT_LIMITS } from "../../agents/worker-service/src/config.js";
+import { workerAccessOf, workerRequestListener } from "../../agents/worker-service/src/mcp.js";
+import { WorkerService } from "../../agents/worker-service/src/service.js";
+import { TaskStore } from "../../agents/worker-service/src/store.js";
+import { llmsTxt } from "../../live/src/guide.js";
+import { outputGuard } from "../../live/src/guard.js";
+import { DEFAULT_INSTRUCTION, HireDesk, hireConfigOf, hireNoscript, signedPaymentOf, untrustedText, type HireConfig, type HireDeskDeps, type HireGate, type HireProvider } from "../../live/src/hire.js";
+import { initializeBudget } from "../../live/src/limits.js";
+import { createLiveServer } from "../../live/src/server.js";
+import { LiveService } from "../../live/src/service.js";
+import type { EnsSnapshot } from "../../packages/identity/src/ens.js";
+import { signerFromPrivateKey, type IdentitySigner } from "../../packages/identity/src/sign.js";
+import { canonicalFinalOrder, HIRE_RECORD_VERSION } from "../../packages/protocol/src/index.js";
+import { privateDir, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
+import { CANARY, fakeLab, fakeRouter, sessionRecorded, type FakeLab, type FakeRouter } from "../fakes.js";
+import { makeTestCert, TEST_HOSTNAME } from "../identity/tls-fixture.js";
+import { doubles, testConfig } from "../live-doubles.js";
+import { startGatewayDouble, type GatewayDouble } from "../requester-remote/gateway-double.js";
+
+const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "live", "public");
+const NAME = "research.subetha-agents.eth";
+const NOCALL = "no-calls.subetha-agents.eth";
+const STRANGER = "stranger.eth";
+const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+const PROVIDER: HireProvider = { id: "eth-price", description: "Reference ETH price in USDC (JSON)", method: "GET", host: "api.example.com", path: "/v1/price", profileId: "priv-a-x402-get", upstream: { protocol: "x402", network: "eip155:84532", asset: USDC, payTo: "0x9014000000000000000000000000000000006fE1", maxAmount: "10000" } };
+const OTHER: HireProvider = { ...PROVIDER, id: "eth-other", path: "/v1/other" };
+const tls = makeTestCert();
+const T0 = Date.UTC(2026, 11, 4, 12, 0, 5);
+// Attacker-controlled ENS text, built from code points so that no invisible character sits in this source file.
+const BIDI = String.fromCharCode(0x202e);
+const HOSTILE_CONTEXT = `<script>alert(1)</script>${BIDI}evil\u0007 <img src=x onerror=alert(2)>`;
+
+const clock = { ms: T0 };
+const now = (): number => clock.ms;
+const sleep = async (ms: number): Promise<void> => {
+  clock.ms += Math.max(ms, 1);
+  await new Promise((done) => setTimeout(done, 5));
+};
+
+interface Hosted {
+  readonly signer: IdentitySigner;
+  readonly endpoint: string;
+  readonly service: WorkerService;
+  readonly store: TaskStore;
+  posts: number;
+}
+
+let root: string;
+let workerServer: HttpsServer;
+let workerPort = 0;
+const hosted = new Map<string, Hosted>();
+let gateway: GatewayDouble;
+let router: FakeRouter & { attested: Map<string, string> };
+let lab: FakeLab;
+let live: LiveService;
+let server: Server | undefined;
+let base = "";
+let desk: HireDesk;
+let fundingKey: `0x${string}`;
+let resolutions: string[] = [];
+const snapshots = new Map<string, EnsSnapshot>();
+
+function hostWorker(prefix: string, ensName: string, brain: "scripted" | "memory-only"): Hosted {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "poc-hire-page-worker-"));
+  const store = new TaskStore(dir);
+  store.open();
+  const signer = signerFromPrivateKey(generatePrivateKey());
+  const endpoint = `https://${TEST_HOSTNAME}/${prefix}/mcp`;
+  const service = new WorkerService({
+    store,
+    signer,
+    own: { endpoint, ensNames: [ensName] },
+    brainFor: (task) => (brain === "scripted" ? scriptedBrain(task.apis.map((api) => ({ call: api.id })), (outcomes) => quoteFirstValues(outcomes)) : memoryOnlyBrain()),
+    brainName: brain,
+    limits: DEFAULT_LIMITS,
+    now,
+  });
+  const entry: Hosted = { signer, endpoint, service, store, posts: 0 };
+  hosted.set(prefix, entry);
+  (entry as Hosted & { dir: string }).dir = dir;
+  return entry;
+}
+
+const snapshotOf = (ensName: string, worker: Hosted, overrides: Partial<EnsSnapshot> = {}): EnsSnapshot => ({ ensName, chainId: 11155111, address: worker.signer.address, blockNumber: "7000000", blockHash: `0x${"ab".repeat(32)}`, agentContext: "research worker", endpoints: { mcp: worker.endpoint, web: "https://demo.example.org" }, ...overrides });
+
+const resolve: EnsResolutionPort = async (name) => {
+  resolutions.push(name);
+  const snapshot = snapshots.get(name);
+  return snapshot === undefined ? { ok: false, reason: "ens_name_not_found", ensName: name } : { ok: true, snapshot };
+};
+
+/** The Router facts the T3b read would return, from the requester's call records under the desk's data directory. */
+function factsFrom(paymentId: string) {
+  const hireRoot = path.join(root, "hire");
+  if (!existsSync(hireRoot)) return undefined;
+  for (const id of readdirSync(hireRoot)) {
+    for (const part of ["main", "contrast"]) {
+      const calls = path.join(hireRoot, id, part, `task-${id}`, "requester-home", "calls");
+      if (!existsSync(calls)) continue;
+      for (const entry of readdirSync(calls)) {
+        const call = readJson(path.join(calls, entry, "call.json")) as Record<string, unknown> | undefined;
+        if (call?.["paymentId"] !== paymentId) continue;
+        const orderFile = path.join(calls, entry, "order_final.json");
+        if (!existsSync(orderFile)) return undefined;
+        const canonical = canonicalFinalOrder(readFileSync(orderFile), "lab");
+        if (!canonical.ok) return undefined;
+        return { ownerKey: CANARY.ownerKey, orderId: String(call["orderId"]), intentSha256: String(call["intentSha256"]), payer: privateKeyToAccount(fundingKey).address, finalOrderSha256: canonical.value.sha256 };
+      }
+    }
+  }
+  return undefined;
+}
+
+function routerDouble(): FakeRouter & { attested: Map<string, string> } {
+  const base = fakeRouter(now) as FakeRouter & { attested: Map<string, string> };
+  base.attested = new Map();
+  const attest = base.privateAttest.bind(base);
+  base.privateAttest = async (input) => {
+    base.attested.set(input.paymentId, createHash("sha256").update(Buffer.from(input.bundleB64, "base64")).digest("hex"));
+    return attest(input);
+  };
+  const status = base.status.bind(base);
+  base.status = async (paymentId, ownerKey) => {
+    const result = await status(paymentId, ownerKey);
+    const digest = base.attested.get(paymentId);
+    if (!result.found || digest === undefined) return result;
+    const projection = result.projection as Record<string, unknown> & { private: Record<string, unknown>; status: string };
+    return { found: true, projection: { ...projection, private: { ...projection.private, attest: { bundleSha256: digest, result: projection.status === "delivered_private" ? "delivered_private" : "unknown" } } } };
+  };
+  return base;
+}
+
+function hireConfig(overrides: Partial<HireConfig> = {}): HireConfig {
+  return {
+    defaultName: NAME,
+    sponsoredNames: [NAME],
+    operatedNames: [NAME, NOCALL],
+    witnessOrigin: gateway.origin,
+    requesterId: "sponsored:https://demo.example.org",
+    maxApis: 2,
+    maxCalls: 2,
+    perCallMaxAtomic: 20_000n,
+    totalMaxAtomic: 40_000n,
+    mandateMinutes: 20,
+    instruction: DEFAULT_INSTRUCTION,
+    hires: { perIpPerHour: 5, perIpPerDay: 10, globalPerHour: 20 },
+    resolves: { perIpPerHour: 30, perIpPerDay: 300, globalPerHour: 600 },
+    quotesPerMinute: 4,
+    retain: 50,
+    trust: "lab-fixture-ca",
+    ...overrides,
+  };
+}
+
+function newDesk(overrides: Partial<HireConfig> = {}, gate: HireGate = live, catalogue: HireDeskDeps["catalogue"] = async () => ({ ok: true, version: "test-1", providers: [PROVIDER, OTHER] })): HireDesk {
+  return new HireDesk({
+    config: hireConfig(overrides),
+    dataDir: root,
+    gate,
+    resolve,
+    catalogue,
+    requester: {
+      router,
+      lab,
+      transportFor: (home) => new WitnessTransport({ home, witnessOrigin: gateway.origin, access: { principalId: "witness-judge", token: "witness-token" }, signText: (text) => signPersonalWithKey(fundingKey, text), now, sleep, pollMs: 1_000 }),
+      connection: { pin: { resolve: async () => [{ address: "127.0.0.1", family: 4 }], isForbidden: () => false }, fetch: { port: workerPort, ca: tls.cert } },
+    },
+    guard: outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken, CANARY.ownerKey, "witness-token"]),
+    now,
+    sleep,
+    idleTimeoutMs: 60_000,
+  });
+}
+
+async function boot(withDesk: HireDesk | undefined): Promise<void> {
+  server = createLiveServer({ config: testConfig(root), service: live, guard: outputGuard([root, os.tmpdir(), CANARY.bearer, CANARY.fundingKey, CANARY.principalToken, CANARY.ownerKey]), publicDir, advertiseAgentTasks: true, ...(withDesk === undefined ? {} : { hire: withDesk }) });
+  await new Promise<void>((done) => server!.listen(0, "127.0.0.1", done));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+const get = (route: string): Promise<Response> => fetch(`${base}${route}`);
+const post = (route: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> => fetch(`${base}${route}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+const budget = (): { spentLifetime: string; reservations: Record<string, string> } => JSON.parse(readFileSync(path.join(root, "budget.json"), "utf8")) as { spentLifetime: string; reservations: Record<string, string> };
+
+beforeEach(async () => {
+  clock.ms = T0;
+  resolutions = [];
+  snapshots.clear();
+  root = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-hire-page-"));
+  initializeBudget(root, T0);
+  fundingKey = generatePrivateKey();
+  router = routerDouble();
+  lab = fakeLab();
+  gateway = await startGatewayDouble({ facts: factsFrom, now, onSession: (id) => sessionRecorded(router, id) });
+  live = new LiveService({ config: testConfig(root), steps: doubles({ ms: T0 }).steps, now, sleep: async () => undefined });
+  workerServer = createHttpsServer({ key: tls.key, cert: tls.cert }, (request, response) => {
+    const prefix = (request.url ?? "").split("/")[1] ?? "";
+    const target = hosted.get(prefix);
+    if (target === undefined) {
+      response.statusCode = 404;
+      response.end();
+      return;
+    }
+    if (request.method === "POST") target.posts += 1;
+    request.url = (request.url ?? "").slice(prefix.length + 1);
+    workerRequestListener({ service: target.service, access: workerAccessOf(target.endpoint, workerPort, [`${TEST_HOSTNAME}:${workerPort}`]) })(request, response);
+  });
+  await new Promise<void>((done) => workerServer.listen(0, "127.0.0.1", done));
+  workerPort = (workerServer.address() as AddressInfo).port;
+});
+
+afterEach(async () => {
+  await desk?.idle();
+  if (server?.listening === true) {
+    await new Promise<void>((done) => {
+      server!.closeAllConnections();
+      server!.close(() => done());
+    });
+  }
+  server = undefined;
+  await new Promise<void>((done) => workerServer.close(() => done()));
+  for (const entry of hosted.values()) {
+    entry.service.stop();
+    entry.store.close();
+    rmSync((entry as Hosted & { dir: string }).dir, { recursive: true, force: true });
+  }
+  hosted.clear();
+  await gateway.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("/hire end to end (doubles behind the sponsored requester)", () => {
+  it("resolve shows every record at a pinned block; hire runs through the same requester code; each step, the signed answer, quote matches, spending and the no-call contrast are shown; the books are settled", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    desk = newDesk();
+    await boot(desk);
+
+    const info = (await (await get("/api/hire")).json()) as any;
+    expect(info).toMatchObject({ enabled: true, accepting: true, defaultName: NAME, requester: { label: "Sponsored requester; team test funds", operatedBy: "SubEtha" }, caps: { maxApis: 2, maxCalls: 2, totalMaxAtomic: "40000" }, noCallContrast: { kind: "local" } });
+    expect(info.apis.map((api: { id: string }) => api.id)).toEqual(["eth-price", "eth-other"]);
+    expect(Object.keys(info.disclosures)).toEqual(expect.arrayContaining(["sponsoredRequester", "commonOperator", "executorSeesPlaintext", "verifierSees", "ensSignature"]));
+
+    const resolved = await post("/api/hire/resolve", { name: NAME });
+    expect(resolved.status).toBe(200);
+    const view = (await resolved.json()) as any;
+    expect(view.resolution).toEqual({
+      ensName: NAME,
+      chainId: 11155111,
+      records: { address: worker.signer.address, "agent-context": { untrusted: true, text: "research worker" }, "agent-endpoint[mcp]": { untrusted: true, text: worker.endpoint }, "agent-endpoint[web]": { untrusted: true, text: "https://demo.example.org" } },
+      block: { number: "7000000", hash: `0x${"ab".repeat(32)}` },
+      links: { ensApp: `https://sepolia.app.ens.domains/${NAME}`, address: `https://sepolia.etherscan.io/address/${worker.signer.address}`, block: "https://sepolia.etherscan.io/block/7000000" },
+    });
+    expect(view).toMatchObject({ sponsored: true, operatedBySubEtha: true });
+    // Resolving contacts nothing but the ENS port.
+    expect(worker.posts).toBe(0);
+
+    const started = await post("/api/hire", { name: NAME, apis: ["eth-price"] });
+    expect(started.status).toBe(202);
+    const { id } = (await started.json()) as { id: string };
+    expect(id).toMatch(/^[0-9a-f]{24}$/);
+    // The whole cap is reserved on disk before anything is signed.
+    expect(budget().reservations[id]).toBe("40000");
+    await desk.idle();
+
+    const done = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(done.state).toBe("done");
+    expect(done.requester).toEqual({ id: "sponsored:https://demo.example.org", label: "Sponsored requester; team test funds", operatedBy: "SubEtha" });
+    expect(done.hire.worker).toMatchObject({ ensName: NAME, records: { address: worker.signer.address }, block: { number: "7000000" }, pinnedAddress: "127.0.0.1", operatedBySubEtha: true });
+    expect(done.hire.steps).toEqual([expect.objectContaining({ step: "resolve", state: "done" }), expect.objectContaining({ step: "challenge_signed", state: "pass", expectedSigner: worker.signer.address })]);
+    expect(done.hire.calls).toHaveLength(1);
+    expect(done.hire.calls[0]).toMatchObject({ seq: 1, apiId: "eth-price", url: "https://api.example.com/v1/price", callNumber: 1, policy: { state: "pass", totalAtomic: "11000" }, paid: { state: "paid", routerOutcome: "awaiting_session" }, witnessed: { state: "pass", executionState: "bundle_ready" }, verified: { state: "pass", proofCheckedBy: "requester" } });
+    expect(done.hire.answer).toMatchObject({ present: true, untrusted: true, signature: { checkedAgainst: worker.signer.address, valid: true } });
+    expect(done.hire.claims.length).toBeGreaterThan(0);
+    expect(done.hire.claims.every((claim: { matched: boolean }) => claim.matched)).toBe(true);
+    expect(done.hire.summary).toMatchObject({ reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, quotes: "all_matched" });
+    expect(done.hire.spending).toMatchObject({ fromRequesterLedger: true, committedAtomic: "11000", reservedCalls: 1, routerConfirmedPaidCalls: 1 });
+    expect(done.hire.spending.note).toContain("not a statement that every reserved amount was paid");
+    // The same answer from a worker that made no call: nothing it quotes matches.
+    expect(done.contrast).toMatchObject({ kind: "local", available: true, calls: [], summary: { reservedCalls: 0, paidCalls: 0, verifiedCalls: 0, matchedQuotes: 0 }, answer: { present: true, signature: { valid: false } } });
+    expect(done.contrast.answer.text).toBe(done.hire.answer.text);
+    expect(done.contrast.claims.every((claim: { matched: boolean }) => !claim.matched)).toBe(true);
+    expect(done.disclosures.executorSeesPlaintext).toContain("plaintext");
+    expect(done.nonClaims.length).toBeGreaterThan(3);
+    // Exactly one quote, one signature, one purchase, one execution.
+    expect({ quote: router.counts.quote, sign: router.counts.sign, purchase: router.counts.purchase, posts: gateway.counts.admitted }).toEqual({ quote: 1, sign: 1, purchase: 1, posts: 1 });
+    // A fresh resolution for the hire (not the page's earlier look-up).
+    expect(resolutions).toEqual([NAME, NAME]);
+    // Settled to the requester's ledger.
+    expect(budget()).toMatchObject({ spentLifetime: "11000", reservations: {} });
+
+    // The page and its no-JavaScript view.
+    const page = await get(`/hire/${id}`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Sponsored requester; team test funds.");
+    expect(html).toContain("SubEtha's executor sees the request and the response in plaintext.");
+    expect(html).toContain("The Verifier sees the request, not the response body.");
+    expect(html).toContain("What the ENS signature says.");
+    expect(html).toContain(`<code>${worker.signer.address}</code>`);
+    // The no-JavaScript view shows the contrast's answer too.
+    expect(html).toContain("Its answer (untrusted text):");
+    expect(html).not.toMatch(/<script(?![^>]*src=)/);
+    expect((await get("/hire.js")).headers.get("content-type")).toContain("javascript");
+  });
+
+  it("a name off the sponsor allowlist is resolved and shown, then refused as not_sponsored: nothing reserved, contacted or paid", async () => {
+    const worker = hostWorker("a", STRANGER, "scripted");
+    snapshots.set(STRANGER, snapshotOf(STRANGER, worker));
+    desk = newDesk();
+    await boot(desk);
+    const resolved = (await (await post("/api/hire/resolve", { name: STRANGER })).json()) as any;
+    expect(resolved).toMatchObject({ sponsored: false, operatedBySubEtha: false, resolution: { ensName: STRANGER } });
+    expect(resolved.notSponsored).toContain("not_sponsored");
+    const refused = await post("/api/hire", { name: STRANGER, apis: ["eth-price"] });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: "not_sponsored" });
+    expect(worker.posts).toBe(0);
+    expect(router.counts.quote).toBe(0);
+    expect(budget().reservations).toEqual({});
+    // An unknown name is a fixed ENS refusal, not sponsor policy.
+    const unknown = await post("/api/hire/resolve", { name: "nobody.eth" });
+    expect(unknown.status).toBe(422);
+    expect(await unknown.json()).toMatchObject({ error: "ens_name_not_found" });
+  });
+
+  it("attacker-controlled ENS text is shown as text: invisible characters removed, never a link, escaped in the no-JavaScript view", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker, { agentContext: HOSTILE_CONTEXT, endpoints: { mcp: worker.endpoint, web: "javascript:alert(3)" } }));
+    desk = newDesk();
+    await boot(desk);
+    const resolved = (await (await post("/api/hire/resolve", { name: NAME })).json()) as any;
+    expect(resolved.resolution.records["agent-context"]).toEqual({ untrusted: true, text: "<script>alert(1)</script>evil <img src=x onerror=alert(2)>" });
+    expect(resolved.resolution.records["agent-endpoint[web]"]).toEqual({ untrusted: true, text: "javascript:alert(3)" });
+    expect(Object.values(resolved.resolution.links).every((href) => typeof href === "string" && /^https:\/\/sepolia\./.test(href))).toBe(true);
+
+    const started = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    await desk.idle();
+    const html = await (await get(`/hire/${started.id}`)).text();
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;evil &lt;img src=x onerror=alert(2)&gt;");
+    expect(html).not.toContain("<script>alert(1)");
+    expect(html).not.toContain("<img src=x");
+    expect(html).not.toContain('href="javascript:');
+    // The page script never writes HTML.
+    const script = readFileSync(path.join(publicDir, "hire.js"), "utf8");
+    expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
+  });
+
+  it("with HIRE_NOCALL_NAME the contrast is a live hire of the labelled no-call worker by its ENS name", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    const nocall = hostWorker("b", NOCALL, "memory-only");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    snapshots.set(NOCALL, snapshotOf(NOCALL, nocall, { agentContext: "Labelled no-call test worker" }));
+    desk = newDesk({ noCallName: NOCALL });
+    await boot(desk);
+    const started = await post("/api/hire", { name: NAME, apis: ["eth-price", "eth-other"] });
+    expect(started.status).toBe(202);
+    const { id } = (await started.json()) as { id: string };
+    // Both hires' caps are held.
+    expect(budget().reservations[id]).toBe("80000");
+    await desk.idle();
+    const done = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(done.hire.summary).toMatchObject({ paidCalls: 2, verifiedCalls: 2 });
+    expect(done.contrast).toMatchObject({ kind: "ens", worker: { ensName: NOCALL, operatedBySubEtha: true }, answer: { present: true, signature: { valid: true, checkedAgainst: nocall.signer.address } }, summary: { paidCalls: 0, verifiedCalls: 0 }, calls: [] });
+    expect(done.contrast.answer.text).toContain("No current data was fetched");
+    expect(budget()).toMatchObject({ spentLifetime: "22000", reservations: {} });
+  });
+
+  it("paid work turned off after admission: the gate stops the hire before any quote; nothing is signed and the reservation is released", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    const gate: HireGate = { admitTask: (address, id, cap) => live.admitTask(address, id, cap), settleTask: (id, spent, payment) => live.settleTask(id, spent, payment), unresolvedTasks: () => live.unresolvedTasks(), paidGate: () => ({ ok: false, reason: "paid_runs_paused" }) };
+    desk = newDesk({}, gate);
+    await boot(desk);
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    await desk.idle();
+    expect({ quote: router.counts.quote, sign: router.counts.sign }).toEqual({ quote: 0, sign: 0 });
+    const done = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(done.hire.calls[0]).toMatchObject({ policy: { state: "refused" } });
+    expect(budget()).toMatchObject({ spentLifetime: "0", reservations: {} });
+  });
+
+  it("one hire at a time, the per-address hire limit, and input checks", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    desk = newDesk({ hires: { perIpPerHour: 1, perIpPerDay: 1, globalPerHour: 10 } });
+    await boot(desk);
+    expect((await post("/api/hire", { name: NAME, apis: ["eth-price", "eth-other", "x"] })).status).toBe(400);
+    expect((await post("/api/hire", { name: NAME, apis: ["not-listed"] })).status).toBe(400);
+    expect((await post("/api/hire", { name: NAME, apis: ["eth-price", "eth-price"] })).status).toBe(400);
+    expect((await post("/api/hire", { name: "<b>.eth", apis: ["eth-price"] })).status).toBe(400);
+    expect((await post("/api/hire", { name: NAME, apis: ["eth-price"] }, { "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect((await get("/api/hire/resolve")).status).toBe(405);
+    const first = await post("/api/hire", { name: NAME, apis: ["eth-price"] });
+    expect(first.status).toBe(202);
+    const busy = await post("/api/hire", { name: NAME, apis: ["eth-price"] });
+    expect(busy.status).toBe(503);
+    expect(await busy.json()).toMatchObject({ error: "hire_busy" });
+    await desk.idle();
+    const limited = await post("/api/hire", { name: NAME, apis: ["eth-price"] });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).not.toBeNull();
+    expect((await get("/api/hire/0123456789abcdef01234567")).status).toBe(404);
+  });
+
+  it("a production-shaped `unknown` purchase answer is shown as uncertain (never paid, never refused), stays counted, and adds to the pause streak", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    router.purchaseOutcome = "unknown";
+    desk = newDesk();
+    await boot(desk);
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    await desk.idle();
+    const done = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(done.hire.calls[0]).toMatchObject({ policy: { state: "pass" }, paid: { state: "uncertain", routerOutcome: "unknown" }, verified: { state: "fail" } });
+    expect(done.hire.summary).toMatchObject({ reservedCalls: 1, paidCalls: 0, verifiedCalls: 0 });
+    expect(budget()).toMatchObject({ spentLifetime: "11000", reservations: {} });
+    const admission = JSON.parse(readFileSync(path.join(root, "paid-admission.json"), "utf8")) as { consecutiveAmbiguous: number };
+    expect(admission.consecutiveAmbiguous).toBe(1);
+    // The one mapping used for display and accounting.
+    expect(["awaiting_session", "finalize_failed", "paid_data_unavailable"].map(signedPaymentOf)).toEqual(["paid", "paid", "paid"]);
+    expect(["unknown", "response_lost", "uncertain", undefined, "something_new"].map(signedPaymentOf)).toEqual(["uncertain", "uncertain", "uncertain", "uncertain", "uncertain"]);
+    expect(["rejected", "payment_required"].map(signedPaymentOf)).toEqual(["refused_by_router", "refused_by_router"]);
+  });
+
+  it("two hires started at once behind a slow catalogue: exactly one is admitted", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    let release!: () => void;
+    const held = new Promise<void>((done) => (release = done));
+    desk = newDesk({}, live, async () => {
+      await held;
+      return { ok: true, version: "test-1", providers: [PROVIDER] };
+    });
+    const one = desk.start({ name: NAME, apis: ["eth-price"] }, "198.51.100.1");
+    const two = desk.start({ name: NAME, apis: ["eth-price"] }, "198.51.100.2");
+    release();
+    const answers = await Promise.all([one, two]);
+    expect(answers.map((answer) => answer.status).sort()).toEqual([202, 503]);
+    expect(answers.find((answer) => !answer.ok)).toMatchObject({ error: "hire_busy" });
+    expect(Object.keys(budget().reservations)).toHaveLength(1);
+    await desk.idle();
+    expect(router.counts.purchase).toBe(1);
+  });
+
+  it("paid work paused between the quote and the signature: nothing is signed or bought; the reserved call stays counted", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    const gate: HireGate = { admitTask: (address, id, cap) => live.admitTask(address, id, cap), settleTask: (id, spent, payment) => live.settleTask(id, spent, payment), unresolvedTasks: () => live.unresolvedTasks(), paidGate: () => (router.counts.quote >= 1 ? { ok: false, reason: "paid_runs_paused" } : { ok: true }) };
+    desk = newDesk({}, gate);
+    const started = await desk.start({ name: NAME, apis: ["eth-price"] }, "198.51.100.1");
+    expect(started.status).toBe(202);
+    await desk.idle();
+    expect({ quote: router.counts.quote, sign: router.counts.sign, purchase: router.counts.purchase }).toEqual({ quote: 1, sign: 0, purchase: 0 });
+    const done = desk.view((started as { body: { id: string } }).body.id) as any;
+    expect(done.hire.calls[0]).toMatchObject({ paid: { state: "not_signed" } });
+    expect(budget()).toMatchObject({ spentLifetime: "11000", reservations: {} });
+  });
+
+  it("a hire published but not settled before a crash is settled once from its ledger; a second recovery changes nothing", async () => {
+    desk = newDesk();
+    const id = "89abcdef0123456789abcdef";
+    const dir = privateDir(path.join(root, "hire", id));
+    writePrivateJson(path.join(dir, "job.json"), { version: "subetha-live-hire-v1", id, createdAt: new Date(T0).toISOString(), name: NAME, apiIds: ["eth-price"], reserved: "40000", contrast: "local" });
+    expect(live.admitTask("203.0.113.9", id, 40_000n)).toEqual({ ok: true });
+    const home = path.join(dir, "main", `task-${id}`, "requester-home");
+    mkdirSync(home, { recursive: true });
+    const ledger = path.join(home, "ledger.jsonl");
+    appendLedger(ledger, { type: "call_reserved", callNumber: 1, orderId: "a".repeat(64), intentSha256: "b".repeat(64), quoteId: "q", paymentId: "p", total: "11000", upstream: "10000", routerFee: "1000" });
+    appendLedger(ledger, { type: "call_signed", callNumber: 1 });
+    appendLedger(ledger, { type: "call_purchase", callNumber: 1, outcome: "awaiting_session" });
+    writePrivateJson(path.join(dir, "view.json"), { id, state: "done" });
+    const restarted = new LiveService({ config: testConfig(root), steps: doubles({ ms: T0 }).steps, now, sleep: async () => undefined });
+    newDesk({}, restarted).recover();
+    expect(budget()).toMatchObject({ spentLifetime: "11000", reservations: {} });
+    const again = new LiveService({ config: testConfig(root), steps: doubles({ ms: T0 }).steps, now, sleep: async () => undefined });
+    newDesk({}, again).recover();
+    expect(budget()).toMatchObject({ spentLifetime: "11000", reservations: {} });
+    expect(router.counts.quote).toBe(0);
+  });
+
+  it("a recovered hire never shows a pending state: a purchased call without a verdict is not verified (interrupted), a reserved but unsigned call is not signed", async () => {
+    const id = "fedcba9876543210fedcba98";
+    const dir = privateDir(path.join(root, "hire", id));
+    writePrivateJson(path.join(dir, "job.json"), { version: "subetha-live-hire-v1", id, createdAt: new Date(T0).toISOString(), name: NAME, apiIds: ["eth-price", "eth-other"], reserved: "40000", contrast: "local" });
+    expect(live.admitTask("203.0.113.9", id, 40_000n)).toEqual({ ok: true });
+    const home = path.join(dir, "main", `task-${id}`, "requester-home");
+    mkdirSync(home, { recursive: true });
+    const at = new Date(T0).toISOString();
+    writePrivateJson(path.join(home, "hire.json"), {
+      version: HIRE_RECORD_VERSION,
+      taskId: `task-${id}`,
+      worker: { kind: "ens", ensName: NAME, chainId: 11155111, address: privateKeyToAccount(generatePrivateKey()).address, blockNumber: "7000000", blockHash: `0x${"ab".repeat(32)}`, agentContext: "research worker", endpoints: { mcp: "https://worker.test/a/mcp" }, pinnedAddress: "203.0.113.7" },
+      acceptance: { text: "x", signature: "0x", valid: true },
+      seqs: [
+        { seq: 1, apiId: "eth-price", history: [{ state: "received", at }, { state: "planning", callNumber: 1, at }] },
+        { seq: 2, apiId: "eth-other", history: [{ state: "received", at }, { state: "planning", callNumber: 2, at }] },
+      ],
+      supplied: [],
+    });
+    const ledger = path.join(home, "ledger.jsonl");
+    appendLedger(ledger, { type: "call_reserved", callNumber: 1, orderId: "a".repeat(64), intentSha256: "b".repeat(64), quoteId: "q1", paymentId: "p1", total: "11000", upstream: "10000", routerFee: "1000" });
+    appendLedger(ledger, { type: "call_signed", callNumber: 1 });
+    appendLedger(ledger, { type: "call_purchase", callNumber: 1, outcome: "awaiting_session" });
+    appendLedger(ledger, { type: "call_reserved", callNumber: 2, orderId: "c".repeat(64), intentSha256: "d".repeat(64), quoteId: "q2", paymentId: "p2", total: "11000", upstream: "10000", routerFee: "1000" });
+    const restarted = new LiveService({ config: testConfig(root), steps: doubles({ ms: T0 }).steps, now, sleep: async () => undefined });
+    const fresh = newDesk({}, restarted);
+    fresh.recover();
+    const view = fresh.view(id) as any;
+    expect(view.state).toBe("done");
+    expect(view.hire.steps.map((step: { state: string }) => step.state)).toEqual(["done", "pass"]);
+    expect(view.hire.calls[0]).toMatchObject({ policy: { state: "pass" }, paid: { state: "paid" }, witnessed: { state: "no_bundle" }, verified: { state: "fail", reason: "interrupted_no_verdict" } });
+    expect(view.hire.calls[1]).toMatchObject({ policy: { state: "pass" }, paid: { state: "not_signed" }, witnessed: { state: "none" }, verified: { state: "fail", reason: "not_paid" } });
+    expect(JSON.stringify(view)).not.toMatch(/"state":"(pending|running|pending_verdict)"/);
+    expect(budget()).toMatchObject({ spentLifetime: "22000", reservations: {} });
+    // The page never turns "no Router confirmation" into "nothing was paid".
+    const script = readFileSync(path.join(publicDir, "hire.js"), "utf8");
+    expect(script).not.toContain("no call paid");
+    expect(script).toContain("Router-confirmed paid call(s)");
+  });
+
+  it("a hire left open by a crash is not resumed: settled from its own ledger (signed, outcome unknown: counted, ambiguous) and shown as interrupted", async () => {
+    desk = newDesk();
+    const id = "0123456789abcdef01234567";
+    const dir = privateDir(path.join(root, "hire", id));
+    writePrivateJson(path.join(dir, "job.json"), { version: "subetha-live-hire-v1", id, createdAt: new Date(T0).toISOString(), name: NAME, apiIds: ["eth-price"], reserved: "40000", contrast: "local" });
+    expect(live.admitTask("203.0.113.9", id, 40_000n)).toEqual({ ok: true });
+    const home = path.join(dir, "main", `task-${id}`, "requester-home");
+    mkdirSync(home, { recursive: true });
+    const ledger = path.join(home, "ledger.jsonl");
+    appendLedger(ledger, { type: "mandate_created", taskId: `task-${id}` });
+    appendLedger(ledger, { type: "call_reserved", callNumber: 1, orderId: "a".repeat(64), intentSha256: "b".repeat(64), quoteId: "q", paymentId: "p", total: "11000", upstream: "10000", routerFee: "1000" });
+    appendLedger(ledger, { type: "call_signed", callNumber: 1 });
+    // The restart: a new service process inherits the reservation from the budget file.
+    const restarted = new LiveService({ config: testConfig(root), steps: doubles({ ms: T0 }).steps, now, sleep: async () => undefined });
+    expect(restarted.unresolvedTasks()).toEqual([{ id, amount: 40_000n }]);
+    const fresh = newDesk({}, restarted);
+    fresh.recover();
+    expect(restarted.unresolvedTasks()).toEqual([]);
+    expect(budget()).toMatchObject({ spentLifetime: "11000", reservations: {} });
+    const admission = JSON.parse(readFileSync(path.join(root, "paid-admission.json"), "utf8")) as { consecutiveAmbiguous: number };
+    expect(admission.consecutiveAmbiguous).toBe(1);
+    expect(fresh.view(id)).toMatchObject({ id, state: "done", interrupted: expect.stringContaining("not resumed") });
+  });
+});
+
+describe("/hire configuration, guides and rendering", () => {
+  it("is off by default: no route, no link, nothing in the guides", async () => {
+    expect(hireConfigOf({}, { publicOrigin: "https://demo.example.org", trust: "mozilla" })).toBeUndefined();
+    await boot(undefined);
+    expect((await get("/hire")).status).toBe(404);
+    expect((await get("/api/hire")).status).toBe(404);
+    expect((await post("/api/hire", { name: NAME, apis: ["eth-price"] })).status).toBe(404);
+    expect(await (await get("/")).text()).not.toContain('href="/hire"');
+    expect(await (await get("/run")).text()).not.toContain('href="/hire"');
+    expect(await (await get("/llms.txt")).text()).not.toContain("/api/hire");
+  });
+
+  it("reads its configuration from the environment; the default name must be sponsored; names are configuration", () => {
+    const env = { HIRE_ENABLED: "1", HIRE_DEFAULT_NAME: NAME, WITNESS_ORIGIN: "https://witness.example.org", HIRE_NOCALL_NAME: NOCALL };
+    const config = hireConfigOf(env, { publicOrigin: "https://demo.example.org", trust: "mozilla" })!;
+    expect(config).toMatchObject({ defaultName: NAME, sponsoredNames: [NAME], operatedNames: [NAME], noCallName: NOCALL, witnessOrigin: "https://witness.example.org", requesterId: "sponsored:https://demo.example.org", maxApis: 2, maxCalls: 2, perCallMaxAtomic: 20_000n, totalMaxAtomic: 40_000n });
+    expect(() => hireConfigOf({ ...env, HIRE_SPONSORED_NAMES: "other.eth" }, { publicOrigin: "https://demo.example.org", trust: "mozilla" })).toThrow(/HIRE_DEFAULT_NAME must be on HIRE_SPONSORED_NAMES/);
+    expect(() => hireConfigOf({ ...env, HIRE_DEFAULT_NAME: "Research.Subetha-Agents.eth" }, { publicOrigin: "https://demo.example.org", trust: "mozilla" })).toThrow(/normalized/);
+    expect(() => hireConfigOf(env, { publicOrigin: "", trust: "mozilla" })).toThrow(/LIVE_PUBLIC_ORIGIN/);
+    expect(() => hireConfigOf({ ...env, HIRE_TOTAL_MAX_ATOMIC: "5000000" }, { publicOrigin: "https://demo.example.org", trust: "mozilla" })).toThrow(/at most/);
+    expect(() => hireConfigOf({ ...env, HIRE_MAX_CALLS: "9" }, { publicOrigin: "https://demo.example.org", trust: "mozilla" })).toThrow(/HIRE_MAX_CALLS/);
+  });
+
+  it("the guides tell an assistant how to drive /hire with curl when it is on", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    desk = newDesk();
+    await boot(desk);
+    const text = await (await get("/llms.txt")).text();
+    expect(text).toContain("/api/hire/resolve -H 'content-type: application/json' -d '{\"name\":\"research.subetha-agents.eth\"}'");
+    expect(text).toContain("/api/hire -H 'content-type: application/json'");
+    expect(text).toContain("not_sponsored");
+    expect(text).toContain("plaintext");
+    const doc = (await (await get("/api")).json()) as any;
+    expect(doc.hireByEnsName).toMatchObject({ page: "/hire", defaultName: NAME });
+    expect(await (await get("/")).text()).toContain('href="/hire"');
+    // The guide without a configured /hire is unchanged.
+    expect(llmsTxt(testConfig(root))).not.toContain("/hire");
+  });
+
+  it("untrusted text loses control and bidirectional-formatting characters and is cut", () => {
+    expect(untrustedText(`a${BIDI}b\u0000c\nd`, 100)).toBe("abcd");
+    expect(untrustedText(`a${BIDI}b\nd`, 100, true)).toBe("ab\nd");
+    expect(untrustedText("x".repeat(10), 4)).toBe("xxxx…");
+    expect(untrustedText(42, 4)).toBe("");
+    // Rendering an arbitrary view never emits a tag from its values.
+    const html = hireNoscript({ id: "<x>", state: "<y>", name: "<b>n</b>", hire: { worker: { records: { address: "<a>", "agent-context": { text: "<script>" } }, block: { number: "<1>", hash: "<h>" }, links: { ensApp: "javascript:alert(1)", address: "https://evil.example/" } }, answer: { present: true, text: "<i>t</i>", signature: { valid: false, reason: "<r>" } } } });
+    expect(html).not.toMatch(/<(script|b|i|a |x|y)[ >]/);
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("evil.example");
+  });
+});

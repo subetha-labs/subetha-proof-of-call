@@ -15,6 +15,7 @@ import { payerAddressFromEnv } from "../../agents/requester/src/router.js";
 import { AgentTasks, cliAgentSteps } from "./agent-tasks.js";
 import { agentApisOf, ConfigError, configOf, partiesOf, SECRET_ENV_NAMES, shutdownLimitMs, type LiveConfig } from "./config.js";
 import { forbiddenValuesOf, outputGuard } from "./guard.js";
+import { HIRE_SECRET_ENV_NAMES, hireConfigOf, hireDeskFromEnv, type HireConfig, type HireDesk } from "./hire.js";
 import { initializeBudget } from "./limits.js";
 import { startWitnessServer } from "../../witness/src/http.js";
 import { startShared, witnessFromEnv, type BuiltWitness } from "../../witness/src/main.js";
@@ -80,7 +81,15 @@ async function main(): Promise<void> {
   const toolEnv = { ...env, ...partyEnvOf(config.parties) };
 
   const localPaths = [config.dataDir, repoRoot, os.homedir(), env["SUBETHA_ROUTER_DIR"] ?? "", env["SUBETHA_ZKTLS_LAB_DIR"] ?? "", env["SUBETHA_ZKTLS_DELIVERY_BIN"] ?? "", env["SUBETHA_ZKTLS_SRS_DAT"] ?? ""];
-  const guard = outputGuard(forbiddenValuesOf(env, SECRET_ENV_NAMES, localPaths));
+  const guard = outputGuard(forbiddenValuesOf(env, [...SECRET_ENV_NAMES, ...HIRE_SECRET_ENV_NAMES], localPaths));
+  // `/hire` (witness design 10): off unless HIRE_ENABLED=1.
+  let hireConfig: HireConfig | undefined;
+  try {
+    hireConfig = hireConfigOf(env, config);
+  } catch (error) {
+    log(`live: ${error instanceof ConfigError ? error.message : "the /hire configuration could not be read"}`);
+    process.exit(2);
+  }
   // A tool's process group that cannot be confirmed gone: do not start anything next to it. The process exits
   // non-zero; the service manager then removes whatever is left of the unit and starts it again, and the run's
   // reservation, still on disk, is resolved (kept counted) at that start.
@@ -100,6 +109,18 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const service = new LiveService({ config, steps: cliSteps({ repoRoot, env: toolEnv, timeoutMs: config.stepTimeoutMs, onCleanupFailure }), log, guard, ...(witness === undefined ? {} : { lab: witness.scheduler }) });
+  // The sponsored requester of /hire. Its hires' reservations are recovered first, from their own files, before the
+  // agent tasks' recovery would count them as unknown agent tasks.
+  let hire: HireDesk | undefined;
+  if (hireConfig !== undefined) {
+    try {
+      hire = await hireDeskFromEnv(env, hireConfig, { dataDir: config.dataDir, guard, gate: service, log });
+    } catch (error) {
+      log(`live: ${error instanceof ConfigError ? error.message : "/hire could not be set up"}`);
+      process.exit(2);
+    }
+    hire.recover();
+  }
   // How long an MCP tool call waits for its paid call before answering `pending` (1 to 55 seconds; default 45).
   const waitSeconds = Number(env["LIVE_TOOL_WAIT_SECONDS"] ?? "");
   const toolWaitMs = Number.isInteger(waitSeconds) && waitSeconds >= 1 && waitSeconds <= 55 ? waitSeconds * 1000 : undefined;
@@ -111,7 +132,7 @@ async function main(): Promise<void> {
     // Nobody will close a task an earlier process left open: its reservation stays counted, as spent.
     for (const { id, amount } of service.unresolvedTasks()) service.settleTask(id, amount, "unknown");
   }
-  const server = createLiveServer({ config, service, guard, publicDir: path.join(here, "..", "public"), log, ...(tasks === undefined ? {} : { tasks }) });
+  const server = createLiveServer({ config, service, guard, publicDir: path.join(here, "..", "public"), log, ...(tasks === undefined ? {} : { tasks }), ...(hire === undefined ? {} : { hire }) });
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
   server.maxHeadersCount = 60;
@@ -156,7 +177,8 @@ async function main(): Promise<void> {
     // Its listener stays open meanwhile, so that owners can still read their executions while they drain.
     const witnessDrained = witness === undefined || !witnessUp ? Promise.resolve() : witness.gateway.stop().then(() => witnessServer?.close());
     // Open agent tasks are closed with their history published and their reservations settled.
-    void Promise.all([service.idle(), tasks?.stop(), witnessDrained]).then(() => process.exit(0));
+    // The hire in flight stops at its next paid gate (the service is stopping) and closes its books.
+    void Promise.all([service.idle(), tasks?.stop(), hire?.stop(), witnessDrained]).then(() => process.exit(0));
     // The run in flight has at most its remaining steps to go, each bounded by the step timeout and its cleanup.
     setTimeout(() => process.exit(0), shutdownLimitMs(config)).unref();
   };

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hire an agent by its ENS name · SubEtha Proof of Call</title>
+<meta name="description" content="Type an ENS name, see the agent's records read on chain, hire it with the team's test funds, and watch each paid API call get witnessed and checked. No wallet.">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-row">
+    <p class="brand"><a href="/">SubEtha Proof of Call</a><span>Receipts for paid API calls.</span></p>
+    <nav class="masthead-nav" aria-label="Site">
+      <a href="/">Recorded runs</a>
+      <a href="/run">Run a single call</a>
+      <a href="/llms.txt">For AI assistants</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <header>
+    <p class="eyebrow">Live · ENS on Sepolia · paid on Base Sepolia with team test funds · no wallet</p>
+    <h1>Hire an AI agent by its ENS name.</h1>
+    <p class="lede">Type a name. We read its records on chain, the agent signs a fresh challenge with the name's key, and every paid API call it asks for is approved, paid, witnessed and checked by the requester. You see the requester's own record, not the agent's word.</p>
+    <p class="disclosure-line"><strong>Sponsored requester; team test funds.</strong> The requester on this page, the witness and the demonstration worker are all operated by SubEtha. <a href="#disclosures">What that means</a>.</p>
+    <p id="status" class="status" role="status">Checking the service…</p>
+  </header>
+
+  <!--hire-noscript-->
+  <noscript><p class="status no">This page runs with JavaScript. Without it, read <a href="/llms.txt">/llms.txt</a>: it lists the curl commands behind this page (<code>POST /api/hire/resolve</code>, <code>POST /api/hire</code>, <code>GET /api/hire/&lt;id&gt;</code>).</p></noscript>
+
+  <section id="setup" aria-labelledby="find-heading">
+    <form id="resolve-form" class="hire-form">
+      <h2 id="find-heading" class="step-title"><span class="step-no">1</span> Find the agent</h2>
+      <label for="name">ENS name</label>
+      <div class="name-row">
+        <input type="text" id="name" name="name" maxlength="255" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="name-hint">
+        <button type="submit" id="resolve">Resolve</button>
+      </div>
+      <p id="name-hint" class="hint">Read live from Sepolia at one pinned block, with offchain lookups off. Any name can be looked up; only the names on the sponsor's list are hired with team funds.</p>
+      <p id="resolve-error" class="error" role="alert" hidden></p>
+    </form>
+
+    <div id="resolution" class="panel resolution" hidden aria-live="polite">
+      <p class="live-tag">ENS RECORDS · READ ON CHAIN</p>
+      <dl id="records" class="facts"></dl>
+      <p id="resolution-note" class="meta"></p>
+    </div>
+
+    <form id="hire-form" class="hire-form" hidden>
+      <h2 class="step-title"><span class="step-no">2</span> Choose what it may pay for</h2>
+      <fieldset>
+        <legend id="apis-legend">Paid APIs from the witness's catalogue (up to 2)</legend>
+        <div id="apis"></div>
+      </fieldset>
+      <p id="caps" class="hint"></p>
+      <h2 class="step-title"><span class="step-no">3</span> Hire it</h2>
+      <p class="hint">The task is fixed: <span id="instruction"></span></p>
+      <button type="submit" id="hire">Hire</button>
+      <p id="hire-error" class="error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <section id="hire-run" aria-labelledby="run-title" hidden>
+    <p class="live-tag" id="run-tag">LIVE HIRE</p>
+    <h2 id="run-title">Hire</h2>
+    <p id="run-meta" class="meta"></p>
+    <details id="hire-records-box" class="hire-records" open hidden>
+      <summary>ENS records this hire used (resolved afresh when it started, at one pinned block)</summary>
+      <dl id="hire-records" class="facts"></dl>
+    </details>
+    <ol id="timeline" class="timeline"></ol>
+    <div id="outcome" hidden></div>
+    <p id="run-links" class="meta"></p>
+  </section>
+
+  <section id="contrast-section" aria-labelledby="contrast-title" hidden>
+    <h2 id="contrast-title">Same task, no-call worker</h2>
+    <div class="compare">
+      <article class="panel" id="compare-hired"></article>
+      <article class="panel" id="compare-nocall"></article>
+    </div>
+  </section>
+
+  <section id="disclosures" aria-labelledby="disclosures-heading">
+    <h2 id="disclosures-heading">What this shows, and what it does not</h2>
+    <div class="box">
+      <p><strong>Sponsored requester; team test funds.</strong> On this page the requester that approves and pays each call and keeps the record is operated by SubEtha, with the team's Base Sepolia test USDC. It runs the same requester code as the toolkit a user installs, against the same witness over its public address.</p>
+      <p><strong>Common operator.</strong> SubEtha runs the witness (gateway, executor, Router and Verifier), this sponsored requester, and the demonstration worker named by the default ENS name. What you see is the protocol and the record, not independence of those parties.</p>
+      <p><strong>SubEtha's executor sees the request and the response in plaintext.</strong> It runs the TLS client. The requester decrypts its own copy, but that hides nothing from SubEtha.</p>
+      <p><strong>The Verifier sees the request, not the response body.</strong> It sees the full GET request including its payment header, and the status line and receipt header; it does not see the response body through the protocol.</p>
+      <p><strong>Call verification trusts SubEtha</strong> as the witness and, in proxy mode, its provider-facing network path. It is a statement to a requester who trusts SubEtha, not a trustless proof.</p>
+      <p><strong>What the ENS signature says.</strong> Only that the key this name resolved to when hired accepted this task and signed this answer. It does not say who the signer is, who owns the name, who ran the TLS session, or that the answer is correct.</p>
+      <p><strong>The answer is not checked.</strong> A quote “matched” means it is a whole value of a response the requester decrypted itself; a sentence without a matched quote is not checked at all, and a real value can sit inside a false sentence.</p>
+      <p><strong>No refunds.</strong> A paid call can end without a proof bundle (the executor failed, a restart, a deadline); it is then recorded as not verified, and the payment stays spent.</p>
+      <p>Using an AI assistant or curl? <a href="/llms.txt">/llms.txt</a> lists the JSON endpoints behind this page.</p>
+    </div>
+  </section>
+
+  <footer>
+    <p>Source: <a href="https://github.com/subetha-labs/subetha-proof-of-call" rel="noopener">github.com/subetha-labs/subetha-proof-of-call</a>. Test networks only; no real funds.</p>
+  </footer>
+</main>
+<script src="/hire.js"></script>
+</body>
+</html>
