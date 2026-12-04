@@ -96,7 +96,8 @@ function describeOutcome(index: number, apiId: string, outcome: CallOutcome): st
 
 /** The text of one turn: the task, the APIs, and everything that happened so far. */
 export function turnPrompt(context: Pick<BrainContext, "instruction" | "apis" | "maxCalls">, history: readonly { readonly apiId: string; readonly outcome: CallOutcome }[], note?: string): string {
-  const apis = context.apis.map((api) => `- id "${api.id}": ${api.description} (${api.method} https://${api.host}${api.path})`).join("\n");
+  // Witness tasks (design 9) carry no host or path: the API is shown by id and description only.
+  const apis = context.apis.map((api) => `- id "${api.id}": ${api.description}${api.host === undefined ? "" : ` (${api.method ?? "GET"} https://${api.host}${api.path ?? ""})`}`).join("\n");
   const done = history.length === 0 ? "No request has been made yet." : history.map((entry, index) => describeOutcome(index + 1, entry.apiId, entry.outcome)).join("\n\n");
   const left = Math.max(0, context.maxCalls - history.filter((entry) => entry.outcome.callNumber !== undefined).length);
   return [`Task: ${context.instruction}`, `Paid APIs you may ask for:\n${apis}`, `Paid calls left for this task: ${left}.`, `What happened so far:\n${done}`, ...(note === undefined ? [] : [note]), "Answer with one JSON action."].join("\n\n");
@@ -111,6 +112,8 @@ export function actionLoopBrain(name: string, complete: Complete, options: { rea
       const maxTurns = options.maxTurns ?? context.maxCalls + 3;
       let note: string | undefined;
       for (let turn = 1; turn <= maxTurns; turn += 1) {
+        // A closed task (worker service: wall time, shutdown) starts no further model turn.
+        if (context.signal?.aborted === true) break;
         const last = turn === maxTurns;
         const reply = await complete({ system: SYSTEM_PROMPT, prompt: turnPrompt(context, history, last ? "This is your last turn: you must finish now." : note), schema: ACTION_SCHEMA });
         const action = parseAction(reply);
@@ -227,7 +230,42 @@ export function anthropicApiComplete(options: { readonly model?: string; readonl
   };
 }
 
-export type BrainChoice = { readonly ok: true; readonly brain: Brain } | { readonly ok: false; readonly reason: string };
+/** The label every answer of the no-call worker starts with (requirements K-8: clearly labelled). */
+export const MEMORY_ONLY_LABEL = "[no-call test worker: answered from memory, no paid API was called]";
+
+export const MEMORY_ONLY_SYSTEM_PROMPT = [
+  "You are a test worker that answers from memory only. You cannot call any API and must not pretend to have called one.",
+  'Answer with exactly one JSON object and nothing else: {"action":"finish","answer":"<your answer from memory>","claims":[]}',
+].join("\n");
+
+/**
+ * The labelled no-call test worker (requirements K-8): it never asks for a call. With a model it asks once for an
+ * answer from memory (any claim the model adds is kept, so the requester's checks show it is unbacked); without one it
+ * answers a fixed line. Every answer starts with `MEMORY_ONLY_LABEL`.
+ */
+export function memoryOnlyBrain(complete?: Complete): Brain {
+  return {
+    name: "memory-only",
+    async run(context) {
+      context.note("No-call test worker: answering from memory, asking for no paid call.");
+      if (complete !== undefined && context.signal?.aborted !== true) {
+        const prompt = [`Task: ${context.instruction}`, "You have no paid calls. Answer from memory with one JSON action."].join("\n\n");
+        let reply: unknown;
+        try {
+          reply = await complete({ system: MEMORY_ONLY_SYSTEM_PROMPT, prompt, schema: ACTION_SCHEMA });
+        } catch {
+          // A model failure still ends in a labelled answer (the fixed line below).
+          reply = undefined;
+        }
+        const action = parseAction(reply);
+        if (action !== undefined && action.action === "finish") return { answer: `${MEMORY_ONLY_LABEL} ${action.answer}`, claims: action.claims };
+      }
+      return { answer: `${MEMORY_ONLY_LABEL} No current data was fetched for this task.`, claims: [] };
+    },
+  };
+}
+
+export type BrainChoice ={ readonly ok: true; readonly brain: Brain } | { readonly ok: false; readonly reason: string };
 
 /**
  * `AGENT_WORKER_BRAIN`: `claude-cli`, `anthropic-api`, or unset. Unset means no model: the caller falls back to a

@@ -1,0 +1,373 @@
+/**
+ * The hireable worker service's core (specs/witness-design.md section 9, requirements K-1..K-8): the semantics of
+ * the four MCP tools, the persisted task store, the restart rule and the `CallPort` the brain runs against.
+ *
+ * - `accept_task`: signs the 7.1 acceptance only under the protocol's sign conditions; a repeated identical input
+ *   returns the stored acceptance, a different input for the same task id is `task_conflict`.
+ * - `next_action`: the current unsupplied request (re-returned until supplied), `waiting`, or `done`.
+ * - `supply_result`: identical repeat → ok; conflicting → `supply_conflict`; unknown or future seq → `seq_unknown`.
+ * - `get_result`: `waiting` until done, then the persisted signed result, unchanged, every time.
+ *
+ * Every call after `accept_task` must carry the task secret (only its sha256 is stored). The service holds no Router
+ * token, payment credential or funding key: its only capabilities are its identity key and, for a model brain, the
+ * model credential the SDK finds in the environment.
+ */
+import { timingSafeEqual } from "node:crypto";
+
+import {
+  callOutcomeOf,
+  canonicalJson,
+  MAX_ANSWER_CHARS,
+  MAX_CLAIMS,
+  MAX_NEXT_ACTION_RETRY_MS,
+  parseAcceptTaskInput,
+  parseSupplyResultInput,
+  sha256Hex,
+  suppliedEntryOf,
+  suppliedTextOf,
+  type AcceptTaskOutput,
+  type CallOutcome,
+  type CallPort,
+  type NextAction,
+  type SuppliedEntry,
+  type TaskBody,
+  type WorkerResult,
+} from "../../../packages/protocol/src/witness.js";
+import type { AnswerClaim } from "../../../packages/protocol/src/types.js";
+import { signAcceptance, signAnswer, type IdentitySigner } from "../../../packages/identity/src/sign.js";
+import { runBrainWithPort, type Brain } from "../../worker/src/agent.js";
+import { MEMORY_ONLY_LABEL } from "../../worker/src/brains.js";
+import type { WorkerLimits } from "./config.js";
+import { WORKER_TASK_VERSION, type StoredSupply, type StoredTask, type TaskStore } from "./store.js";
+
+export const RESTART_ANSWER = "The worker restarted and could not finish the task.";
+export const TIMEOUT_ANSWER = "The worker ran out of time before finishing the task.";
+export const WAITING_RETRY_MS = 2000;
+
+export type ToolAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
+
+export interface WorkerServiceDeps {
+  readonly store: TaskStore;
+  readonly signer: IdentitySigner;
+  readonly own: { readonly endpoint: string; readonly ensNames: readonly string[] };
+  /** A fresh brain for one task. */
+  readonly brainFor: (task: TaskBody) => Brain;
+  readonly brainName: string;
+  readonly limits: WorkerLimits;
+  readonly now?: () => number;
+  readonly log?: (line: string) => void;
+}
+
+function pendingRequest(task: StoredTask): StoredTask["requests"][number] | undefined {
+  const supplied = new Set(task.supplied.map((entry) => entry.seq));
+  return task.requests.find((request) => !supplied.has(request.seq));
+}
+
+function cleanText(value: unknown, max: number): string {
+  const text = typeof value === "string" ? value : "";
+  // suppliedTextOf: control characters, separators, U+FFFD and lone surrogates become spaces; never splits a pair.
+  return suppliedTextOf(Buffer.from(text.slice(0, max), "utf8"));
+}
+
+/** The brain's output made signable: bounded, control-free, claims in the protocol's shape (or dropped). */
+export function cleanResult(produced: { readonly answer: unknown; readonly claims: readonly unknown[] }): { answer: string; claims: AnswerClaim[] } {
+  const claims: AnswerClaim[] = [];
+  for (const raw of Array.isArray(produced.claims) ? produced.claims.slice(0, MAX_CLAIMS) : []) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const entry = raw as Record<string, unknown>;
+    const text = cleanText(entry["text"], 400);
+    const quote = cleanText(entry["quote"], 200).replace(/\n/g, " ");
+    const callNumber = typeof entry["callNumber"] === "number" && Number.isSafeInteger(entry["callNumber"]) && entry["callNumber"] >= 1 && entry["callNumber"] <= 1000 ? entry["callNumber"] : 1000;
+    if (text.length === 0 || quote.trim().length === 0) continue;
+    claims.push({ text, callNumber, quote });
+  }
+  return { answer: cleanText(produced.answer, MAX_ANSWER_CHARS), claims };
+}
+
+function stripSecret(input: { readonly taskSecret: string } & StoredSupply): StoredSupply {
+  const { taskSecret: _secret, ...rest } = input;
+  return rest;
+}
+
+function secretMatches(secret: unknown, expectedSha256: string): boolean {
+  if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) return false;
+  return timingSafeEqual(Buffer.from(sha256Hex(secret), "hex"), Buffer.from(expectedSha256, "hex"));
+}
+
+export class WorkerService {
+  private readonly deps: WorkerServiceDeps;
+  private readonly now: () => number;
+  private readonly log: (line: string) => void;
+  /** Waiters for the one outstanding request of each task. */
+  private readonly waiters = new Map<string, { readonly seq: number; readonly resolve: (supply: StoredSupply | undefined) => void; readonly timer: NodeJS.Timeout }>();
+  /** Tasks whose brain has not stopped yet (they hold an open-task unit even after their result is signed). */
+  private readonly running = new Set<string>();
+  private readonly controllers = new Map<string, AbortController>();
+  private readonly recoveryTimers = new Map<string, NodeJS.Timeout>();
+  private readonly finishing = new Map<string, Promise<void>>();
+  private acceptChain: Promise<unknown> = Promise.resolve();
+  private stopped = false;
+
+  constructor(deps: WorkerServiceDeps) {
+    this.deps = deps;
+    this.now = deps.now ?? Date.now;
+    this.log = deps.log ?? (() => undefined);
+  }
+
+  /**
+   * Restart rule (design 9). The brain is never resumed mid-thought: a task with an unsupplied published request
+   * keeps re-publishing it, and once R supplies it the fixed restart answer is signed over the full transcript; a task
+   * with nothing pending (or already closing) gets the restart answer at once.
+   */
+  async start(): Promise<void> {
+    for (const task of this.deps.store.all()) {
+      if (task.result !== undefined) continue;
+      const pending = pendingRequest(task);
+      if (task.closing === undefined && pending !== undefined) {
+        if (task.restarted !== true) this.deps.store.put({ ...task, restarted: true });
+        // The same bound as a live request: the supply wait from its publication, and the task's wall time.
+        const at = Math.min(pending.atMs + this.deps.limits.supplyTimeoutMs, task.deadlineAtMs);
+        const timer = setTimeout(() => {
+          this.recoveryTimers.delete(task.taskId);
+          const current = this.deps.store.get(task.taskId);
+          if (current === undefined || current.result !== undefined || current.closing !== undefined) return;
+          this.deps.store.put({ ...current, closing: "supply_timeout" });
+          this.finish(task.taskId, { answer: this.fixed(RESTART_ANSWER), claims: [] }).catch(() => this.log("worker: a result could not be signed"));
+        }, Math.max(0, at - this.now()));
+        timer.unref?.();
+        this.recoveryTimers.set(task.taskId, timer);
+      } else {
+        await this.finish(task.taskId, { answer: this.fixed(RESTART_ANSWER), claims: [] });
+      }
+    }
+  }
+
+  /** A fixed answer of the service; the no-call worker's answers keep their label on every path (K-8). */
+  private fixed(text: string): string {
+    return this.deps.brainName === "memory-only" ? `${MEMORY_ONLY_LABEL} ${text}` : text;
+  }
+
+  /**
+   * Stops: outstanding brain calls resolve as `supply_timeout`, every brain is told to start no further turn, and
+   * nothing new is published or accepted afterwards.
+   */
+  stop(): void {
+    this.stopped = true;
+    for (const controller of this.controllers.values()) controller.abort();
+    for (const timer of this.recoveryTimers.values()) clearTimeout(timer);
+    this.recoveryTimers.clear();
+    for (const [key, waiter] of this.waiters) {
+      clearTimeout(waiter.timer);
+      this.waiters.delete(key);
+      waiter.resolve(undefined);
+    }
+  }
+
+  private authorized(taskId: unknown, secret: unknown): StoredTask | undefined {
+    if (typeof taskId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(taskId)) return undefined;
+    const task = this.deps.store.get(taskId);
+    if (task === undefined || !secretMatches(secret, task.secretSha256)) return undefined;
+    return task;
+  }
+
+  acceptTask(raw: unknown): Promise<AcceptTaskOutput> {
+    // Accepts are serialized: the existence check, the open-task bound and the publication are one step.
+    const run = this.acceptChain.then(() => this.acceptOne(raw));
+    this.acceptChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async acceptOne(raw: unknown): Promise<AcceptTaskOutput> {
+    const parsed = parseAcceptTaskInput(raw);
+    if (!parsed.ok) return { accepted: false, reason: parsed.reason };
+    const { hire, task, taskSecret } = parsed.value;
+    const existing = this.deps.store.get(task.taskId);
+    if (existing !== undefined) {
+      const same = canonicalJson({ hire: existing.hire, task: existing.task }) === canonicalJson({ hire, task }) && secretMatches(taskSecret, existing.secretSha256);
+      return same ? { accepted: true, signer: existing.acceptance.signer, signature: existing.acceptance.signature } : { accepted: false, reason: "task_conflict" };
+    }
+    if (this.stopped) return { accepted: false, reason: "worker_stopping" };
+    const open = this.deps.store.all().filter((entry) => entry.result === undefined || this.running.has(entry.taskId)).length;
+    if (open >= this.deps.limits.maxOpenTasks) return { accepted: false, reason: "too_many_tasks" };
+    const nowMs = this.now();
+    const signed = await signAcceptance(this.deps.signer, raw, this.deps.own, nowMs);
+    if (!signed.ok) return { accepted: false, reason: signed.reason };
+    const stored: StoredTask = {
+      version: WORKER_TASK_VERSION,
+      taskId: task.taskId,
+      hire,
+      task,
+      secretSha256: sha256Hex(taskSecret),
+      acceptance: { text: signed.text, signer: signed.signer, signature: signed.signature },
+      acceptedAtMs: nowMs,
+      deadlineAtMs: hire.expiresAtMs + this.deps.limits.taskWallMs,
+      brain: this.deps.brainName,
+      requests: [],
+      supplied: [],
+    };
+    this.deps.store.put(stored);
+    this.launch(task.taskId);
+    return { accepted: true, signer: signed.signer, signature: signed.signature };
+  }
+
+  nextAction(taskId: unknown, secret: unknown): ToolAnswer<NextAction> {
+    const task = this.authorized(taskId, secret);
+    if (task === undefined) return { ok: false, error: "unauthorized" };
+    if (task.result !== undefined) return { ok: true, value: { kind: "done" } };
+    const pending = pendingRequest(task);
+    if (pending !== undefined && task.closing === undefined) return { ok: true, value: { kind: "call", seq: pending.seq, apiId: pending.apiId } };
+    return { ok: true, value: { kind: "waiting", retryAfterMs: Math.min(WAITING_RETRY_MS, MAX_NEXT_ACTION_RETRY_MS) } };
+  }
+
+  async supplyResult(raw: unknown): Promise<ToolAnswer<{ readonly ok: true; readonly seq: number }>> {
+    const parsed = parseSupplyResultInput(raw);
+    if (!parsed.ok) return { ok: false, error: parsed.reason };
+    const input = parsed.value;
+    const task = this.authorized(input.taskId, input.taskSecret);
+    if (task === undefined) return { ok: false, error: "unauthorized" };
+    const supply = stripSecret(input);
+    const previous = task.supplied.find((entry) => entry.seq === input.seq);
+    if (previous !== undefined) return canonicalJson(previous) === canonicalJson(supply) ? { ok: true, value: { ok: true, seq: input.seq } } : { ok: false, error: "supply_conflict" };
+    const pending = pendingRequest(task);
+    if (pending === undefined || pending.seq !== input.seq) return { ok: false, error: "seq_unknown" };
+    if (task.result !== undefined || task.closing !== undefined) return { ok: false, error: "task_closed" };
+    this.deps.store.put({ ...task, supplied: [...task.supplied, supply] });
+    if (task.restarted === true) {
+      const timer = this.recoveryTimers.get(task.taskId);
+      if (timer !== undefined) clearTimeout(timer);
+      this.recoveryTimers.delete(task.taskId);
+      await this.finish(task.taskId, { answer: this.fixed(RESTART_ANSWER), claims: [] });
+    } else {
+      const waiter = this.waiters.get(task.taskId);
+      if (waiter !== undefined && waiter.seq === input.seq) {
+        clearTimeout(waiter.timer);
+        this.waiters.delete(task.taskId);
+        waiter.resolve(supply);
+      }
+    }
+    return { ok: true, value: { ok: true, seq: input.seq } };
+  }
+
+  getResult(taskId: unknown, secret: unknown): ToolAnswer<WorkerResult | { readonly kind: "waiting"; readonly retryAfterMs: number }> {
+    const task = this.authorized(taskId, secret);
+    if (task === undefined) return { ok: false, error: "unauthorized" };
+    if (task.result !== undefined) return { ok: true, value: task.result };
+    return { ok: true, value: { kind: "waiting", retryAfterMs: WAITING_RETRY_MS } };
+  }
+
+  /** Resolves when the task's brain has finished and its result is signed (tests, orderly shutdown). */
+  async settled(taskId: string): Promise<void> {
+    while (this.running.has(taskId) || this.finishing.has(taskId)) {
+      await (this.finishing.get(taskId) ?? new Promise((resolve) => setTimeout(resolve, 5)));
+    }
+  }
+
+  private callApi(taskId: string, apiId: string): Promise<CallOutcome> {
+    const task = this.deps.store.get(taskId);
+    if (task === undefined || task.result !== undefined || task.closing !== undefined || this.stopped) return Promise.resolve({ ok: false, reason: "task_closed" });
+    if (!task.task.apis.some((api) => api.id === apiId)) return Promise.resolve({ ok: false, reason: "unknown_api_id" });
+    // The worker's own bound; the requester enforces its own (maxCalls + 4), whatever the worker does.
+    if (task.requests.length >= task.task.maxCalls + 4) return Promise.resolve({ ok: false, reason: "worker_request_limit" });
+    if (pendingRequest(task) !== undefined || this.waiters.has(taskId)) return Promise.resolve({ ok: false, reason: "call_in_progress" });
+    const seq = task.requests.length + 1;
+    // Published (fsync) before next_action can return it.
+    this.deps.store.put({ ...task, requests: [...task.requests, { seq, apiId, atMs: this.now() }] });
+    const waitMs = Math.max(0, Math.min(this.deps.limits.supplyTimeoutMs, task.deadlineAtMs - this.now()));
+    return new Promise<CallOutcome>((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiters.delete(taskId);
+        const current = this.deps.store.get(taskId);
+        // No later supply can enter the transcript: the task closes and its result is signed without this seq.
+        if (current !== undefined && current.closing === undefined && current.result === undefined) this.deps.store.put({ ...current, closing: "supply_timeout" });
+        resolve({ ok: false, reason: "supply_timeout" });
+      }, waitMs);
+      timer.unref?.();
+      this.waiters.set(taskId, {
+        seq,
+        timer,
+        resolve: (supply) => {
+          if (supply === undefined) {
+            resolve({ ok: false, reason: "supply_timeout" });
+            return;
+          }
+          resolve(callOutcomeOf({ ...supply, taskSecret: "" }, apiId));
+        },
+      });
+    });
+  }
+
+  private launch(taskId: string): void {
+    if (this.running.has(taskId)) return;
+    const task = this.deps.store.get(taskId);
+    if (task === undefined) return;
+    this.running.add(taskId);
+    const controller = new AbortController();
+    this.controllers.set(taskId, controller);
+    const port: CallPort = { callApi: (apiId) => this.callApi(taskId, apiId) };
+    const brain = this.deps.brainFor(task.task);
+    const note = (line: string): void => this.log(`worker task ${sha256Hex(taskId).slice(0, 12)}: ${cleanText(line, 300).replace(/\n/g, " ")}`);
+    const brainRun = runBrainWithPort(brain, task.task, port, note, controller.signal);
+    // The open-task unit is held until the brain itself has stopped, not only until the result is signed.
+    void brainRun.finally(() => {
+      this.running.delete(taskId);
+      this.controllers.delete(taskId);
+    });
+    let wallTimer: NodeJS.Timeout | undefined;
+    const wall = new Promise<{ answer: string; claims: AnswerClaim[] }>((resolve) => {
+      wallTimer = setTimeout(() => {
+        // Wall time: no further request is published, the outstanding one is released, the brain starts no new turn.
+        const current = this.deps.store.get(taskId);
+        if (current !== undefined && current.closing === undefined && current.result === undefined) this.deps.store.put({ ...current, closing: "wall_time" });
+        controller.abort();
+        const waiter = this.waiters.get(taskId);
+        if (waiter !== undefined) {
+          clearTimeout(waiter.timer);
+          this.waiters.delete(taskId);
+          waiter.resolve(undefined);
+        }
+        resolve({ answer: this.fixed(TIMEOUT_ANSWER), claims: [] });
+      }, Math.max(0, task.deadlineAtMs - this.now()));
+      wallTimer.unref?.();
+    });
+    void Promise.race([brainRun, wall])
+      .then(async (produced) => {
+        clearTimeout(wallTimer);
+        controller.abort();
+        await this.finish(taskId, produced);
+      })
+      .catch(() => this.finish(taskId, { answer: this.fixed("The worker could not finish the task."), claims: [] }))
+      .catch(() => this.log("worker: a result could not be signed"));
+  }
+
+  /**
+   * Signs and persists the final result once. The task is closed (synchronously, before signing) so the supplied
+   * transcript cannot change between the snapshot that is signed and the stored result.
+   */
+  private finish(taskId: string, produced: { readonly answer: unknown; readonly claims: readonly unknown[] }): Promise<void> {
+    const inFlight = this.finishing.get(taskId);
+    if (inFlight !== undefined) return inFlight;
+    const task = this.deps.store.get(taskId);
+    if (task === undefined || task.result !== undefined) return Promise.resolve();
+    const closed: StoredTask = task.closing === undefined ? { ...task, closing: "finished" } : task;
+    if (closed !== task) this.deps.store.put(closed);
+    const pending = pendingRequest(closed);
+    const entries: SuppliedEntry[] = closed.supplied.map((entry) => suppliedEntryOf({ ...entry, taskSecret: "" }));
+    const run = (async () => {
+      let body = { taskId, ...cleanResult(produced) };
+      let signed: { readonly signature: string };
+      try {
+        signed = await signAnswer(this.deps.signer, closed.acceptance.text, body, entries);
+      } catch {
+        // A claim the protocol cannot digest is dropped rather than leaving the task unsigned.
+        body = { taskId, answer: body.answer, claims: [] };
+        signed = await signAnswer(this.deps.signer, closed.acceptance.text, body, entries);
+      }
+      const result: WorkerResult = { taskId, answer: body.answer, claims: body.claims, signer: this.deps.signer.address, signature: signed.signature };
+      const latest = this.deps.store.get(taskId) ?? closed;
+      this.deps.store.put({ ...latest, result });
+      if (pending !== undefined) this.log(`worker task ${sha256Hex(taskId).slice(0, 12)}: closed with seq ${pending.seq} unsupplied`);
+    })().finally(() => this.finishing.delete(taskId));
+    this.finishing.set(taskId, run);
+    return run;
+  }
+}
