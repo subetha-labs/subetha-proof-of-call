@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import type { ClaimStatus, Mandate, TaskVerdict } from "../../../packages/protocol/src/index.js";
+import type { ClaimStatus, Mandate, TaskVerdict, TaskVerdictCall } from "../../../packages/protocol/src/index.js";
+import { isDelegatedVerdict, type TaskVerdictChild, type TaskVerdictDelegated } from "./child-verdict.js";
 import { tokenAt } from "./task-verdict.js";
 import { BRAND_BAR, escapeHtml, FEE_NOTE, formatUnits6, MARK_CALL_NOT_VERIFIED, MARK_CALL_VERIFIED, MARK_NOT_CHECKED, MARK_PAYMENT_RECORDED, MARK_REFUSED, partiesPanel, percent, STYLE, type ReportParties } from "./report.js";
 
@@ -185,6 +186,85 @@ export function markAnswer(answer: string, verdict: TaskVerdict): string {
   return out + e(answer.slice(cursor));
 }
 
+const CHILD_STATUS: Readonly<Record<TaskVerdictChild["status"], string>> = {
+  answered: "Answered",
+  no_answer: "Ended without an answer",
+  running: "Still running when this record was made",
+};
+
+const signatureMark = (valid: boolean, what: string): string =>
+  valid ? `<span class="badge none">${what} SIGNATURE VALID · ATTRIBUTION ONLY</span>` : `<span class="badge fail">${what} SIGNATURE NOT VALID</span>`;
+
+/**
+ * The sub-workers of a delegated task (specs/delegated-d.md DH-11): each child's ENS snapshot, its signature checks
+ * (attribution only), its own calls with their verdicts and payment evidence, and the budget tree's usage against
+ * every node's caps. Only present when the verdict carries a child section; everything is escaped.
+ */
+export function renderChildSection(delegated: TaskVerdictDelegated, money: (atomic: string) => string, isBase: boolean): string {
+  const problems = (list: readonly string[]): string => (list.length === 0 ? "" : `<p><span class="badge fail">RECORDS DISAGREE</span> ${list.map((code) => `<code>${e(code)}</code>`).join(", ")}</p>`);
+  const callRows = (calls: readonly TaskVerdictCall[]): string =>
+    calls.length === 0
+      ? '<p class="dim">The requester paid for no call of this sub-worker.</p>'
+      : `<table class="history"><tr><th>Call</th><th>API</th><th>Evidence</th><th>Paid</th><th>Requester → Router</th><th>Router's credential → API</th></tr>${calls
+          .map(
+            (call) =>
+              `<tr><td class="call">${e(call.callNumber)}</td><td><code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.responseBytes === undefined ? "" : `<br><span class="dim">proven response: ${e(call.responseBytes)} bytes${call.responseSha256 === undefined ? "" : `, sha256 ${e(call.responseSha256.slice(0, 16))}…`}</span>`}</td><td>${call.inboundTxRef === undefined ? "" : `${MARK_PAYMENT_RECORDED} `}${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}${call.verified ? "" : `<br><span class="dim">${reasonText(call.unverifiedReason)}</span>`}</td><td>${money(call.total)}</td><td>${txLink(call.inboundTxRef, isBase)}</td><td>${txLink(call.outboundTxRef, isBase)}</td></tr>`,
+          )
+          .join("")}</table>`;
+  const children = delegated.children
+    .map((child) => {
+      const snapshot =
+        child.snapshot === null
+          ? '<span class="dim">never resolved: no identity recorded</span>'
+          : `<code>${e(child.snapshot.address)}</code> at block <code>${e(child.snapshot.block)}</code>${child.snapshot.blockHash === undefined ? "" : ` <span class="dim">(${e(child.snapshot.blockHash.slice(0, 12))}…)</span>`}`;
+      const claims =
+        child.claims.length === 0
+          ? ""
+          : `<h4>The sub-worker's own quotes</h4><ul>${child.claims.map((claim) => `<li><span class="badge ${claim.status === "backed" ? "quote" : "fail"}">${claim.status === "backed" ? "QUOTE MATCHED" : "QUOTE NOT MATCHED"}</span> <code>${e(claim.quote)}</code> in call ${e(claim.callNumber)} <span class="dim">(${e(CLAIM_TEXT[claim.status])})</span></li>`).join("")}</ul>`;
+      return `<section class="claim" id="child-${e(child.childTaskId)}">
+<p class="kicker">Sub-worker hired for request ${e(child.parentSeq)} of <code>${e(child.parentTaskId)}</code></p>
+<p class="value">${e(child.ensName === "" ? "(name not recorded)" : child.ensName)}</p>
+<table class="facts">
+<tr><th scope="row">Sub-task</th><td><code>${e(child.childTaskId)}</code></td></tr>
+<tr><th scope="row">ENS name resolved to</th><td>${snapshot}</td></tr>
+<tr><th scope="row">Outcome</th><td>${e(CHILD_STATUS[child.status])}${child.reason === null ? "" : ` <span class="dim">Recorded reason: <code>${e(child.reason)}</code></span>`}</td></tr>
+<tr><th scope="row">Budget used</th><td>${money(child.budget.used.consumed)} of ${money(child.budget.caps.total)}; ${e(child.budget.used.calls)} of ${e(child.budget.caps.maxCalls)} calls; at most ${money(child.budget.caps.perCall)} per call</td></tr>
+</table>
+<div class="statuses">
+<div class="status">${signatureMark(child.attribution.acceptanceValid, "ACCEPTANCE")}<p>Whether the key the name resolved to signed the acceptance of this sub-task.</p></div>
+<div class="status">${signatureMark(child.attribution.answerSignatureValid, "ANSWER")}<p>Whether the same key signed this answer over the results the requester supplied. Says who wrote it, not that it is right.</p></div>
+</div>
+<h4>The sub-worker's answer (its own words, not checked as a text)</h4>
+<p>${child.answer.present ? e(child.answer.text) : '<span class="dim">No answer.</span>'}</p>
+${claims}
+<h4>Calls the requester paid for under this sub-worker</h4>
+${callRows(child.calls)}
+${problems(child.problems)}
+</section>`;
+    })
+    .join("\n");
+  const refused =
+    delegated.refusedHires.length === 0
+      ? ""
+      : `<h4>Hires refused before anything was resolved or signed</h4><ul>${delegated.refusedHires.map((hire) => `<li>${MARK_REFUSED} request ${e(hire.seq)} of <code>${e(hire.parentTaskId)}</code>: <code>${e(hire.reason)}</code></li>`).join("")}</ul>`;
+  const tree =
+    delegated.tree === null
+      ? ""
+      : `<h4>Budget tree: what each node was charged before any signature</h4><table class="history"><tr><th>Task</th><th>Spent</th><th>Calls</th><th>Sub-workers</th></tr>${delegated.tree.nodes
+          .map((node) => `<tr><td><code>${e(node.taskId)}</code>${node.depth === 0 ? ' <span class="dim">(top worker)</span>' : ""}</td><td>${money(node.used.consumed)} of ${money(node.caps.total)}</td><td>${e(node.used.calls)} of ${e(node.caps.maxCalls)}</td><td>${e(node.used.children)}</td></tr>`)
+          .join("")}</table><p class="dim">Every paid call is charged to its own task and to every task above it, so a sub-worker spends out of its parent's budget.</p>`;
+  return `<h2>Sub-workers the requester hired</h2>
+<div class="panel">
+<p class="dim">${e(delegated.note)}</p>
+${children === "" ? '<p class="dim">No sub-worker was hired.</p>' : children}
+${refused}
+${tree}
+${problems(delegated.problems)}
+</div>
+
+`;
+}
+
 export function renderTaskReport(input: TaskReportInput): string {
   const { mandate, verdict } = input;
   const isUsdc = mandate.inbound.network === BASE_SEPOLIA && mandate.inbound.asset.toLowerCase() === BASE_SEPOLIA_USDC;
@@ -209,6 +289,8 @@ export function renderTaskReport(input: TaskReportInput): string {
       ? ""
       : `<h4>Sentences of the answer with no matched quote</h4><ul class="unchecked">${verdict.uncheckedSentences.map((sentence) => `<li>${MARK_NOT_CHECKED} ${e(sentence)}</li>`).join("")}</ul>`;
   const callOf = (callNumber: number): TaskVerdict["calls"][number] | undefined => verdict.calls.find((call) => call.callNumber === callNumber);
+  const delegated = isDelegatedVerdict(verdict) ? verdict.delegated : undefined;
+  const childOf = (childTaskId: string): TaskVerdictChild | undefined => delegated?.children.find((child) => child.childTaskId === childTaskId);
   const notes = new Map<number, string>((input.annotations ?? []).map((note) => [note.claimIndex, note.text]));
   const claims =
     verdict.claims.length === 0
@@ -216,17 +298,21 @@ export function renderTaskReport(input: TaskReportInput): string {
       : verdict.claims
           .map((claim, index) => {
             const matched = claim.status === "backed";
-            const call = callOf(claim.callNumber);
-            const where = matched ? `Found as a whole value at <code>${claim.where.map(e).join("</code>, <code>")}</code> in the response of call ${e(claim.callNumber)}.` : `${e(CLAIM_TEXT[claim.status])}.`;
+            // A claim citing a sub-worker's call (delegated mode) names that child; every other claim reads as before.
+            const childId = (claim as { readonly childTaskId?: string }).childTaskId;
+            const child = childId === undefined ? undefined : childOf(childId);
+            const call = childId === undefined ? callOf(claim.callNumber) : child?.calls.find((entry) => entry.callNumber === claim.callNumber);
+            const of = childId === undefined ? "" : ` of sub-worker ${child === undefined || child.ensName === "" ? `<code>${e(childId)}</code>` : `<code>${e(child.ensName)}</code>`}`;
+            const where = matched ? `Found as a whole value at <code>${claim.where.map(e).join("</code>, <code>")}</code> in the response of call ${e(claim.callNumber)}${of}.` : `${e(CLAIM_TEXT[claim.status])}.`;
             const callLine =
               call === undefined
-                ? `<div class="status"><span class="badge none">NO SUCH PAID CALL</span><p>The requester's ledger has no call ${e(claim.callNumber)}.</p></div>`
-                : `<div class="status">${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}<p>Call ${e(call.callNumber)}: <code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.verified ? ", witnessed by the Router's Verifier; the requester decrypted the response itself." : `. ${reasonText(call.unverifiedReason)}`}</p></div>`;
+                ? `<div class="status"><span class="badge none">NO SUCH PAID CALL</span><p>${childId === undefined ? "The requester's ledger has no call" : `The requester's records${of} have no call`} ${e(claim.callNumber)}.</p></div>`
+                : `<div class="status">${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}<p>Call ${e(call.callNumber)}${of}: <code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.verified ? ", witnessed by the Router's Verifier; the requester decrypted the response itself." : `. ${reasonText(call.unverifiedReason)}`}</p></div>`;
             const note = notes.get(index);
             const facts =
               call === undefined
                 ? ""
-                : `<table class="facts"><tr><th scope="row">Recorded cost of call ${e(call.callNumber)}</th><td>${money(call.total)} <span class="dim">(the whole call, not this value)</span></td></tr><tr><th scope="row">Requester → Router</th><td>${txLink(call.inboundTxRef, isBase)}</td></tr><tr><th scope="row">Router's credential → API</th><td>${txLink(call.outboundTxRef, isBase)}</td></tr></table>`;
+                : `<table class="facts"><tr><th scope="row">Recorded cost of call ${e(call.callNumber)}${of}</th><td>${money(call.total)} <span class="dim">(the whole call, not this value)</span></td></tr><tr><th scope="row">Requester → Router</th><td>${txLink(call.inboundTxRef, isBase)}</td></tr><tr><th scope="row">Router's credential → API</th><td>${txLink(call.outboundTxRef, isBase)}</td></tr></table>`;
             return `<section class="claim${matched ? "" : " unmatched"}" id="claim-${index + 1}">
 <p class="kicker">Submitted quote ${index + 1}</p>
 <p class="value">${e(claim.quote)}</p>
@@ -251,6 +337,7 @@ ${facts}
               `<tr><td class="call">${e(call.callNumber)}</td><td><code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.responseBytes === undefined ? "" : `<br><span class="dim">proven response: ${e(call.responseBytes)} bytes${call.responseSha256 === undefined ? "" : `, sha256 ${e(call.responseSha256.slice(0, 16))}…`}</span>`}</td><td>${call.inboundTxRef === undefined ? "" : `${MARK_PAYMENT_RECORDED} `}${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}${call.verified ? "" : `<br><span class="dim">${reasonText(call.unverifiedReason)}</span>`}</td><td>${money(call.total)}</td><td>${txLink(call.inboundTxRef, isBase)}</td><td>${txLink(call.outboundTxRef, isBase)}</td></tr>`,
           )
           .join("")}</table>`;
+  const children = delegated === undefined ? "" : renderChildSection(delegated, money, isBase);
   const refusals =
     verdict.refusals.length === 0
       ? ""
@@ -296,7 +383,7 @@ ${history}
 <p class="dim">This list comes from the requester's own ledger, not from the worker. A call that was paid for and not verified stays on it. Each “call verified” is the Router's zkTLS check of that call plus the requester's own decryption of the proven response. ${e(FEE_NOTE)}</p>
 </div>
 
-${refusals}
+${children}${refusals}
 
 <h2>Budget</h2>
 <div class="panel">
