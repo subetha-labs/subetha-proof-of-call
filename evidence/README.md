@@ -70,3 +70,17 @@ Base Sepolia, 2026-12-04 (UTC 04:08), written by `demo/run-testnet.sh` with its 
 | Cheating worker (call 2) | **unverified** (`no_bundle`): the worker wrote a report without calling the API; at verification the Router still showed the session open (`awaiting_session`), with no delivery proof. paymentId `0808d343-1cd6-4001-868e-0b0edf6ff0cb` | inbound [`0xf509c8ae…ee6d`](https://sepolia.basescan.org/tx/0xf509c8aecdc5a9a6e059512e4f1137be835a74f1e0c89925b8184497843bee6d) |
 
 Ledger: 4000 atomic test USDC consumed of a 6000 total cap, one verified call of two.
+
+## testnet-explicit-bin-20261204T051026Z.json
+
+Base Sepolia, 2026-12-04 (UTC 05:10), `demo/run-testnet.sh` with the lab binary given through `SUBETHA_ZKTLS_DELIVERY_BIN` and `SUBETHA_ZKTLS_LAB_DIR` unset, `DEMO_SECOND_CALL=0`. The disallowed call was refused before payment; the allowed call was verified (paymentId `ebbee0f6-7f9c-4f2b-a5d9-90b7bc5e93d0`, inbound [`0x6d974e1c…e9e6`](https://sepolia.basescan.org/tx/0x6d974e1c4fb82151f075597a5ce8b8a109ae1970e172577e79eb70b5e3fbe9e6), outbound [`0xfe398f36…ac9a`](https://sepolia.basescan.org/tx/0xfe398f36dec9d43e1fb9e385f240efea189feda255725e46e18848343625ac9a)).
+
+## testnet-own-provider-20261204T051146Z.json
+
+Base Sepolia, 2026-12-04 (UTC 05:11), `demo/run-testnet.sh` against the own provider `GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot` (0.01 USDC; Router profile with upstream at most `10000` and flat fee `1000`, so `DEMO_UPSTREAM_MAX=10000 DEMO_PER_CALL_MAX=11000`), `DEMO_SECOND_CALL=0`. The disallowed call was refused before payment; the allowed call was verified (`delivered_private`, status 200, the requester's own decryption; paymentId `38b1f959-7bed-4de0-acc0-5d3df33145f3`, inbound [`0xaf22a849…5cee`](https://sepolia.basescan.org/tx/0xaf22a849790055c5b9b427b75c489cffa85176c0124256f57ae55cd44a675cee), outbound [`0x35843a40…791f`](https://sepolia.basescan.org/tx/0x35843a40460c15d572674d3b362298cd884f559a6f436fb35136b2385caf791f)).
+
+## Example client against the public handover entry
+
+2026-12-04 (UTC 05:12): `examples/handover-client/buy.mjs buy` against `https://router.subethalabs.com` with zUSDC (4,000 atomic). Router: 200 `credential_issued`, paymentId `55a32fdb-2ef7-4e94-9fd3-bcfbc18ccfaa`. The buyer's own request to the upstream with the returned header: 200, receipt payer `0x5d78CBD6fFA81a5dBe435ccfC79271a0F6a42274` (the Router's sending address), upstream transaction [`0xaa20274b…bf10`](https://sepolia.basescan.org/tx/0xaa20274bcfae5c0d3f09528866c03bc0dfbae0815c3b50ee4d200ab5bb0cbf10). No evidence file: the script prints its result and stores nothing.
+
+Finality was not checked for any of these transactions.

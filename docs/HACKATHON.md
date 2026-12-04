@@ -79,10 +79,10 @@ Whether Continuity-track projects are eligible for each partner prize is **unver
 - [ ] Track selected on the dashboard (Continuity)
 - [ ] Pre-existing work disclosed in writing to ETHGlobal and in the description
 - [x] This repository public, with commit history across the event (<https://github.com/subetha-labs/subetha-proof-of-call>)
-- [ ] Router changes made during the event public (branch or pull request linked below)
-- [ ] `specs/` contains the requirements, design, tasks, prompts and review records
+- [x] Router changes made during the event public (pull requests #232 and #233, merged; linked below)
+- [x] `specs/` contains the requirements, design, tasks, prompts and review records
 - [ ] `docs/AI-USAGE.md` complete
-- [ ] README: run instructions that work, transaction links in `evidence/`
+- [x] README: run instructions that work (tests and the example client checked from a fresh clone on 2026-12-04), transaction links in `evidence/`
 - [ ] Demo video, 2–4 minutes, human voice, ≥ 720p
 - [ ] Up to 3 partner prizes chosen, with the per-partner write-up and any required `FEEDBACK.md`
 - [ ] Submitted before 2026-12-06 17:00 UTC

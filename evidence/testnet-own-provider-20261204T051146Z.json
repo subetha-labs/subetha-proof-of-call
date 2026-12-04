@@ -1,0 +1,103 @@
+{
+  "trust": "mozilla",
+  "api": "GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot",
+  "call1": {
+    "version": "subetha-verdict-v1",
+    "taskId": "demo-051129",
+    "callNumber": 1,
+    "orderId": "000000000000000000000000000000008f9c55ede312dcfc43965e3241166400",
+    "paymentId": "38b1f959-7bed-4de0-acc0-5d3df33145f3",
+    "verified": true,
+    "router": {
+      "status": "delivered_private",
+      "intentMatches": true,
+      "targetMatches": true,
+      "requestLineMatches": true,
+      "status200": true,
+      "receiptRecorded": true,
+      "deliveryProof": true,
+      "tlsMode": "proxy",
+      "tlsModeMatches": true,
+      "inboundTxRef": "0xaf22a849790055c5b9b427b75c489cffa85176c0124256f57ae55cd44a675cee",
+      "outboundTxRef": "0x35843a40460c15d572674d3b362298cd884f559a6f436fb35136b2385caf791f"
+    },
+    "local": {
+      "decryptOk": true,
+      "verifiedBundleBeforeDecrypt": true,
+      "responseSha256": "ad0817cda3f656f07d5dced6c90ab99cf06aa6d56532a13412e353f12cc65c5f",
+      "responseBytes": 401
+    },
+    "deliverable": {
+      "present": true,
+      "referencesResponse": true
+    },
+    "amounts": {
+      "upstream": "10000",
+      "routerFee": "1000",
+      "workerReward": "0",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "network": "eip155:84532"
+    },
+    "unverifiedReason": null,
+    "nonClaims": [
+      "the quality or correctness of the deliverable, or of the API's response",
+      "that the worker used no other API",
+      "who ran the executor",
+      "that the deliverable's text was derived from the proven response",
+      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+      "isolation of the requester's keys from a malicious process of the same user on the same host",
+      "that the upstream executed exactly once",
+      "that the worker showed the response to no one",
+      "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
+      "chain finality",
+      "anything to a third party who does not trust the Router"
+    ]
+  },
+  "call2": null,
+  "ledger": {
+    "taskId": "demo-051129",
+    "consumed": "11000",
+    "totalMax": "30000",
+    "calls": 1,
+    "maxCalls": 3,
+    "verifiedCalls": 1,
+    "events": [
+      {
+        "at": "2026-12-04T05:11:30.528Z",
+        "type": "mandate_created"
+      },
+      {
+        "at": "2026-12-04T05:11:31.480Z",
+        "type": "call_refused",
+        "reason": "api_not_allowed"
+      },
+      {
+        "at": "2026-12-04T05:11:33.118Z",
+        "type": "call_reserved",
+        "callNumber": 1
+      },
+      {
+        "at": "2026-12-04T05:11:33.144Z",
+        "type": "call_signed",
+        "callNumber": 1
+      },
+      {
+        "at": "2026-12-04T05:11:37.302Z",
+        "type": "call_purchase",
+        "callNumber": 1,
+        "outcome": "awaiting_session"
+      },
+      {
+        "at": "2026-12-04T05:11:37.361Z",
+        "type": "call_handed_over",
+        "callNumber": 1
+      },
+      {
+        "at": "2026-12-04T05:11:46.260Z",
+        "type": "call_verdict",
+        "callNumber": 1,
+        "verified": true
+      }
+    ]
+  }
+}

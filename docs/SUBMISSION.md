@@ -20,7 +20,7 @@ When one agent hires another, it hands over money and hopes. Proof of Call lets 
 
 Router changes made during the event: <https://github.com/subetha-labs/subetha-router/pull/232> and <https://github.com/subetha-labs/subetha-router/pull/233> (both merged)
 
-Live on testnet: <https://router.subethalabs.com/x402/v1/handover>
+Live on testnet: <https://router.subethalabs.com/x402/v1/handover> (a 40-line standard x402 client that buys through it: `examples/handover-client`)
 
 ## Full description
 
@@ -34,7 +34,7 @@ The Router issues one payment credential for that API and starts a zkTLS Verifie
 
 The requester does not ask the worker whether it worked. It asks the Router for the verdict and decrypts the proven response with its own key. A worker that skips the API and writes a report anyway is marked unverified, and the requester's ledger shows exactly what was spent and what was proven.
 
-All of this runs today on Base Sepolia with real x402 payments in test USDC. The repository has the transaction links for a refused call, a verified call and an unverified call.
+All of this runs today on Base Sepolia with real x402 payments in test USDC. The repository has the records of a call refused before payment and the transaction links for a verified call and an unverified call, against a third-party API and against our own provider.
 
 ### How it's made
 

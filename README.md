@@ -47,8 +47,8 @@ This repository does not copy code from the Router or the lab. It imports the Ro
 | Fixes from the independent implementation review (`specs/reviews/impl-review1.md`) | Applied with tests, then **re-run on Base Sepolia on 2026-12-04** through the launcher: refused call, one allowed call verified with the new checks, idempotent re-verification ([evidence/testnet-rerun-20261204T033448Z.json](evidence/testnet-rerun-20261204T033448Z.json)). The full launcher sequence, including the cheating-worker call, ran afterwards ([evidence/testnet-full-20261204T040842Z.json](evidence/testnet-full-20261204T040842Z.json)) |
 | Requester `plan-call` / `verify`, worker `work` | Implemented; tested end to end **with test doubles** for the Router and the lab binary |
 | Real lab binary accepts the task-bound order id; Router modules load and build the intent | Checked by `demo/preflight.ts` and the environment-gated integration test (no Router process, no funds) |
-| Full flow against a running Router (quote → purchase → Verifier session → attest → decrypt) | **Run on Base Sepolia on 2026-12-04**, two separate processes, by hand with the commands in `demo/README.md`: a call outside the mandate refused before payment; an allowed call verified (`delivered_private`, proxy TLS mode, about 13 s from quote to verdict); a worker that skipped the API left unverified. Transactions and verdicts: [evidence/testnet-20261204-proof-of-call.json](evidence/testnet-20261204-proof-of-call.json). The one-command launcher `demo/run-testnet.sh` wraps the same commands and was run end to end on 2026-12-04, including its cheating-worker branch (refused call, verified call, unverified call: [evidence/testnet-full-20261204T040842Z.json](evidence/testnet-full-20261204T040842Z.json)); `demo/run-local.sh` has not been run |
-| Own provider (`provider-x402-base.subethalabs.com`) | Not yet verified through this flow: the one attempt stopped at the Router's inbound verify because the requester's test wallet did not hold enough test USDC at the time; nothing was paid, and it has not been tried again |
+| Full flow against a running Router (quote → purchase → Verifier session → attest → decrypt) | **Run on Base Sepolia on 2026-12-04**, two separate processes, by hand with the commands in `demo/README.md`: a call outside the mandate refused before payment; an allowed call verified (`delivered_private`, proxy TLS mode, about 13 s from quote to verdict); a worker that skipped the API left unverified. Transactions and verdicts: [evidence/testnet-20261204-proof-of-call.json](evidence/testnet-20261204-proof-of-call.json). The one-command launcher `demo/run-testnet.sh` wraps the same commands and was run end to end on 2026-12-04, including its cheating-worker branch (refused call, verified call, unverified call: [evidence/testnet-full-20261204T040842Z.json](evidence/testnet-full-20261204T040842Z.json)). The launcher was also run with the lab binary given explicitly through `SUBETHA_ZKTLS_DELIVERY_BIN` ([evidence/testnet-explicit-bin-20261204T051026Z.json](evidence/testnet-explicit-bin-20261204T051026Z.json)). `demo/run-local.sh` (synthetic) has not been run: it needs a Router started from the Router repository's own wire-test fixtures, and this repository does not package that setup |
+| Own provider (`provider-x402-base.subethalabs.com`, `GET /v1/eth/snapshot`, 0.01 USDC) | **Verified through this flow on Base Sepolia on 2026-12-04** with the launcher: refused call, then one allowed call verified (`delivered_private`, status 200, the requester's own decryption) ([evidence/testnet-own-provider-20261204T051146Z.json](evidence/testnet-own-provider-20261204T051146Z.json)) |
 | Worker on another machine, POST with a private body, a Router-signed portable receipt, paying the worker | Not built (out of scope for this slice) |
 
 ## Repository layout
@@ -59,6 +59,7 @@ packages/runtime/    small helpers: private files, spawning the lab binary
 agents/requester/    agent A: mandate, plan-call, verify, policy check, ledger, verdict
 agents/worker/       agent B: work
 demo/                preflight, demo launchers, two-terminal walkthrough, video script
+examples/            a standalone client for the Router's live credential handover entry
 docs/                architecture, hackathon rules and disclosure, AI-tool usage
 evidence/            saved outputs of real runs
 specs/               requirements, design and review artifacts used to direct AI tools
@@ -87,6 +88,10 @@ A skipped test is not a passed test.
 ## Run the demo
 
 See [demo/README.md](demo/README.md) for the two-terminal walkthrough and the environment variables. In short: start a Router with a private (zkTLS) profile, then `demo/run-local.sh` (synthetic: fixture CA, no funds) or `demo/run-testnet.sh` (Base Sepolia test USDC, public PKI).
+
+## Try the live handover entry (no Router to run)
+
+The Router's credential handover entry is live on the public testnet Router. Read its description with `curl https://router.subethalabs.com/x402/v1/handover`, or buy through it with an unmodified standard x402 client: [examples/handover-client](examples/handover-client) (about 40 lines; needs only a Base Sepolia account with test zUSDC).
 
 ## AI tools
 

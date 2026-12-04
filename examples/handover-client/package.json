@@ -1,0 +1,14 @@
+{
+  "name": "handover-client-example",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": { "describe": "node buy.mjs describe", "buy": "node buy.mjs buy" },
+  "dependencies": {
+    "@x402/core": "2.28.0",
+    "@x402/evm": "2.28.0",
+    "@x402/fetch": "2.28.0",
+    "viem": "2.54.0"
+  }
+}
