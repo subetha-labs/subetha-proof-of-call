@@ -160,9 +160,17 @@ export async function hireEns(deps: EnsHireDeps, options: EnsHireOptions): Promi
     if (!resolved.ok) return resolved;
     worker = resolved.worker;
   }
-  const pin = recordedPin(worker, connection);
-  if (pin === undefined) return { ok: false, reason: "endpoint_address_forbidden" };
-  const client = lazyWorkerClient(() => mcpWorkerClient(worker.endpoints.mcp, pin, connection.fetch ?? {}));
+  if (recordedPin(worker, connection) === undefined) return { ok: false, reason: "endpoint_address_forbidden" };
+  // The client connects on first use, which happens only inside the hire under its lock, after the hire record was
+  // loaded or written: it reads the endpoint and the pin from THAT record, never from the snapshot selected above
+  // (another run may have created the record in the meantime). Anything else makes every call throw (`worker_gone`).
+  const client = lazyWorkerClient(async () => {
+    const record = readHire(options.home);
+    if (record === undefined || record.worker.kind !== "ens" || record.worker.ensName !== worker.ensName) throw new Error("hire_record_worker_missing");
+    const pin = recordedPin(record.worker, connection);
+    if (pin === undefined) throw new Error("endpoint_address_forbidden");
+    return mcpWorkerClient(record.worker.endpoints.mcp, pin, connection.fetch ?? {});
+  });
   const { resolve: _resolve, connection: _connection, ...hireDeps } = deps;
   const { name: _name, resolved: _resolved, ...hireOptions } = options;
   try {

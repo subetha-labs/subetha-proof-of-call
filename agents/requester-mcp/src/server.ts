@@ -145,6 +145,10 @@ async function main(): Promise<void> {
   if (!maxTotal.ok) return die(maxTotal.reason);
   const maxPerCall = ceilingFromEnv("REQUESTER_MAX_PER_CALL_ATOMIC", env["REQUESTER_MAX_PER_CALL_ATOMIC"], 20_000n);
   if (!maxPerCall.ok) return die(maxPerCall.reason);
+  // ENS_RPC_URL is optional here (resolve_worker answers ens_not_configured without it); a set but invalid value
+  // refuses to start, before the data directory is taken.
+  const ens = env["ENS_RPC_URL"] === undefined || env["ENS_RPC_URL"] === "" ? undefined : ensResolutionFromEnv(env);
+  if (ens !== undefined && !ens.ok) return die(ens.reason);
   const baseDir = path.resolve(env["REQUESTER_DATA_DIR"] ?? "runtime/requester-agent");
   // One server owns a data directory; its record of committed hires is read before anything can be hired.
   const opened = HireBudget.open(baseDir);
@@ -163,10 +167,6 @@ async function main(): Promise<void> {
     secrets,
     parties,
   });
-  // ENS_RPC_URL is optional here (resolve_worker answers ens_not_configured without it); a set but invalid value
-  // refuses to start.
-  const ens = env["ENS_RPC_URL"] === undefined || env["ENS_RPC_URL"] === "" ? undefined : ensResolutionFromEnv(env);
-  if (ens !== undefined && !ens.ok) return die(ens.reason);
   const server = serverFor(core, ens === undefined ? {} : { resolve: ens.resolve });
   const transport = new StdioServerTransport();
   // When the client goes away or the process is told to stop: stop the running worker and everything it started,

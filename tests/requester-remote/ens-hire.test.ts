@@ -35,7 +35,10 @@ interface HostedWorker {
   readonly endpoint: string;
   readonly service: WorkerService;
   readonly store: TaskStore;
+  /** POST requests received (MCP initialization, notifications and tool calls). */
   accepts: number;
+  /** Answers 503 to every POST after this many. */
+  downAfterPosts?: number;
 }
 
 let port = 0;
@@ -88,13 +91,13 @@ async function newHireWorld(): Promise<World> {
   return world;
 }
 
-const hire = (world: World) =>
+const hire = (world: World, port: EnsResolutionPort = resolve) =>
   hireEns(
     {
       router: world.router,
       lab: world.lab,
       transport: world.transport!,
-      resolve,
+      resolve: port,
       connection: connection(),
       now: world.now,
       // Virtual time for the requester, a short real wait so the worker's brain can run.
@@ -121,6 +124,11 @@ beforeEach(async () => {
       return;
     }
     if (request.method === "POST") target.accepts += 1;
+    if (target.downAfterPosts !== undefined && request.method === "POST" && target.accepts > target.downAfterPosts) {
+      response.statusCode = 503;
+      response.end();
+      return;
+    }
     // The service itself listens on `/mcp` (a reverse proxy in front of it would map the public path the same way).
     request.url = (request.url ?? "").slice(prefix.length + 1);
     workerRequestListener({ service: target.service, access: workerAccessOf(target.endpoint, port, [`${TEST_HOSTNAME}:${port}`]) })(request, response);
@@ -203,6 +211,30 @@ describe("ENS hire end to end (lane W in lane R)", () => {
     expect(again.ok && again.ended).toBe("done");
     expect(resolutions).toBe(2);
     expect(readHire(world.home)?.worker).toMatchObject({ address: first.signer.address, endpoints: { mcp: first.endpoint } });
+  });
+
+  it("two starts of the same hire racing: the late one continues the recorded snapshot, never the endpoint it resolved", async () => {
+    const recordedWorker = hostWorker("b", world);
+    const lateWorker = hostWorker("a", world);
+    // The early start resolves B and is cut off right after B's signed acceptance (initialize, initialized, accept_task).
+    recordedWorker.downAfterPosts = 3;
+    let release!: () => void;
+    const held = new Promise<void>((done) => (release = done));
+    const late: EnsResolutionPort = async () => {
+      await held;
+      return { ok: true, snapshot: snapshotOf(lateWorker) };
+    };
+    const lateRun = hire(world, late);
+    current = snapshotOf(recordedWorker);
+    const early = await hire(world);
+    expect(early.ok && early.ended).toBe("worker_gone");
+    expect(readHire(world.home)?.acceptance?.valid).toBe(true);
+    release();
+    const continued = await lateRun;
+    expect(continued.ok && continued.ended).toBe("worker_gone");
+    expect(lateWorker.accepts).toBe(0);
+    expect(readHire(world.home)?.worker).toMatchObject({ address: recordedWorker.signer.address, endpoints: { mcp: recordedWorker.endpoint } });
+    expect(world.router.counts.quote).toBe(0);
   });
 
   it("a resolved endpoint on a forbidden address is refused before the worker is contacted or anything recorded", async () => {
