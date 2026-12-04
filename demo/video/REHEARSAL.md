@@ -1,0 +1,53 @@
+# Rehearsal record for the demo video
+
+## Payment scope (written before any payment)
+
+Written on 2026-12-04 shortly before 05:42 UTC, before the first payment of the rehearsal was signed (05:42:34 UTC, from the ledger). The exact time of writing was not recorded.
+
+- **Network and asset**: Base Sepolia, test USDC (`0x036CbD53842c5426634e7929541eC2318f3dCF7e`). Testnet only.
+- **Who is paid**: the local demo Router (`127.0.0.1:8510`), by the requester's test wallet over x402; the Router then pays the API named in the mandate from its own balance.
+- **Per take**: at most 2 paid calls (one verified, one by the worker that skips the API). Each call is capped by the mandate: at most 0.012 test USDC per call and 0.03 in total.
+- **Number of takes**: at most 3 rehearsal takes in this session, so at most 6 paid calls and 0.072 test USDC.
+- **Public Router** (`https://router.subethalabs.com`): read-only requests only in rehearsal. No purchase.
+- The Router's own limits are not changed.
+
+## Take 1 — 2026-12-04 05:42–05:43 UTC
+
+Run with the commands of [RECORDING.ja.md](RECORDING.ja.md) (`session.sh`, each command piped to `brief`), requester and worker as separate shells sharing only the hand-off directory. API: the third-party test API `GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello` (mandate: upstream at most 1000, per call 2000, total 6000, 3 calls, 900 s). Not recorded on video: this take measured the times and the text on screen.
+
+| Scene | Command | Result on screen | Machine time |
+|---|---|---|---|
+| D1 | `requester mandate …` | `MANDATE created`, the allowed API, caps, expiry | 0.6 s |
+| D1 | `requester task …` | `TASK written for the worker` | 0.5 s |
+| D2 | `requester plan-call --api GET:not-allowed.example.com/v1/anything` | `refused before any payment: api_not_allowed`; `REFUSED at the policy check`, `payment signed: no` | 0.9 s |
+| D3 | `requester plan-call` | five disclosure lines, `CALL 1 paid and handed over`, 0.002 test USDC (API price 0.001 + Router fee 0.001) | 3.9 s |
+| D3 | `ls` of the hand-off directory | `handoff.json`, `order_final.json` | — |
+| D4 | `worker work --call 1` | `proof bundle: bundle.json`, the report, the response hash | 4.3 s |
+| D5 | `requester verify --call 1` | `call 1 VERIFIED`; `verified: true`, status `delivered_private`, every check `yes` | 4.5 s |
+| D6 | `requester plan-call` | `CALL 2 paid and handed over` | about 4 s |
+| D6 | `worker work --call 2 --skip-api` | `proof bundle: none`, report "done (the API was not called)" | 0.5 s |
+| D6 | `requester verify --call 2` | `call 2 UNVERIFIED (no_bundle)`; `verified: false`, status `awaiting_session` | 0.6 s |
+| D6 | `requester ledger` | calls paid 2 of 3, calls proven 1, spent 0.004 of 0.006 test USDC | 0.4 s |
+| R1 | `requester report --out …/report.html` | one page: budget (0.004 of 0.006 test USDC, 1 verified of 2 paid calls), the mandate, `Refused before any payment`, `Verified` with every check `PASS`, `Not verified`; three BaseScan links | under 1 s |
+
+The worker's shell, started without the demo variables and set up by `session.sh worker`, held no Router token and no funding key (checked by counting matching variable names: 0). The worker process itself is started with `env -i` and receives only `PATH`, `HOME`, the worker home, the hand-off directory and the zkTLS lab variables.
+
+Transactions (Base Sepolia; finality not checked):
+
+- Call 1, requester to Router: [`0xff63e9d1…1a31`](https://sepolia.basescan.org/tx/0xff63e9d1aa0e293b52f95dd23f11144c09fd0929a058aaf9d566e7a4ded51a31)
+- Call 1, Router to the API: [`0x41c8b44e…34b3`](https://sepolia.basescan.org/tx/0x41c8b44e0af3fea8f82776296e68617dfa2bcb780e9391cd7b4ffebba8dc34b3)
+- Call 2, requester to Router: [`0x669f765d…778e`](https://sepolia.basescan.org/tx/0x669f765d9a2ba1ad8cd4b834091cb92eb96d642600e3a4ea82f1f74bf975778e)
+
+Spent in this take: 0.004 test USDC by the requester (2 paid calls of the 6 in the scope above).
+
+Also measured, read-only: `curl https://router.subethalabs.com/x402/v1/handover` answered 200 in 0.6 s.
+
+### What the times mean for the script
+
+Every terminal scene finishes on screen well inside the time its narration takes (the longest wait is about 4.5 s; the shortest narration of a paid scene is about 13 s). So the voice decides the length of every scene, no wait needs cutting, and nothing needs speeding up. The planned total is 3:35 at the author's measured reading pace.
+
+## Not rehearsed yet
+
+- The own provider (`provider-x402-base.subethalabs.com/v1/eth/snapshot`) with these commands, including the worker that skips the API. Its verified call is on record from the launcher (`evidence/testnet-own-provider-20261204T051146Z.json`).
+- The live `node buy.mjs buy` of scene H1 (a purchase on the public Router). Its record is the example-client run in `evidence/README.md` (router 200 in about 4.5 s).
+- The assembly script (`build.py`) was run end to end with placeholder inputs only (a tone and a test pattern): it produced a 1920×1080, 30 fps video of 3:35 with burned-in subtitles. It has not been run with real recordings.

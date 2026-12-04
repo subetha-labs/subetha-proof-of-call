@@ -1,42 +1,61 @@
-# Demo video script (target 3 minutes; limit 2–4)
+# Demo video script (planned 3:35; limit 2:00–4:00)
 
-Narrated by the author (no synthetic voice). Screen recording at 720p or higher, real time, not sped up. Two terminals side by side: **left = requester (A)**, **right = worker (B)**. Font large enough to read.
+Rules of the event: the author's own voice (no synthetic voice), 720p or higher, never sped up, not filmed with a phone.
 
-Before recording: the Router is running with a private profile; both terminals have their variables set (see `demo/README.md`); the proof step takes a few seconds — do not cut it.
+How it is made: the screen is recorded silently in real time, the narration is recorded separately in the author's own voice, and the two are put together. A wait may be cut and a finished frame may be held; nothing is sped up. English subtitles follow the recorded voice. The steps are in [video/RECORDING.ja.md](video/RECORDING.ja.md); the lines to read, with a Japanese gloss, are in [video/NARRATION.md](video/NARRATION.md).
 
-| Time | Screen | Say |
-|---|---|---|
-| 0:00–0:20 | Title card or the README top | "When one agent hires another, it hands over money and hopes. SubEtha Proof of Call lets an agent say: use *this* paid API, spend at most *this* much — and afterwards check, without taking the worker's word, that the API was really called." |
-| 0:20–0:40 | `docs/ARCHITECTURE.md` roles table | "Agent A is the requester, agent B the worker. A pays through the SubEtha Router, which existed before this hackathon, with its zkTLS Verifier. What we built this weekend is the layer between the agents: the mandate, the hand-off, and the verdict. A's keys never go to B." |
-| 0:40–1:00 | Left: `requester mandate …` and `requester task …` | "A writes a mandate: one allowed API, a cap per call, a total cap, three calls, fifteen minutes. And a task for B." |
-| 1:00–1:20 | Left: `requester plan-call --api GET:not-allowed.example.com/…` → `refused before any payment: api_not_allowed` | "First, a call to an API that is *not* in the mandate. It is refused before anything is signed. The Router never sees a payment." |
-| 1:20–1:50 | Left: `requester plan-call` → disclosures, `handedOver: true`; then `ls` of the hand-off directory | "Now the allowed call. A gets a quote from the Router, checks it against the mandate, and only then signs the payment. The Router issues one payment credential for the API and starts a Verifier. What A hands to B is this directory: the order with that one credential, the Verifier address, and deadlines. No wallet key, no Router login." |
-| 1:50–2:20 | Right: `worker work --call 1` (session, then proof) → report line | "B runs the API call under the Verifier and produces a proof. B does read the response — it needs it for the job — and writes its one-line report." |
-| 2:20–2:50 | Left: `requester verify --call 1` → `verified: true`, `router` checks, `local.decryptOk`, `referencesResponse: true`, tx references | "A does not ask B whether it worked. A asks the Router, and decrypts the proven response with its own key. Verified: this intent, this host and path, status 200 — and the report points at exactly that response. These are the two testnet transactions." |
-| 2:50–3:20 | Left: `plan-call`; right: `worker work --call 2 --skip-api`; left: `verify --call 2` → `verified: false (no_bundle)`; `requester ledger` | "And a worker that skips the API and just writes a report? Unverified. The money for that call is still counted as spent — there are no refunds — but A knows not to accept the work." |
-| 3:20–3:40 | `nonClaims` in the verdict, then the README status table | "What this does not prove is printed with every verdict: not the quality of the work, not that B used no other API. And today A and B must run on the same machine as the Router. Everything is on testnets. Thank you." |
+## Scenes
 
-Keep on screen at least once: a refused call, a verified verdict, and an unverified verdict. Do not show any terminal with environment variables printed.
+Cards are `video/cards/C1.png` … `C5.png` (source: `video/cards.html`). Terminal scenes use two terminals side by side: left = **requester**, right = **worker**. Times are planned from the word counts at the author's measured reading pace (about 1.95 words per second) and from the rehearsal in [video/REHEARSAL.md](video/REHEARSAL.md); the recorded voice decides the final times.
+
+Criteria: T = Technicality, O = Originality, P = Practicality, U = Usability, W = WOW.
+
+| # | Time | Screen | Say | Helps |
+|---|---|---|---|---|
+| C1 | 0:00–0:04 | Card 1: title | "This is SubEtha Proof of Call." | — |
+| C2 | 0:04–0:21 | Card 2: the problem | "AI agents are starting to hire other agents. Today, that means handing over money and trusting a report. Did the worker really call the paid API? From the report alone, the hiring agent cannot tell." | O, P |
+| C3 | 0:21–0:51 | Card 3: how it works | "I'm the founder of SubEtha, and I built Proof of Call for this hackathon. The requester writes a mandate: which paid API, and how much. It pays through the SubEtha Router. The worker calls the API under the Router's zkTLS Verifier. So the call can be checked afterwards. And the requester's keys never go to the worker." | O, T |
+| D1 | 0:51–1:05 | Left: `requester mandate …`, then `requester task …` | "On the left is the requester. Its mandate allows one API, with a cap per call, a cap in total, and three calls in fifteen minutes." | P, U |
+| D2 | 1:05–1:15 | Left: `requester plan-call --api GET:not-allowed.example.com/v1/anything` → `REFUSED`, `payment signed: no` | "First, it tries an API outside the mandate. Refused, before anything is signed. No payment was made." | P, W |
+| D3 | 1:15–1:40 | Left: `requester plan-call` → `CALL 1 paid and handed over`; then `ls` of the hand-off directory | "Now the allowed call. The requester gets a quote from the Router, checks it against the mandate, and only then signs: a real x402 payment on Base Sepolia. The Router issues one payment credential and starts a Verifier. This is all the worker receives. No wallet key." | T, P |
+| D4 | 1:40–1:53 | Right: `worker work --call 1` → `proof bundle`, the report | "On the right is the worker. It calls the API through the Verifier, produces a zkTLS proof of that session, and writes its report." | T, W |
+| D5 | 1:53–2:13 | Left: `requester verify --call 1` → `verified: true` and the checks | "The requester does not ask the worker if it worked. It asks the Router, and decrypts the proven response with its own key. Verified: true. The right API, status 200, and the report refers to that response." | T, W |
+| D6 | 2:13–2:33 | Left `requester plan-call`; right `worker work --call 2 --skip-api`; left `requester verify --call 2` → `verified: false (no_bundle)`; left `requester ledger` | "Now a worker that skips the API and just writes a report. Verified: false. There is no proof, so the work is not accepted. The ledger shows two calls paid, one proven." | O, W |
+| R1 | 2:33–2:52 | Left: `requester report --out …/report.html`; then the browser: the report page of this run (budget, the refused call, the verified call, the unverified call), and its two transaction links opened on BaseScan | "Here is the same run as one page: the requester's report. One call refused before payment, one verified, one not. Every check is listed, with the two payments on Base Sepolia: requester to Router, then Router to the API." | U, T, W |
+| C4 | 2:52–3:11 | Card 4: what existed, what was built | "The Router and its zkTLS Verifier existed before this hackathon. Everything between the two agents, I built during the event: the mandate, the hand-off, the verdict. I also added a new entry to the public Router." | O (and the Continuity disclosure) |
+| H1 | 3:11–3:28 | One terminal: `curl` of the public handover entry, then `node buy.mjs buy` in `examples/handover-client` → `router: 200 credential_issued`, `upstream: 200` | "A standard x402 client pays the Router and receives a payment credential for the API. It is live on testnet. The repository has a forty-line client, so you can run it yourself." | U, P |
+| C5 | 3:28–3:35 | Card 5: closing | "Hire an agent. Name the API. Verify the call. Thank you." | W |
+
+Narration: 399 words.
+
+If the recorded voice runs long, cut in this order: the live `buy` in H1 (keep the `curl`), then the BaseScan part of R1, then the second sentence of C2. Do not cut D2, D5 or D6: a refused call, a verified verdict and an unverified verdict must each be on screen once.
 
 ## Commands on screen
 
-Names as they are now: the project is **SubEtha Proof of Call**, the tools are `npm run requester -- …` and `npm run worker -- …`, and the shared directory is `AGENT_HANDOFF_DIR` (the requester also has `AGENT_REQUESTER_HOME`, the worker `AGENT_WORKER_HOME`). Set the variables before recording, off camera.
+`requester`, `worker` and `brief` are defined by `demo/video/session.sh`, which is sourced off camera. `requester` and `worker` are the same entry points as `npm run requester --` and `npm run worker --`; the worker starts with an empty environment except the zkTLS lab variables. `brief` (`demo/video/brief.mjs`) prints a short view of the command's JSON so that it can be read at video size; the full verdict is saved next to it and in `evidence/`.
 
-| Row | Terminal | Command |
+| Scene | Terminal | Command |
 |---|---|---|
-| 0:40 | left | `npm run requester -- mandate --task demo-1 --worker agent-b --profile "$DEMO_PROFILE" --api "GET:${DEMO_API_HOST}${DEMO_API_PATH}" … --upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3 --ttl-seconds 900` (full line in `demo/README.md`), then `npm run requester -- task --instruction "…"` |
-| 1:00 | left | `npm run requester -- plan-call --api "GET:not-allowed.example.com/v1/anything"` |
-| 1:20 | left | `npm run requester -- plan-call`, then `ls "$AGENT_HANDOFF_DIR"` |
-| 1:50 | right | `npm run worker -- work --call 1` |
-| 2:20 | left | `npm run requester -- verify --call 1` |
-| 2:50 | left, right, left | `npm run requester -- plan-call` / `npm run worker -- work --call 2 --skip-api` / `npm run requester -- verify --call 2`, then `npm run requester -- ledger` |
+| D1 | left | `requester mandate --task demo-1 --worker agent-b --profile "$DEMO_PROFILE" --api GET:<host><path> --inbound-network $NET --inbound-asset $USDC --upstream-network $NET --upstream-asset $USDC --upstream-pay-to "$DEMO_UPSTREAM_PAY_TO" --upstream-max <n> --per-call-max <n> --total-max <n> --max-calls 3 --ttl-seconds 900 \| brief` |
+| D1 | left | `requester task --instruction "Get the reference value from the specified API and report it in one line." \| brief` |
+| D2 | left | `requester plan-call --api GET:not-allowed.example.com/v1/anything \| brief` |
+| D3 | left | `requester plan-call \| brief`, then `ls $AGENT_HANDOFF_DIR/call-1` |
+| D4 | right | `worker work --call 1 \| brief` |
+| D5 | left | `requester verify --call 1 \| brief` |
+| D6 | left, right, left, left | `requester plan-call \| brief` / `worker work --call 2 --skip-api \| brief` / `requester verify --call 2 \| brief` / `requester ledger \| brief` |
+| R1 | left, then the browser | `requester report --out <run dir>/report.html`, then `open <run dir>/report.html` |
+| H1 | one | `curl -s https://router.subethalabs.com/x402/v1/handover \| jq '.profiles[0] \| {profileId, pay, resourceUrl, fee}'`, then `BUYER_KEY_FILE=<file> node buy.mjs buy` |
 
-A dry run without narration is one command, `demo/run-testnet.sh`; it prints the same steps in one terminal. Use it to rehearse, and record the two-terminal version.
+Never on screen: a terminal that prints environment variables, the private env file, a key file's content.
 
-## Values that worked on testnet (2026-12-04)
+## What the narration relies on
 
-The latest full run of this sequence is `evidence/testnet-full-20261204T040842Z.json` (refused call, verified call, unverified call; about 30 s of machine time in total). The run recorded in `evidence/testnet-20261204-proof-of-call.json` used the third-party test API `GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello` (0.001 USDC) with `--upstream-max 1000 --per-call-max 2000 --total-max 6000 --max-calls 3`. Each call costs the requester 0.002 test USDC, including the cheating-worker call.
-
-Timings to plan the recording around: `plan-call` about 4 s, `work` about 5 s, `verify` about 4 s. After the cheating-worker call the Router keeps the session open until its deadline (3 minutes); `verify --call 2` already prints `unverified (no_bundle)` before that, so there is no need to wait on camera.
-
-Check before recording: the requester's test wallet holds at least 0.004 test USDC on Base Sepolia for the two paid calls.
+| Line | Record |
+|---|---|
+| Refused before anything is signed | `api_not_allowed`, `signed: false`: every run in `evidence/` and the rehearsal |
+| Verified: true, the right API, status 200, the report refers to that response (its response hash equals the hash of the response the requester decrypted; this says nothing about the report's text) | `verified: true`, `targetMatches`, `requestLineMatches`, `status200`, `local.decryptOk`, `deliverable.referencesResponse` in `evidence/testnet-full-20261204T040842Z.json` and `evidence/testnet-own-provider-20261204T051146Z.json` |
+| The report page: one refused, one verified, one not; every check; two payments on Base Sepolia | `requester report` reads the mandate, the ledger and the saved verdicts of the run and nothing else (`agents/requester/src/report.ts`); the payments are `inboundTxRef` and `outboundTxRef` of the verified call. A page of this kind for the full testnet run is `evidence/report-testnet-full-20261204.html` |
+| Verified: false, no proof | `verified: false`, `unverifiedReason: no_bundle` in `evidence/testnet-full-20261204T040842Z.json` |
+| Two calls paid, one proven | the ledger of the same run |
+| The Router and zkTLS existed before; the rest was built during the event | `docs/HACKATHON.md`, disclosure section |
+| The handover entry is live; a standard x402 client; a forty-line client | `evidence/testnet-20261204-handover.json`, `examples/handover-client` |

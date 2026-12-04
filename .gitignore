@@ -27,3 +27,7 @@ journal/
 .DS_Store
 .idea/
 .vscode/
+
+# demo video: local brand files and recordings
+demo/video/.assets/
+demo/video/takes/
