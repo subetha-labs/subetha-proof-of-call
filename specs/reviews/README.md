@@ -34,6 +34,7 @@ blocks the step; "should" is follow-up.
 
 | 19 | Witness (design c): requirements, design and tasks, draft v1 (no code) | `witness-spec-review1(-prompt).md` | REVISE | 7 / 13 | All 20 applied in v1.1 of `../witness-*.md` (fail-closed final order, ownership kept by the facts read, seq state machine, executor fencing, discriminated proof check, mapped-address SSRF guard, idempotency before admission, schedule recount) |
 | 20 | Witness specs v1.1, re-review | `witness-spec-review2(-prompt).md` | REVISE | 7 / 3 (round 1: 5 must and 9 should resolved, the rest partly) | All 10 applied in v1.2 (containment before spawn, admission as one transaction, re-POST after `execution_not_found`, purchase recovery per write boundary, seq lookup first, worker restart continuation, Router attested digest in both modes, slot binding, schedule). v1.2 not reviewed again; its first check is the T1 review |
+| 21 | Witness task T1: answers to C1–C9 (Router, lab, demo host) and the full specs | `witness-spec-review3(-prompt).md` | REVISE | 6 / 4 (C1, C3, C4, C6, C7, C8 ok) | All 10 applied in v1.3 (local hand-off input persisted, final order re-acquired before every session, atomic finalize, recovered proofs through the scheduler, completed formats, D2-B needs a requirements decision, lock takeover after the containment check, D1-B containment, schedule, body-free lab logs). Not re-reviewed; next check is T1 part 2 |
 
 Rounds 14 to 18 reviewed work in pull requests #2 and #3, both merged on 2026-12-04. Rounds 19 and 20 took place on
 2026-12-05 on branch `task/witness-c`.

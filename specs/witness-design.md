@@ -1,9 +1,10 @@
 # Witness (design c): design
 
-Status: v1.2, 2026-12-05. Implements [`witness-requirements.md`](witness-requirements.md) (ids in brackets refer to
+Status: v1.3, 2026-12-05. Implements [`witness-requirements.md`](witness-requirements.md) (ids in brackets refer to
 it). Tasks and lanes: [`witness-tasks.md`](witness-tasks.md). v1.1 and v1.2 apply the two independent review rounds
-(section 16). Nothing here is built yet. Points that must be confirmed against the Router, the lab or the host before
-the interfaces freeze are collected in section 14 and are task T1; C1, C2, C3, C5, C7 and C9 **gate the freeze**.
+(section 16). Nothing here is built yet. Points that had to be confirmed against the Router, the lab or the host before
+the interfaces freeze are collected in section 14 and were task T1; v1.3 records the answers (section 14.1, "T1
+findings") and the design changes they forced (4.3, 4.4, 4.6, 5.3, 6.1, 6.3, 7.3, 8, 12).
 
 ## 1. Components
 
@@ -27,7 +28,7 @@ the interfaces freeze are collected in section 14 and are task T1; C1, C2, C3, C
 | Component | Where | New / reused | Notes |
 |---|---|---|---|
 | Witness gateway | S | New, `witness/src/` | Execution admission, payer binding, durable execution store, executor runner, bundle retrieval |
-| Router + Verifier | S | Pre-existing, unchanged unless T1 finds a missing read (section 14) | Same private-purchase API R uses today |
+| Router + Verifier | S | Pre-existing; T1 found missing facts (C1), so the witness Router gains a loopback-only facts read and records the inbound payer (T3b, section 4.3) | Same public private-purchase API R uses today, unchanged |
 | Executor runner | S | New wrapper around the lab binary's `executor-session` / `executor-prove`, mechanics taken from `agents/worker/src/work.ts` (which stays unchanged for the local flow) | |
 | Requester core | R | Reused: `plan-call`, `policy`, `ledger`, `verify`, `verdict`, `task-verdict` | `plan-call` step 8 and `verify`'s bundle source go through the transport; `verdict` gains the discriminated proof check (section 6) |
 | Witness transport | R | New | HTTP client of the gateway |
@@ -113,7 +114,9 @@ interface ExecutionView {
   finalOrderSha256: string;
   createdAtMs: number; startedAtMs?: number; endedAtMs?: number;
   failure?: { stage: "admission" | "session" | "prove" | "interrupted" | "deadline"; reason: string };
-  bundle?: { sha256: string; bytes: number; b64: string; evicted?: true };   // b64 only when bundle_ready and not evicted, <= 256 KiB
+  bundle?:                                                                     // only when state = bundle_ready
+    | { kept: true; sha256: string; bytes: number; b64: string }               // <= 256 KiB
+    | { kept: false; sha256: string; bytes: number; evictedAtMs: number };     // tombstone after retention (4.7)
   witness: { origin: string; routerRecipient: string; executorVersion: string };
 }
 
@@ -216,8 +219,11 @@ purchase waits on the mutex and then sees either the published record (step 4) o
    origin; it must equal the purchase's inbound payer address (`403 payer_mismatch`). No separate used-signature
    set: a signature names one purchase, and the purchase latch (one record per purchase) makes any replay of it
    return the same record at step 4.
-10. Final order: the gateway reconstructs it (section 4.4); its sha256 must equal `finalOrderSha256` (`409
-    final_order_mismatch`). Reconstruction impossible → `503 final_order_unavailable` (fail closed).
+10. Final order: the gateway takes it from S's own purchase state (section 4.4); its sha256 must equal
+    `finalOrderSha256` (`409 final_order_mismatch`). Not available (no facts read, a missing fact such as the payer,
+    or the Router's checks in 4.4 fail) → `503 final_order_unavailable` (fail closed). A purchase whose facts carry no
+    recorded payer (bought before the T3b Router change) is refused at step 9 with the same code, never matched
+    against anything else.
 11. **Capacity**: consume the slot (if `slotId`; its `principal`, `profileId` and `requestId` must equal the caller's
     principal and `PurchaseFacts.profileId` / `requestId`, else `409 slot_mismatch`) or take a free unit from the
     scheduler's reservation contract (4.5); none → `429 no_capacity`.
@@ -238,42 +244,77 @@ admission and rate limit only: the public judge principal is shared, so the bind
 
 ```ts
 interface PurchaseFacts {
-  paymentId: string; status: string;            // "awaiting_session", "attesting", ...
-  orderId: string; intentSha256: string;
-  intentB64: string;                             // the intent bytes (include the delivery public key)
-  issuedHeader: { name: string; value: string }; // the exact payment header the Router released; never logged
+  paymentId: string; status: string;            // public status: "awaiting_session", "attesting", "delivered_private", ...
+  orderId: string; intentSha256: string; headerSha256: string;
+  finalOrderB64?: string;                        // the exact final-order bytes the Router started its Verifier with
+                                                 // (compact form, 4.4); contains the bearer header; never logged;
+                                                 // only while status = awaiting_session
   target: { host: string; port: 443; path: string; method: "GET" };
   tlsMode: "proxy" | "mpc";
-  verifierAddress: string;                       // loopback address served for this purchase
-  payer: string;                                 // inbound EIP-3009 `from`
+  verifierAddress: string;                       // loopback address served for this purchase (journal, handed-over row)
+  payer?: string;                                // inbound EIP-3009 `from`; absent for purchases made before T3b
   profileId: string; requestId: string;          // of the quote, for slot binding (4.5)
-  attestedBundleSha256?: string;                 // after attest (C3)
+  attest?: { bundleSha256: string; result: "delivered_private" | "unknown" };   // public projection (C3)
   deadlines: { credentialExpiresAt: number; sessionBy: number };
 }
 interface RouterFactsPort { purchase(paymentId: string, caller: { principalId: string; token: string; ownerKey: string }): Promise<PurchaseFacts | "not_found"> }
 ```
 
-**Ownership is never weakened by the adapter.** Two allowed implementations:
+**Ownership is never weakened by the adapter.** T1 answered C1 "no" (14.1), so the implementation is (b); (a) alone
+is not enough:
 
-- (a) The Router's existing caller-authorized `GET /v1/purchases/{id}` (caller's principal, token, `ownerKey`) if its
-  projection carries every field above (C1).
-- (b) A caller-authorized lookup first — exactly (a), whose success is the ownership check — and only then a
+- (a) The Router's existing caller-authorized `GET /v1/purchases/{id}` (caller's principal, token, `ownerKey`). Its
+  projection carries `status`, `private.intentSha256`, `private.headerSha256`, `private.deadlines`,
+  `private.attest` and (proxy mode only) `private.tls`, but not the order id, intent bytes, issued header, target,
+  Verifier address, payer, profile id or request id.
+- (b) **Used.** The caller-authorized lookup (a) first — its success is the ownership check — and only then a
   **loopback-only facts read** on the witness Router (`GET /internal/v1/private/purchases/{id}/facts`, bound to
   127.0.0.1, operator principal) for the fields (a) lacks. Alternatively the internal route itself takes the caller's
   principal, token and `ownerKey` and applies the Router's own purchase-read authorization. In both forms an unknown
   and an unauthorized purchase give the same answer. Built in the Router repository on its own branch with its own
-  review (T3b); the public Router API does not change.
+  review (T3b); the public Router API does not change. T3b has two parts:
+  1. **Record the inbound payer.** The Router does not journal the EIP-3009 `from` of a private purchase today (only
+     the settle transaction and the authorization nonce). T3b adds it to the purchase's settle row, taken from the
+     authorization the Router verified and settled (the x402 standard entry already records a `payer` the same way
+     for its bound credential). Purchases made before the change have no payer and are refused (4.2 step 9).
+  2. **The facts read**: every field of `PurchaseFacts` from the journal, plus `finalOrderB64` read from the
+     Router's own per-purchase work directory (4.4), only while the purchase is `awaiting_session`.
 
 ### 4.4 The final order (fail closed)
 
-Today R runs `payer-finalize-order --intent --payment-header-file` and hands the result to the worker. In the
-witness flow the gateway runs **the same derivation on S** from `PurchaseFacts.intentB64` and
-`PurchaseFacts.issuedHeader`, so every executable field — target host, port, path, method, order id, delivery public
-key and every other intent-derived field, the exact payment header — comes from S's own purchase state. It compares
-the sha256 of the derived bytes with R's `finalOrderSha256` and executes **the derived bytes**, never bytes from the
-request (the request carries none). If the derivation is not byte-deterministic or S cannot read the issued header
-(C2), the gateway refuses (`final_order_unavailable`); there is no field-comparison fallback. C2 is a freeze gate:
-if it fails, T1 records the finding and the design is revised before T2 starts.
+Today R runs `payer-finalize-order --intent --payment-header-file` and hands the result to the worker. T1 (C2)
+found: the lab's output is byte-deterministic but **pretty-printed**, while the Router builds the same order as
+**compact** JSON in the same key order, writes those bytes to its per-purchase work directory and starts its
+Verifier with them; the compact re-serialization of the lab's output equals the Router's bytes exactly, and the
+lab's own order digest (the one the Verifier record names) is taken over the same compact form. The Router does not
+journal the header value (only its sha256); the value exists on S only in that work-directory file (and, briefly,
+in memory for the purchase answer).
+
+**Canonical final-order bytes** (frozen in T1, with a test vector): the compact JSON of the final order, keys in the
+lab's struct order (`order_id`, `payer_pk{x,y}`, `curve`, `target{host,port,path}`, `request{framing, method,
+content_type, body_len, body_commitment_hex, executor_header, max_executor_value_len, payment_header{name,value}}`),
+integers as integers, no whitespace. `finalOrderSha256` is the sha256 of these bytes.
+
+- **R** (D2-A) computes them as `JSON.stringify(JSON.parse(<lab output>))` — key order preserved — and asserts that
+  the result parses back to the same object; D2-B builds them directly in TS. R keeps using the lab's own output file
+  for `payer-decrypt`, unchanged.
+- **S** never derives the order from request bytes and never from fields alone: the T3b facts read returns the
+  bytes the Router started its Verifier with, after the Router itself checked that the header value in them hashes to
+  the journalled `headerSha256` and that the bytes equal its own derivation from the journalled intent and that
+  header. The gateway then compares the sha256 with R's `finalOrderSha256`, parses the bytes and checks `order_id` and
+  `target` against `PurchaseFacts`, and executes **exactly those bytes** (they are also what the Verifier holds).
+- No facts read, the file gone (Router restarted, attest finished, purchase no longer `awaiting_session`), or either
+  Router check failing → `final_order_unavailable`; there is no field-comparison fallback. The bytes are a bearer
+  secret: never logged, never written to the execution record, written only into the per-execution directory (0600)
+  and removed with it (4.6).
+- **Session start** (every queued execution, fresh or recovered): the record keeps only `finalOrderSha256`. When
+  the scheduler runs the job, the gateway re-reads the facts (the loopback read; ownership was settled at admission),
+  requires status `awaiting_session`, `sessionBy` ≥ `MIN_SESSION_MS` away and the same sha256, writes the bytes into
+  the per-execution directory, then writes `started` (fsync), then spawns. Any of these failing → terminal
+  `failed{admission: final_order_unavailable}` (or `expired`), no session. The bytes held at admission (step 10) are
+  dropped after the comparison.
+- These canonical bytes are **not** the "canonical JSON" of section 7 (sorted keys): the final order keeps the lab's
+  struct order, because that is what the Router, the Verifier record and the lab hash.
 
 ### 4.5 Capacity and scheduler
 
@@ -310,29 +351,54 @@ interface Scheduler {
 Mechanics of `workOnCall` (session then prove), without the worker's reporting: a private per-execution directory
 under a bounded tmpfs if configured (`WITNESS_TMP_DIR`), the executor started without a shell, core dumps off.
 
-**Containment established before execution** (no unprotected spawn window): the gateway process runs as a service
-unit with `KillMode=control-group` (systemd), so when the gateway process dies, the service manager terminates every
-remaining process of the unit — every executor and every descendant, whether or not its pid was recorded — before
-the unit is started again; recovery (5.3) therefore only ever runs in a fresh unit with no child of the previous
-instance alive. In addition each execution's lab process runs in its own transient scope with a deterministic name
-derived from `paymentId` (`systemd-run --scope --unit=witness-exec-<hash>`), a name known and written to the record
-**before** spawning, so a single execution can be stopped and confirmed empty (`systemctl is-active` = inactive)
-without touching others. If the host is not under systemd (to be checked in T2c), the gateway runs under the live
-service's supervisor with the same rule: the supervisor kills the whole process group tree of a dead gateway and
-confirms it empty before restarting it. Further runner details: core dumps off (`LimitCORE=0` in the service unit; `RLIMIT_CORE` 0 for the child), lab logs written
-without bodies, session timeout from `sessionBy`. After `executor-prove`: the bundle is written to the store (temp,
-fsync, rename, fsync dir) together with its sha256, then the record moves to `bundle_ready`; then the per-execution
-directory (including `private/secret.json`, which holds `payload_hex`) is removed. Removal also happens on every
-failure path [X-8].
+**Containment established before execution** (no unprotected spawn window; revised by T1, C9): on D1-A the gateway
+runs inside the live service, which is already a systemd unit (`proof-of-call-live`, `KillMode=mixed`,
+`Restart=on-failure`). Every executor the gateway starts stays **inside that unit's control group**. When the main
+process dies, systemd kills every remaining process of the control group (with `mixed`, SIGTERM goes to the main
+process only and SIGKILL to everything left once it has gone, or at `TimeoutStopSec`) and does not start the unit again
+until the group is empty; whether or not a child's pid was recorded does not matter. `mixed` is kept (not
+`control-group`): an ordinary stop then lets the gateway drain started executions, as the live service already does
+for its own runs. Recovery (5.3) therefore only ever runs in a fresh unit with no child of the previous instance
+alive, and it checks that before anything else (5.3 step 1).
+
+v1.2's per-execution transient scopes (`systemd-run --scope`) are **removed**: a transient scope is a separate unit,
+so it would move the executor out of the gateway's control group and out of the kill above, and the service user
+(no new privileges, read-only control groups) cannot create one. Instead, as the live service's tools already do,
+each execution's lab process is started by a small supervisor that leads its own process group and ends only when
+that group is empty; stopping one execution is SIGKILL to that group and a confirmation that it is empty. That handle
+is needed only while the gateway that started it is alive; after a gateway death the unit-level kill covers it.
+Unit settings added in T2c/T10 (and in `live/DEPLOY.md`): `LimitCORE=0`; the witness data directory in
+`ReadWritePaths=`; the per-execution directories under `RuntimeDirectory=proof-of-call-witness` (tmpfs under `/run`,
+mode 0700) with `RuntimeDirectoryPreserve=restart`, so the directory survives an automatic restart (re-prove, 5.3)
+and is cleared on an explicit stop and on reboot; `PrivateTmp=yes` alone would be disk, not tmpfs.
+
+Runner details (lab behaviour confirmed in T1, C5): each execution gets a fresh directory; `executor-session` is given
+`--executor-dir <exec>/executor`, which must not exist yet (the lab refuses to reuse a private directory), the final
+order file, the Verifier address, host, port and path (which the lab checks against the order), `--trust mozilla`,
+the TLS mode and `--timeout-secs` from `sessionBy`; no shell, minimal environment, `RLIMIT_CORE` 0. **No raw lab
+output is persisted**: the runner does not use `packages/runtime/src/lab.ts`'s log files (they keep full stdout and
+stderr); it keeps the exit code, the duration and a fixed failure class chosen by an allowlist of known error
+prefixes, and discards everything else; a test runs a fixture session whose payload and header carry marker strings
+and asserts the markers appear in no file outside the per-execution directory and in no log. The session leaves `private/secret.json` (0600; the plaintext payload) and public session metadata;
+`executor-prove` reads only that and the order file, needs no network (it needs the SRS file, read-only, outside the
+directory) and writes `bundle.json` without a temp file or rename, refusing to overwrite. So the gateway treats
+`bundle.json` as complete only when prove exited 0, then writes it to the store (temp, fsync, rename, fsync dir)
+together with its sha256, then moves the record to `bundle_ready`, then removes the per-execution directory
+(including `private/secret.json` and the final-order file). Removal also happens on every failure path [X-8].
 
 ### 4.7 Execution store, ownership and retention
 
 - Layout: `<data>/executions/<sha256(paymentId)>.json` (record, published atomically), and
   `<data>/bundles/<sha256(paymentId)>.json` + `.sha256` (ciphertext bundle and its digest).
-- **Single owner**: the gateway takes `<data>/owner.lock` by exclusive creation (the requester MCP server's rule: no
-  automatic takeover; a stale lock is reported with the pid it names and removed by the operator while nothing runs).
+- **Single owner**: the gateway takes `<data>/owner.lock` by exclusive creation; the lock names the pid and the boot
+  id. Under systemd (the only supported placement, 4.6) a crash followed by `Restart=on-failure` must recover without
+  an operator, so the gateway may take over an existing lock **only** when 5.3 step 1's containment check passes
+  (its control group holds only itself, so the named process is gone) and the named pid is not alive or the boot id
+  differs; the takeover is logged. Otherwise (the check fails, or the named pid is alive) it stays in admission-off
+  mode and reports; an operator then stops the unit (which clears the runtime directory, so retained plaintext goes
+  with it) and removes the lock. The restart test of T10 (AT-5, S process restart) covers the automatic path.
 - Retention: a terminal record's bundle may be evicted after 7 days or when bundles exceed 500 MB (oldest terminal
-  first); the record stays as a **tombstone** (state, digests, `bundle.evicted`) for at least 90 days, so the replay
+  first); the record stays as a **tombstone** (state, digests, `bundle: { kept: false, ... }`) for at least 90 days, so the replay
   latch outlives the bundle. Non-terminal records are never evicted. Stated in `GET /v1/witness`.
 - Rollback keeps the authenticated `GET` reachable (section 12); only admission is removed.
 
@@ -370,25 +436,29 @@ failure path [X-8].
 
 ### 5.3 Restart recovery (deterministic)
 
-On start, after taking `owner.lock` and before admitting anything:
+On start, before admitting anything (step 1 comes first; `owner.lock` is taken right after it, by the rule of 4.7):
 
-1. **Confirm containment** (4.6): no process of the previous gateway instance is alive (fresh service unit), and every
-   `witness-exec-*` scope named by a non-terminal record is inactive; any active one is stopped and confirmed
-   inactive. If that cannot be confirmed, stay in admission-off mode and report; no recovery action and no cleanup.
+1. **Confirm containment** (4.6): no process of the previous gateway instance is alive. The gateway reads its own
+   control group (`/proc/self/cgroup`) and that group's `cgroup.procs` (readable with read-only control groups): it
+   must list only the current service process. Any other pid, or a group that cannot be read, → stay in
+   admission-off mode and report; no recovery action and no cleanup.
 2. Remove `*.json.tmp` files of unpublished records (the admission never reached step 12: nothing was started, no
    ticket is held, and R's retry after `404 execution_not_found` admits it again).
 3. Per record:
 
 | Found state | Action |
 |---|---|
-| `admitted` | Re-take a capacity unit; re-queue if `sessionBy` is still ≥ `MIN_SESSION_MS` away, else `expired` |
+| `admitted` | Re-take a capacity unit; re-queue if `sessionBy` is still ≥ `MIN_SESSION_MS` away, else `expired`. The final order is not in the record (bearer); it is re-acquired before the session as for every queued execution (4.4, "Session start") |
 | `started` | `failed{interrupted}` — the session may have used the credential; never re-run against the provider [X-4] |
 | `session_done` / `proving` with a complete `bundle.json` whose sha256 equals `bundle.sha256` | `bundle_ready` (publication recovery; no re-prove) |
-| `session_done` / `proving`, no complete bundle, saved session output complete (process restart; tmpfs intact) | Re-run `executor-prove` only (no network), if C5 confirms prove is restartable; else `failed{interrupted}` |
-| `session_done` / `proving`, session output missing (host reboot cleared tmpfs) | `failed{interrupted}` |
+| `session_done` / `proving`, no complete bundle, saved session output complete (process restart; runtime directory kept) | Re-take a capacity unit (like `admitted`, before any new admission) and enqueue the re-prove through the shared scheduler; when it runs: remove any partial `bundle.json` in the executor directory (the lab refuses to overwrite), then run `executor-prove` only (no network; C5: prove reads only the saved session secret and the order file kept in the execution's directory). The new bundle differs from any lost one (fresh ephemeral key and IV); allowed because no bundle was published. Then as 4.6. No proof ever runs outside the scheduler |
+| `session_done` / `proving`, session output missing (host reboot or an explicit stop cleared the runtime directory) | `failed{interrupted}` |
 | `bundle_ready`, `failed`, `expired` | Keep |
 
 4. Remove every per-execution temporary directory not belonging to a re-queued or re-proving record.
+
+Tickets: every non-terminal record holds exactly one ticket (re-taken above); the transition into any terminal state
+(`bundle_ready`, `failed`, `expired`) releases it, on every path, in the same step that publishes the state.
 
 A paid execution can therefore end `failed` without a bundle; R records the call as not verified and nothing is
 refunded (disclosed before signing).
@@ -402,37 +472,51 @@ interface ExecutionTransport {
   /** Before the quote. Local transport: always ok. */
   reserve(input: { profileId: string; requestId: string }): Promise<{ ok: true; slotId?: string } | { ok: false; reason: string; retryAfterMs?: number }>;
   /** After finalize. Starts (or re-finds) the one execution of this purchase. Never throws on ambiguity: returns "unknown". */
-  start(call: CallRecord, ctx: { ownerKey: string; finalOrder: Buffer; idempotencyKey: string; slotId?: string }):
+  start(call: CallRecord, ctx: { ownerKey: string; finalOrder: Buffer; idempotencyKey: string; slotId?: string;
+                                local?: LocalHandoffInput }):   // local transport only; never sent over HTTP
     Promise<{ outcome: "started" | "exists" | "unknown" } | { outcome: "refused"; reason: string }>;
   /** Waits (bounded by returnBundleBy) and returns the bundle bytes (and, local transport only, the worker's result). */
   collect(call: CallRecord, ctx: { ownerKey: string }):
     Promise<{ bundle: Buffer; bundleSha256: string; result?: WorkResult } | { earlyReason: "no_bundle" | "execution_failed" | "execution_unreachable"; detail?: string; result?: WorkResult }>;
 }
+/** What today's hand-off package needs beyond CallRecord. Persisted by plan-call as calls/<n>/local-handoff.json (0600). */
+interface LocalHandoffInput { verifierAddress: string; deadlines: { credentialExpiresAt: number; sessionBy: number; returnBundleBy: number } }
 ```
 
 - `LocalHandoffTransport`: today's behaviour — `start` writes the hand-off package (`plan-call` step 8 moved here
-  verbatim); `collect` is `readWorkerOutput`, returning the worker's `WorkResult` so the existing deliverable and
-  reference checks of `decideVerdict` keep working. All existing tests keep passing through it.
+  verbatim) from `ctx.local`; `collect` is `readWorkerOutput`, returning the worker's `WorkResult` so the existing
+  deliverable and reference checks of `decideVerdict` keep working. All existing tests keep passing through it. The
+  Verifier address comes only in the purchase answer (C8), so `plan-call` writes `local-handoff.json` (fsync) with the
+  other hand-over artifacts before `call_purchase awaiting_session` (write order below); a resume reads it from there.
+  The witness transport ignores it.
 - `WitnessTransport`: HTTP client of section 4. `start` builds the 7.3 text from R's own call record and signs it with
   the funding key via the same signer module as `signInbound` (key read at signing time only). `collect` polls `GET`
   with backoff until `bundle_ready`, `failed`, `expired` or `returnBundleBy`, and checks that sha256 of the returned
   bytes equals `view.bundle.sha256`. There is no worker `WorkResult` in the witness flow; `decideVerdict` already
   accepts an absent result (C4, answered by the review), so nothing is synthesized.
-- `plan-call`: steps 1–7 unchanged. Before step 3 it calls `transport.reserve`; step 8 becomes `transport.start`.
+- `plan-call`: steps 1–7 unchanged, except that with the witness transport the quote's `requestId` carries 128 random
+  bits instead of 32: the witness principal is shared (C6) and the Router keys quotes by principal and request id
+  (a reused id gets `request_id_conflict` or the earlier quote). Before step 3 it calls `transport.reserve`; step 8
+  becomes `transport.start`, and step 7 also stores `finalOrderSha256` over the canonical bytes of 4.4.
 - **Durable execution request** (`calls/<n>/execution.json`, 0600): `{ transport, witnessOrigin, idempotencyKey,
   slotId?, text, signature, expiresAtMs, lastView?, lastState, updatedAt }`, written (fsync) **before** the request
   is sent and updated after each answer. New ledger event `call_execution { callNumber, outcome, idempotencyKey }`
   with outcome `requested` (before sending) and `started` / `exists` / `unknown` / `refused` (after).
 - **Write order in `plan-call` (changed)**: on an `awaiting_session` purchase answer, R first writes the payment
-  header file, `release.json` and `call.json` with the deadlines (each fsynced), and only then appends
-  `call_purchase awaiting_session`. Finalize follows, then `execution.json`.
+  header file, `release.json`, `local-handoff.json` and `call.json` with the deadlines (each fsynced), and only then
+  appends `call_purchase awaiting_session`. Finalize follows, then `execution.json`.
+- **Finalize is published atomically**: `payer-finalize-order` writes to a staging path (`order_final.staging.json`,
+  removed first if present, since the lab refuses to overwrite); R checks the lab exited 0, parses the file, checks
+  `order_id` and target against the call, computes the canonical bytes and `finalOrderSha256` (4.4), then renames the
+  staging file to `order_final.json` (fsync file and directory) and writes `finalOrderSha256` into `call.json`. Only
+  `order_final.json` counts as "final order present"; a staging file found on resume is removed and finalize re-run.
 - **Resume procedure** (on R start, per call; the purchase is never repeated in any state):
 
 | Ledger and files found | State | Action |
 |---|---|---|
 | `call_reserved`, no `call_signed` | reservation only | Nothing was signed: append `call_purchase not_signed (interrupted)`; the reservation stays counted (existing rule); the call ends not verified |
-| `call_signed`, no `call_purchase` | signed, outcome unknown | Read `GET /v1/purchases/{paymentId}` with the stored `ownerKey`. If the Router offers an idempotent re-read of the hand-over material for that purchase (C8), store it and continue as "confirmed"; otherwise append `call_purchase uncertain` with the status seen; the call ends not verified, payment uncertain |
-| `call_purchase awaiting_session`, artifacts present, no final order | confirmed, not finalized | Re-run finalize locally from the saved intent and header (deterministic, no network) |
+| `call_signed`, no `call_purchase` | signed, outcome unknown | Read `GET /v1/purchases/{paymentId}` with the stored `ownerKey` and append `call_purchase uncertain` with the status seen; the call ends not verified, payment uncertain. The Router offers no re-read of the hand-over material (C8: the header and Verifier address are returned once, in the first purchase answer; a repeated purchase returns only the status), so the call cannot continue, and it is never bought again |
+| `call_purchase awaiting_session`, artifacts present, no `order_final.json` | confirmed, not finalized | Remove any staging file; re-run finalize locally from the saved intent and header (deterministic, no network) and publish it as above |
 | final order present, no `execution.json` | finalized | If `sessionBy` is still ahead: build, persist and `POST` the execution request; else the call ends not verified (`session_deadline_passed`) |
 | `execution.json` present | requested | `GET`; on `404 execution_not_found` `POST` the same request (re-signed if expired); then `verify` |
 | `call_verdict` present | decided | Nothing |
@@ -445,7 +529,8 @@ interface ExecutionTransport {
   stale lock is reported and removed by hand). The data directory is owned by one process (`owner.lock`, as the
   requester MCP server already does), so a stale `plan.lock` after a crash can only be the dead owner's; the server
   reports it at start with the call it guards, and the operator removes it while no server runs.
-- `CallRecord` gains `execution?: { transport: "local" | "witness"; idempotencyKey: string; witnessOrigin?: string }`.
+- `CallRecord` gains `finalOrderSha256?: string` (set when finalize is published) and `execution?: { transport:
+  "local" | "witness"; idempotencyKey: string; witnessOrigin?: string }`.
 
 ### 6.2 Hire orchestrator (`agents/requester/src/hire.ts`)
 
@@ -502,9 +587,12 @@ the sha256 of exactly that text, and the hire record keeps the text itself, so t
 - Both modes: R attests and decrypts the same bytes, identified by sha256, which must equal the gateway's
   `view.bundle.sha256` **and** the Router's attested `bundleSha256` read from the authenticated public projection;
   the D2-A binary additionally verifies the proof. A whitespace-only change to the bundle is therefore rejected in
-  both modes by the digest binding, against the digest fixed at attest time [Q-5]. If the public projection lacks
-  the attested digest (C3), a Router change must add it to that authenticated public read for **both** modes (a
-  loopback-only read does not help a remote R).
+  both modes by the digest binding, against the digest fixed at attest time [Q-5]. T1 (C3) confirmed the projection
+  already carries it: `private.attest = { bundleSha256, result, reason? }` in `GET /v1/purchases/{id}` (principal
+  and `ownerKey`), and in the attest answer. Because the Router also records `attest` with `result: "unknown"` when
+  verification fails, R requires all of: projection `status = "delivered_private"`, `private.attest.result =
+  "delivered_private"`, and `private.attest.bundleSha256` = sha256 of the bytes it attested and decrypts; anything
+  else → `not verified: router_bundle_unbound`. No Router change is needed for this.
 
 ### 6.4 Requester MCP tools (`agents/requester-mcp/`)
 
@@ -588,17 +676,27 @@ expires: <ms since epoch>
 Signed with the funding key that signed the purchase's inbound authorization, over a text R builds from its own call
 record only. EIP-191 text cannot be confused with the EIP-712 typed data of an EIP-3009 authorization. The `witness`
 line stops replay against another witness; `payment`, `order` and `expires` stop replay across purchases and time;
-the gateway's used-signature set stops reuse.
+reuse for the same purchase only finds the one execution record (4.2 steps 4 and 9; there is no separate
+used-signature set). `final order sha256` is over the canonical bytes of 4.4.
 
 ## 8. ENS resolver (`packages/identity/src/ens.ts`, ported)
 
-- Client: viem public client on Sepolia; RPC from configuration (`ENS_RPC_URL`), Universal Resolver from viem's chain
-  definition unless overridden. **CCIP-Read disabled**: a name needing offchain data is refused
-  (`ens_offchain_unsupported`) [N-2].
-- Pinned reads: read the latest block once → number and hash. Read `getEnsAddress` and `getEnsText` for
-  `agent-context`, `agent-endpoint[mcp]`, `agent-endpoint[web]` at that block — by block hash (EIP-1898) where the
-  RPC supports it, otherwise by number followed by a re-read of that number's hash; a changed hash (reorganization)
-  restarts the whole resolution once, then `ens_unstable`. The snapshot records number and hash (C7).
+- Client: viem public client on Sepolia (`createPublicClient({ ..., ccipRead: false })`); RPC from configuration
+  (`ENS_RPC_URL`), Universal Resolver from viem's chain definition unless overridden. **CCIP-Read disabled**: a name
+  needing offchain data is refused (`ens_offchain_unsupported`) [N-2]. With `ccipRead: false`, viem does not follow
+  an `OffchainLookup` revert and the read throws (it is not one of the resolver errors viem maps to `null`), so the
+  resolver classifies a thrown error whose revert data starts with the `OffchainLookup` selector `0x556f1830` as
+  `ens_offchain_unsupported`, viem's `null` (no resolver, resolver error) as `ens_name_not_found`, and any other
+  error as `ens_unreachable`.
+- Pinned reads (T1, C7): viem's ENS actions (`getEnsAddress`, `getEnsText`) accept a `blockNumber` but not a block
+  hash. So: read the latest block once → number and hash; read the address and the texts `agent-context`,
+  `agent-endpoint[mcp]`, `agent-endpoint[web]` with that `blockNumber`; then re-read the hash of that block number;
+  a changed hash (reorganization) restarts the whole resolution once, then `ens_unstable`. The snapshot records
+  number and hash. (Hash pinning through a raw `call` with `blockHash` to the Universal Resolver is possible but
+  not needed.) First step of T5a: one real read against Sepolia with CCIP-Read off for the D3 name (or, before D3,
+  any onchain Sepolia name); if the Universal Resolver does not answer an onchain name without an offchain lookup,
+  T5a reads the registry's resolver and then `addr` / `text` from that resolver directly at the pinned block number
+  (the design's fallback), with the same refusals.
 - Refusals (fixed codes, nothing written to the mandate): `ens_name_invalid` (ENSIP-15 normalization fails),
   `ens_unreachable`, `ens_unstable`, `ens_name_not_found` (no or zero address), `ens_no_agent_context`,
   `ens_no_mcp_endpoint`, `ens_endpoint_not_https`, `ens_offchain_unsupported`. `agent-endpoint[web]` is optional (the
@@ -647,8 +745,22 @@ the gateway's used-signature set stops reuse.
 - The no-call worker [K-8] is the same service with brain `memory-only` and its own key and name (or, if cut, a local
   worker kind).
 
-`agents/worker/src/agent.ts` gets the `CallPort` abstraction (`callApi(apiId) → CallOutcome`); its file-based port is
-the existing code path, so the local worker is unchanged.
+`agents/worker/src/agent.ts` gets the `CallPort` abstraction; its file-based port is the existing code path, so the
+local worker is unchanged. Frozen contract (in `witness.ts`; `CallOutcome` is today's type, unchanged):
+
+```ts
+type CallOutcome =
+  | { ok: true; callNumber: number; apiId: string; responseText: string }   // responseText = the exact supplied text
+  | { ok: false; reason: string; callNumber?: number };                      // refusal or failure code
+interface CallPort {
+  /** One call per invocation, strictly one at a time; resolves when R supplies the result for that seq, or with
+   *  { ok: false, reason: "supply_timeout" } after the bounded wait. Never throws. */
+  callApi(apiId: string): Promise<CallOutcome>;
+}
+```
+
+The worker service maps a `SupplyResultInput` to it: `verified` → `ok: true` with `text`; `not_verified`, `refused`,
+`failed` → `ok: false` with `reason` (and `callNumber` when present).
 
 ## 10. `/hire` page (live service)
 
@@ -678,10 +790,27 @@ the existing code path, so the local worker is unchanged.
 
 ## 12. Deployment (D1)
 
+Recovery (5.3) relies on the gateway running in a systemd unit of its own control group (4.6). D1-A has that. D1-B
+must provide the same: the gateway (and the executors it starts) in a dedicated systemd unit on the host, or in a
+container whose own init gives the same guarantee (the whole group killed before a restart, and a group the gateway
+can read that holds only itself). Until that is designed, D1-B is unsupported for the witness, not just a
+configuration change.
+
 ### D1-A: existing demo host (default while D1 is open)
 
-1. Gateway deployed in the live service with admission off (`WITNESS_ENABLED=0`); live demo unchanged.
-2. Dedicated witness principal(s) on the demo host's Router; witness data directory; shared scheduler.
+1. Gateway deployed in the live service with admission off (`WITNESS_ENABLED=0`); live demo unchanged; unit
+   settings of 4.6 (`LimitCORE=0`, data directory in `ReadWritePaths=`, `RuntimeDirectory=` with
+   `RuntimeDirectoryPreserve=restart`); `KillMode=mixed` kept.
+2. The witness Router runs the T3b build (facts read on loopback, payer recorded). Running a Router branch build on
+   the demo host before that branch is merged is the owner's call (tasks, human-sensitive steps). One shared,
+   published witness principal (C6: principals are a static operator-set map, so outside users cannot get their
+   own); witness data directory; shared scheduler.
+2a. **Router routes on the witness origin.** The demo host's Router listens on loopback only today, so a remote R
+   cannot reach it. The witness origin therefore also routes, to the witness Router, exactly the routes R uses:
+   `POST /v1/private/quotes`, `POST /v1/private/purchases`, `POST /v1/private/purchases/{id}/attest`,
+   `GET /v1/private/purchases/{id}/record`, `GET /v1/purchases/{id}` (and `GET /v1/routes` if the catalogue reads
+   it); never `/internal/...`. Until DNS and Caddy are decided (D1), the owner's R reaches them through the same SSH
+   tunnel as the gateway.
 3. Remote-R tests from the owner's laptop through an SSH tunnel to the gateway port: AT-1, AT-2, AT-3 (named real
    cases), AT-5 (S process restart), AT-9.
 4. DNS `witness.subethalabs.com` → demo host, Caddy site block (or, alternatively, a narrowly scoped
@@ -700,7 +829,8 @@ private profiles and private work directory; process-inspection utilities; host 
 sidecar cannot reach the container's 127.0.0.1); one proof at a time; regression of every existing Router route
 before enabling. Estimated 6–10 infrastructure hours on top of the application work; highest blast radius.
 
-The application code is identical on both branches; only the `Scheduler` binding, origin and configuration differ.
+The application code is identical on both branches; the `Scheduler` binding, origin and configuration differ, and
+D1-B additionally needs the containment boundary described at the top of this section.
 
 ## 13. File ownership lanes
 
@@ -720,19 +850,110 @@ A lane that needs a dependency added asks lane R (owner of `package.json` and th
 added by R in T4a. Ownership transfers, if any, are recorded in the tasks document's execution record before the
 receiving lane edits the file. `agents/worker/src/work.ts` stays unchanged (the executor runner copies its mechanics).
 
-## 14. To confirm in T1
+## 14. Confirmed in T1
 
-| # | Question | If the answer is no | Gates the freeze |
-|---|---|---|---|
-| C1 | Does the caller-authorized `GET /v1/purchases/{id}` projection expose payer address, verifier address, intent bytes, issued header, deadlines? | 4.3 (b): caller-authorized lookup first, then a loopback-only facts read on the witness Router (T3b) | yes |
-| C2 | Is `payer-finalize-order` byte-deterministic from intent + issued header, and can S read the issued header? | Fail closed; revise the design (e.g. the facts read returns the exact final order the Router can build) before T2 | yes |
-| C3 | Does the authenticated public projection expose the attested `bundleSha256` after verification? (both modes) | Router change adding it to that public authenticated read (T3b); Q-5 cannot be met until then | yes |
-| C4 | Does `decideVerdict` require a worker work result for a verified call? | Answered by review 1: no; nothing to do | — |
-| C5 | Can `executor-session` / `executor-prove` run in a tmpfs work directory, and can prove be re-run from saved session output? | No re-prove: `session_done` / `proving` → `failed{interrupted}` on restart | yes |
-| C6 | Does the demo host's Router accept per-requester principals for outside users, or only the shared judge principal? | Shared principal for admission only; binding rests on owner key + payer signature (already the design) | no |
-| C7 | viem ENS reads by block hash (or number + hash re-check) with CCIP-Read off on Sepolia's Universal Resolver | Read the resolver contracts directly at the block | yes |
-| C8 | After a lost purchase answer, does the Router return the same hand-over material on an idempotent re-read (same `requestId`, same credential, or an authenticated read)? | The "signed, outcome unknown" state ends `uncertain`, not verified (6.1); no repurchase | no |
-| C9 | Is the demo host's live service under systemd (or a supervisor that kills a dead process's whole tree)? | Put the gateway under a systemd unit with `KillMode=control-group` as part of T2c / T10 | yes (for 4.6) |
+| # | Question | If the answer is no (as planned in v1.2) | Gates the freeze | T1 answer (14.1) |
+|---|---|---|---|---|
+| C1 | Does the caller-authorized `GET /v1/purchases/{id}` projection expose payer address, verifier address, intent bytes, issued header, deadlines? | 4.3 (b): caller-authorized lookup first, then a loopback-only facts read on the witness Router (T3b) | yes | **No** (deadlines and digests only) → resolved: 4.3 (b), T3b required, plus payer recording |
+| C2 | Is `payer-finalize-order` byte-deterministic from intent + issued header, and can S read the issued header? | Fail closed; revise the design (e.g. the facts read returns the exact final order the Router can build) before T2 | yes | **Partly**: deterministic, but pretty bytes ≠ the Router's compact bytes; S has the header only in the Router's work directory → resolved: canonical compact bytes, final order from the T3b facts read (4.4) |
+| C3 | Does the authenticated public projection expose the attested `bundleSha256` after verification? (both modes) | Router change adding it to that public authenticated read (T3b); Q-5 cannot be met until then | yes | **Yes** → resolved: no Router change; R also checks `attest.result` and status (6.3) |
+| C4 | Does `decideVerdict` require a worker work result for a verified call? | Answered by review 1: no; nothing to do | — | No (review 1) |
+| C5 | Can `executor-session` / `executor-prove` run in a tmpfs work directory, and can prove be re-run from saved session output? | No re-prove: `session_done` / `proving` → `failed{interrupted}` on restart | yes | **Yes** (from the lab's behaviour; the run on the Linux host is a T2c test) → resolved: re-prove kept with partial-bundle removal (5.3) |
+| C6 | Does the demo host's Router accept per-requester principals for outside users, or only the shared judge principal? | Shared principal for admission only; binding rests on owner key + payer signature (already the design) | no | **No** → as planned; plus 128-bit request ids (6.1) and the Router routes on the witness origin (12) |
+| C7 | viem ENS reads by block hash (or number + hash re-check) with CCIP-Read off on Sepolia's Universal Resolver | Read the resolver contracts directly at the block | yes | **Partly**: by number + hash re-check, not by hash; `ccipRead: false` exists → resolved: 8; one live read is T5a's first step, fallback specified |
+| C8 | After a lost purchase answer, does the Router return the same hand-over material on an idempotent re-read (same `requestId`, same credential, or an authenticated read)? | The "signed, outcome unknown" state ends `uncertain`, not verified (6.1); no repurchase | no | **No** → as planned (6.1) |
+| C9 | Is the demo host's live service under systemd (or a supervisor that kills a dead process's whole tree)? | Put the gateway under a systemd unit with `KillMode=control-group` as part of T2c / T10 | yes (for 4.6) | **Yes** (`KillMode=mixed`) → resolved: unit cgroup kill kept, per-execution transient scopes removed (4.6, 5.3) |
+
+### 14.1 T1 findings
+
+Read-only investigation on 2026-12-05. Router: the public `subetha-router` repository at commit `6393ef7` (paths
+below are in that repository). Lab: the zkTLS lab's `delivery` binary, the build at lab commit `2e51fbb` (the one the
+demo host's Linux build was made from), described by behaviour only (the lab is private). This repository: the
+`live/` service and `live/DEPLOY.md`; demo-host deployment notes kept outside the repository (no secrets). Nothing
+was deployed, logged into or changed; the only thing run was the C2 experiment with fixture inputs.
+
+**C1 — No.** `GET /v1/purchases/{id}` (`src/http/app.ts:400-413`) returns `projectionBody`
+(`src/http/projection.ts:297-349`), whose private part is `privateProjectionOf` (`src/core/orchestrator.ts:209-262`):
+`intentSha256`, `headerSha256`, `outbound`, the Verifier record summary, `proof`, `deadlines` (`credentialExpiresAt`,
+`sessionBy`, `attestBy`), `artifacts`, `attest`, and `tls` (proxy mode only). It has no order id, no intent bytes, no
+issued header, no target, no Verifier address, no profile or request id, and no payer. The journal has most of them
+(`IntentPrivate`, `src/core/intent.ts:202-244`: `intentB64`, `orderId`, `target`, `handover.verifierAddress`;
+`intentB64` is marked as never projected), but **not the inbound payer**: the settle row keeps only the transaction
+and the authorization nonce (`src/core/store.ts:621-626`); only the x402 standard entry's bound credential records a
+`payer` (`src/core/store.ts:636-640`). Read authorization is principal match plus `ownerKey` hash
+(`src/core/orchestrator.ts:1699-1713`). *Consequence:* 4.3 (b) is the implementation and T3b is required; T3b also
+journals the payer; purchases without it are refused (4.2 steps 9 and 10).
+
+**C2 — Partly.** The Router itself builds the final order: `finalOrderOf` / `finalOrderBytesOf`
+(`src/private/intent.ts:297-319`, compact `JSON.stringify` in the lab's struct order), writes the bytes 0600 to its
+per-purchase work directory and starts its Verifier with them (`src/core/private.ts:666-690`). The header value is not
+journalled — the release row and the release document carry only its sha256 (`src/core/private.ts:656`,
+`src/private/release.ts:31-41`); it exists on S in that work-directory file, which the Router reads back at attest
+(`src/core/private.ts:1147-1159`) and removes on stop and after attest, and in memory for the one purchase answer.
+Lab behaviour: `payer-finalize-order` writes the order **pretty-printed** and refuses to overwrite; the lab's own
+order digest (the one the Verifier record names) is over the **compact** serialization. Experiment (fixture intent
+built with the Router's own `envelopeBytesOf`, fixture header, two runs of the binary): both runs byte-identical
+(sha256 `d0db1125…`, 721 bytes, pretty); the Router's `finalOrderBytesOf` on the same input differs (`9b482a9a…`, 592
+bytes, compact); `JSON.stringify(JSON.parse(<lab output>))` equals the Router's bytes exactly. *Consequence:* 4.4
+rewritten — canonical compact bytes define `finalOrderSha256` (test vector frozen in T1); S takes the bytes the Router
+started its Verifier with through the T3b facts read, with the Router checking them against `headerSha256` and its
+own derivation; fail closed otherwise. The bytes the gateway executes are then exactly the Verifier's.
+
+**C3 — Yes.** `PrivateProjection.attest = { bundleSha256, result, reason? }` (`src/core/orchestrator.ts:217`,
+filled at `:225-262`), served to the owner by `GET /v1/purchases/{id}` and in the attest answer
+(`src/http/app.ts:581-605`). A failed verification is also recorded with its `bundleSha256` and `result: "unknown"`
+(`src/core/private.ts:1058`); a repeated attest of the same digest is idempotent (`src/core/private.ts:978`); the
+public status for a verified purchase is `delivered_private` (`src/core/intent.ts:62`). *Consequence:* no Router
+change for Q-5; R requires status, `attest.result` and digest together (6.3).
+
+**C4** — unchanged: answered by review 1 (no).
+
+**C5 — Yes, from the lab's behaviour.** `executor-session` works in the directory it is given, creates its private
+subdirectory itself and refuses an existing one, checks host, port and path against the order, and leaves
+`private/secret.json` (0600, the plaintext payload and blinder) plus public session metadata; it uses ordinary file
+operations only. `executor-prove` reads only the order and `private/secret.json`, uses no network (the SRS file comes
+from `DELIVERY_SRS_DAT`), draws a fresh ephemeral key and IV each run, and writes `bundle.json` in place (no temp
+file) without overwriting. So a re-prove from saved session output works if any partial `bundle.json` is removed
+first, and yields a different bundle. Not run here: proving needs the SRS file, which is not on this machine and was
+not downloaded; T2c runs session and prove in the runtime directory on the demo host and once re-runs prove. The
+demo host's Linux build measured about 18 s per proof and under 1 GB peak (deployment notes). *Consequence:* 4.6
+runner details and the 5.3 re-prove row.
+
+**C6 — No.** Principals are a static map from the Router's `ROUTER_PRINCIPAL_TOKENS` setting
+(`src/config.ts:1647-1667`, `:2080`), checked by `authenticate` (`src/http/auth.ts:40-63`); there is no
+self-service. The demo host's Router listens on loopback only (deployment notes), so outside users reach it only
+through a route on the witness origin. Quotes are idempotent per principal and request id
+(`src/core/private.ts:435`, `src/core/dynamic.ts:575-579`). *Consequence:* as planned — the published shared witness
+principal is admission and rate limit only; ownership is `ownerKey` plus the payer signature. Added: 128-bit request
+ids for the witness transport (6.1) and the Router routes on the witness origin (12, step 2a).
+
+**C7 — Partly.** In viem 2.58.8 (the version of the ENS prototype), `GetEnsAddressParameters` picks only
+`blockNumber` and `blockTag` from the contract-read parameters (`getEnsAddress.d.ts:18`); a raw `call` does accept
+`blockHash` with `requireCanonical`. `ccipRead: false` is a client option, and `call` follows an `OffchainLookup`
+revert only when it is not `false`. `getEnsAddress` maps only the resolver's null errors (`ResolverNotFound`,
+`ResolverError`, …) to `null` and rethrows anything else. *Consequence:* section 8 — number plus hash re-check, the
+error classification, and a first live read in T5a with the direct-resolver fallback already specified. Not run here
+(no network read was needed to settle the design).
+
+**C8 — No.** The hand-over (header, Verifier address, release, deadlines) is kept in memory and taken once
+(`src/core/private.ts:718`, `:1328-1332`; `src/core/orchestrator.ts:1755-1757`); the purchase endpoint returns it
+only with that first `awaiting_session` answer (`src/http/app.ts:567-569`); a repeated purchase of the same quote
+returns only the current status (`src/core/dynamic.ts:578-579`); the authenticated reads give digests and deadlines
+only (C1), and `GET .../record` returns the release (which holds the header's sha256, not the header) only after the
+session. *Consequence:* as planned — "signed, outcome unknown" ends `uncertain`, never repurchased (6.1).
+
+**C9 — Yes.** The demo host runs `proof-of-call-live` (and the Router) as systemd units; the live unit uses
+`KillMode=mixed`, `Restart=on-failure` (`live/DEPLOY.md` "A systemd unit"; deployment notes), and its tools already
+run under a supervisor that leads a process group and ends only when it is empty (`live/DEPLOY.md`, "Known gaps").
+*Consequence:* the unit-level control-group kill already gives containment; v1.2's per-execution transient scopes
+are removed because a scope would move the executor out of that control group (4.6); recovery checks the unit's
+`cgroup.procs` (5.3 step 1); tmpfs comes from `RuntimeDirectory=` with `RuntimeDirectoryPreserve=restart` (4.6).
+
+**Freeze readiness.** Every gate (C1, C2, C3, C5, C7, C9) has an answer and a design consequence, and review round 3's
+findings are applied (section 16). What remains for the freeze is T1 part 2: write `packages/protocol/src/witness.ts`
+with the completed types and executable test vectors (signing texts, canonical JSON, canonical final-order bytes).
+Open items that do not block the freeze: the T3b Router branch and its deployment to the witness Router (owner's
+call before merge), the live ENS read (T5a), the Linux runtime-directory and re-prove run (T2c), and D1–D4.
 
 ## 15. Cut line
 
@@ -785,3 +1006,21 @@ instructions for this step allowed one re-review, so v1.2 was not reviewed again
 | should: slot binding not checkable; scheduler `full` after reservation | 4.3 `profileId` / `requestId` in facts, 4.2 step 11, 4.5 ticket contract |
 | should: schedule dependency and D2-B budget | tasks: T4a0 adds `viem` first, elapsed vs person-hours, explicit D2-B scope reduction and transfer |
 | should: tests for the remaining windows | requirements AT-5, AT-5b, AT-7 |
+
+Round 3 (same reviewer, task T1) on the T1 findings and the full specs: **REVISE**, 6 must and 4 should; C1, C3, C4,
+C6, C7 and C8 judged `ok`; the ownership-plus-payer construction and the Router-derived final-order binding judged
+sound. All applied in v1.3, none declined; not re-reviewed (the next check is the review of T1 part 2, the protocol
+file with frozen vectors).
+
+| Finding (round 3) | Where applied (v1.3) |
+|---|---|
+| must: local transport loses the Verifier address | 6.1 `LocalHandoffInput`, `local-handoff.json` in the write order, `ctx.local` |
+| must: `admitted` recovery has no final-order source | 4.4 "Session start" (re-acquire and re-check before every session, terminal failure otherwise), 5.3 `admitted` row |
+| must: finalize recovery trusts file existence | 6.1 staging file and atomic publication, resume row; requirements AT-5 |
+| must: recovered proving bypasses the scheduler | 5.3 re-prove row takes a ticket and runs through the scheduler; ticket release on every terminal transition |
+| must: frozen formats incomplete | 3 `ExecutionView.bundle` kept / evicted union; 9 `CallPort` and `CallOutcome` contract; 6.1 `CallRecord.finalOrderSha256`; 4.4 final-order bytes distinguished from section 7's canonical JSON |
+| must: D2-B removes mandatory real tests | tasks: mandatory real runs kept; D2-B needs an owner decision revising requirements section 4 |
+| should: `owner.lock` vs automatic restart | 4.7 takeover only after the containment check and a dead pid / new boot; operator path otherwise |
+| should: D1-B containment | 12 preface: D1-B needs an equivalent boundary, unsupported until designed |
+| should: schedule with the T4d transfer | tasks: T7 starts at 17.0 (lane I), T3b dependency explicit |
+| should: body-free lab logs | 4.6 no raw lab output persisted, allowlisted failure class, marker test |
