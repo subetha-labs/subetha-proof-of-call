@@ -47,7 +47,7 @@ A requester agent **A** asks a worker agent **B** to do a task *using a specific
 | **Router** | inbound recipient; outbound key; Verifier | unchanged private purchase |
 | **Provider** | — | unchanged |
 
-Only A calls the Router API. B has neither the principal token nor the `ownerKey`; it touches only the Verifier's loopback address. B reads the request skeleton and the plaintext response (unavoidable for the executor); the Router does not; A reads the response by decrypting the bundle with its own key.
+Only A calls the Router API. B has neither the principal token nor the `ownerKey`; it touches only the Verifier's loopback address. B reads the full request (including the payment header) and the plaintext response (unavoidable for the executor); the Router's Verifier sees the request (including the payment header) and the TLS metadata but not the response body. A reads the response by decrypting the bundle with its own key.
 
 ### 3.2 One API call
 

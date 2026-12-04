@@ -89,7 +89,7 @@
     <div class="box">
       <p id="means"></p>
       <p id="trusted"></p>
-      <p>zkTLS mode used here: <strong>proxy</strong>. The Router's Verifier connects to the API and relays the encrypted traffic without being able to read it; the worker then proves that what was recorded matches its session.</p>
+      <p>zkTLS mode used here: <strong>proxy</strong>. The Router's Verifier connects to the API and relays the traffic. It sees the request, including the payment header, but not the response body. The worker then proves that what was recorded matches its session, and the requester decrypts the response from the proof bundle with its own key.</p>
     </div>
   </section>
 

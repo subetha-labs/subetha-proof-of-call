@@ -99,7 +99,8 @@ built during the event is public and MIT-licensed: this repository and the Route
 - **SubEtha Router** — a service that lets an agent pay for an API with the payment rail it holds while the
   provider receives the rail it accepts (x402 and MPP, several testnets), including its static routes,
   dynamic upstream URLs, the standard x402 entry for zUSDC, and the zkTLS "private purchase" in which the
-  Router issues a payment credential and verifies the TLS session without seeing the request or response.
+  Router issues a payment credential and witnesses the TLS session (in proxy mode it sees the request but not
+  the response body; the buyer decrypts the response from the proof bundle with its own key).
   Repository: `subetha-labs/subetha-router`, everything up to and including commit `5b0aef4`
   (2026-11-29 16:46 UTC, a merge on the main line four days before hacking started on 2026-12-03 17:00 UTC,
   and the base of the hackathon branch named below).
