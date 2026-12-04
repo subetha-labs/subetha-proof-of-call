@@ -4,7 +4,9 @@
 
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work).
 
-**See a real run:** [evidence/report-testnet-full-20261204.html](evidence/report-testnet-full-20261204.html) is the requester's report of one testnet run — a call refused before payment, a verified call, and a worker that reported without calling the API. Download it and open it in a browser (one static file), or render it yourself: `npm run requester -- report --evidence evidence/testnet-full-20261204T040842Z.json --out report.html`.
+**Try it now — live demo: <https://demo.subethalabs.com>.** Run the real flow yourself on Base Sepolia with the team's test funds: no wallet, no key, no software. Pick what the worker does (call the API it was hired to call, skip it, or ask to be paid for a different API) and get the verdict, each check and the transaction links. A verified run takes a little over a minute on the demo host. An AI assistant can operate it with plain `curl`; the instructions are at <https://demo.subethalabs.com/llms.txt>. What is live there is this run, just made; everything under `evidence/` is a record of earlier runs.
+
+**See a recorded run:** [evidence/report-testnet-full-20261204.html](evidence/report-testnet-full-20261204.html) is the requester's report of one testnet run — a call refused before payment, a verified call, and a worker that reported without calling the API. Download it and open it in a browser (one static file), or render it yourself: `npm run requester -- report --evidence evidence/testnet-full-20261204T040842Z.json --out report.html`.
 
 ## The idea in one paragraph
 
