@@ -1,0 +1,639 @@
+/**
+ * The requester's side as a set of operations an agent can call (specs/requester-agent.md).
+ *
+ * The owner's own agent is the requester: it looks at the paid APIs its Router can reach, writes the terms of a hire
+ * (which APIs, how much per call and in total, how many calls, until when), hires a worker, and reads back what the
+ * worker returned together with what the requester itself could establish about it.
+ *
+ * What the calling model can cause is bounded here, not by the model's good sense:
+ *   - the only way to spend is `hire`, and every paid call inside it goes through the unchanged per-call flow
+ *     (`serveTask` -> `planCall`: the mandate check on the Router's quote happens before anything is signed);
+ *   - the sum of the total caps of all hires of a data directory never exceeds a ceiling set by the operator; it is
+ *     recorded on disk before a worker starts (`budget.ts`);
+ *   - results are built from named fields only, text that came from the worker is withheld when it contains a
+ *     payment credential of the task, and every result passes a last check against the secrets of this process and
+ *     of every call.
+ */
+import { randomBytes } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+
+import { MANDATE_VERSION, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type Trust } from "../../../packages/protocol/src/index.js";
+import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
+import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
+import type { ReportParties } from "../../requester/src/report.js";
+import type { RouterPort } from "../../requester/src/router.js";
+import { agentTaskOf, serveTask, type ServeEvent } from "../../requester/src/serve-task.js";
+import { readTrace, renderTaskReport } from "../../requester/src/task-report.js";
+import type { HireBudget } from "./budget.js";
+
+/** One paid API the operator's Router can reach, as the operator configured it. */
+export interface Provider {
+  readonly id: string;
+  readonly description: string;
+  readonly method: "GET";
+  readonly host: string;
+  readonly path: string;
+  /** The Router profile that reaches this API. */
+  readonly profileId: string;
+  readonly upstream: AllowedApi["upstream"];
+}
+
+export const WORKER_KINDS = ["claude-subagent", "scripted", "cheating"] as const;
+export type WorkerKind = (typeof WORKER_KINDS)[number];
+
+export interface Limits {
+  /** The most all hires of this data directory may be allowed to spend together (sum of their total caps). `0`: hiring is off. */
+  readonly maxTotalAtomic: bigint;
+  /** The most a single mandate may allow per call, atomic units. */
+  readonly maxPerCallAtomic: bigint;
+  readonly maxCalls: number;
+  readonly maxExpiryMinutes: number;
+}
+
+export interface WorkerExit {
+  readonly code: number;
+  /** Whether everything the worker started is known to be gone. */
+  readonly cleanupConfirmed: boolean;
+}
+
+export interface WorkerHandle {
+  /** Resolves when the worker has ended by itself or was stopped. */
+  readonly done: Promise<WorkerExit>;
+  /** Stops the worker and everything it started; resolves when that is done (or could not be confirmed in time). */
+  stop(): Promise<WorkerExit>;
+}
+
+export interface CoreDeps {
+  readonly router: RouterPort;
+  readonly lab: Lab;
+  readonly providers: readonly Provider[];
+  readonly limits: Limits;
+  /** The record of what this data directory has committed (owns the directory). */
+  readonly budget: HireBudget;
+  /** Where the tasks live (one directory per hire, private). The same directory the budget owns. */
+  readonly baseDir: string;
+  readonly inbound: { readonly network: string; readonly asset: string };
+  readonly trust: Trust;
+  /** Starts the worker as its own process, given the two directories and nothing of the requester's environment. */
+  readonly startWorker: (kind: WorkerKind, dirs: { readonly handoffDir: string; readonly workDir: string }) => WorkerHandle;
+  /** Values that must never appear in a result (the requester's key, the Router token). */
+  readonly secrets: readonly string[];
+  readonly parties?: ReportParties;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly newId?: () => string;
+  /** Options passed through to `serveTask` (tests shorten the waits). */
+  readonly serve?: { readonly pollMs?: number; readonly idleTimeoutMs?: number; readonly resultTimeoutMs?: number };
+  /** At most this many quotes per minute are asked of the Router (its own limit is 3). */
+  readonly quotesPerMinute?: number;
+}
+
+export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string; readonly detail: string };
+
+interface MandateTerms {
+  readonly id: string;
+  readonly providers: readonly Provider[];
+  readonly perCallMax: string;
+  readonly totalMax: string;
+  readonly maxCalls: number;
+  readonly expiresAtMs: number;
+}
+
+interface TaskState {
+  readonly id: string;
+  readonly mandateId: string;
+  readonly worker: WorkerKind;
+  readonly instruction: string;
+  readonly dirs: { readonly home: string; readonly handoffDir: string; readonly workDir: string; readonly reportFile: string };
+  readonly mandate: Mandate;
+  state: "queued" | "running" | "done" | "failed";
+  readonly events: ServeEvent[];
+  ended?: string;
+  failure?: string;
+  verdict?: TaskVerdict;
+  workerExitCode?: number;
+  /** The task's per-call secrets as last read from the requester's home (final once the task has ended). */
+  secrets?: readonly string[];
+  reportWritten?: boolean;
+}
+
+const DIGITS = /^[1-9][0-9]{0,17}$/;
+const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const WITHHELD_TEXT = "[withheld by the requester: this text contained a payment credential of the task]";
+
+/** Control characters and line separators become spaces: a task is one line of plain words. */
+function plainText(text: string): string {
+  let out = "";
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    out += code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ? " " : char;
+  }
+  return out;
+}
+
+function fail<T>(error: string, detail: string): Result<T> {
+  return { ok: false, error, detail };
+}
+
+/** `"11000"` -> `"0.011"`: an amount of a 6-decimal token, for reading. Not used in any decision. */
+export function units6(atomic: string | bigint): string {
+  const text = atomic.toString().padStart(7, "0");
+  const whole = text.slice(0, -6);
+  const frac = text.slice(-6).replace(/0+$/, "");
+  return frac === "" ? whole : `${whole}.${frac}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The values under names that mean a private key (`sk`, `secret…`, `private…`), at any depth of a key file. */
+function privateKeysOf(value: unknown, found: (value: string) => void, depth = 0): void {
+  if (depth > 4 || !isRecord(value)) return;
+  for (const [name, entry] of Object.entries(value)) {
+    if (typeof entry === "string" && /^(sk|secret.*|private.*)$/i.test(name)) found(entry);
+    else privateKeysOf(entry, found, depth + 1);
+  }
+}
+
+/**
+ * What the requester treats as secret for the calls of one task, read from its own home:
+ * the payment header handed to the worker (the whole value, and the signature and nonce inside it), the owner key
+ * of each purchase, the private part of each order id, and the requester's decryption keys of each call.
+ * Public things (addresses, amounts, hosts, order ids, transaction hashes) are not in this list.
+ */
+export function callSecretsOf(home: string): string[] {
+  const out = new Set<string>();
+  const add = (value: unknown, min: number): void => {
+    if (typeof value === "string" && value.length >= min) out.add(value);
+  };
+  let calls: string[] = [];
+  try {
+    calls = readdirSync(path.join(home, "calls"));
+  } catch {
+    return [];
+  }
+  for (const name of calls.slice(0, 64)) {
+    const dir = path.join(home, "calls", name);
+    const header = readJson(path.join(dir, "payment_header.json"), 64 * 1024);
+    if (isRecord(header)) {
+      add(header["value"], 16);
+      if (typeof header["value"] === "string") {
+        try {
+          const inner = JSON.parse(Buffer.from(header["value"], "base64").toString("utf8")) as unknown;
+          const payload = isRecord(inner) && isRecord(inner["payload"]) ? inner["payload"] : undefined;
+          if (payload !== undefined) {
+            add(payload["signature"], 16);
+            if (isRecord(payload["authorization"])) add(payload["authorization"]["nonce"], 16);
+          }
+        } catch {
+          // Not a base64 JSON header: the whole value is registered above.
+        }
+      }
+    }
+    const owner = readJson(path.join(dir, "owner.json"), 16 * 1024);
+    if (isRecord(owner)) add(owner["ownerKey"], 8);
+    const call = readJson(path.join(dir, "call.json"), 64 * 1024);
+    if (isRecord(call)) add(call["random16Hex"], 16);
+    // The key directory also holds public things (the order with the API's host, the decrypted response): only the
+    // private key of the requester's key pair is a secret.
+    privateKeysOf(readJson(path.join(dir, "keys", "secret.json"), 64 * 1024), (value) => add(value, 16));
+  }
+  return [...out];
+}
+
+function escapedForms(secret: string): string[] {
+  const lower = secret.toLowerCase();
+  const json = JSON.stringify(lower).slice(1, -1);
+  const html = lower.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  return [...new Set([lower, json, html])];
+}
+
+/** Whether `text` contains one of the secrets, as it is, JSON-escaped or HTML-escaped; letter case is ignored. */
+export function containsSecret(text: string, secrets: readonly string[]): boolean {
+  const lower = text.toLowerCase();
+  for (const secret of secrets) {
+    if (secret.length < 8) continue;
+    for (const form of escapedForms(secret)) if (lower.includes(form)) return true;
+  }
+  return false;
+}
+
+export const WORK_ORDER_NOTE =
+  "Hiring an agent that runs on another machine is not built. A zkTLS verdict is about the TLS session of the paid call, and that session has to run where the Router's Verifier can be reached: today the Verifier listens on this host only. " +
+  "So an outside agent cannot run the call itself. What can be offered without changing that: the outside agent asks this host to make each paid call on its behalf (it chooses the calls and writes the answer; the calls are made, paid and verified here). " +
+  "The verdict then says which paid calls were made for that agent and which quoted values of its answer came from them; it does not say the outside agent's own machine made any call.";
+
+export class RequesterCore {
+  readonly #deps: CoreDeps;
+  readonly #now: () => number;
+  readonly #sleep: (ms: number) => Promise<void>;
+  readonly #mandates = new Map<string, MandateTerms>();
+  readonly #tasks = new Map<string, TaskState>();
+  #chain: Promise<void> = Promise.resolve();
+  readonly #quoteTimes: number[] = [];
+  #current: WorkerHandle | undefined;
+  #stopping = false;
+  /** Set when a worker's processes could not be confirmed gone: nothing more is started next to them. */
+  #halted = false;
+
+  constructor(deps: CoreDeps) {
+    this.#deps = deps;
+    this.#now = deps.now ?? Date.now;
+    this.#sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    privateDir(deps.baseDir);
+  }
+
+  /** The secrets of this process and of every call of every task (a task's are read again while it is not finished). */
+  #allSecrets(): string[] {
+    const out = [...this.#deps.secrets];
+    for (const task of this.#tasks.values()) out.push(...this.#secretsOf(task));
+    return out;
+  }
+
+  #secretsOf(task: TaskState): readonly string[] {
+    if (task.secrets !== undefined && (task.state === "done" || task.state === "failed")) return task.secrets;
+    const read = callSecretsOf(task.dirs.home);
+    if (task.state === "done" || task.state === "failed") task.secrets = read;
+    return read;
+  }
+
+  /** The last check of every result: one that would carry a secret of this process or of any call is not sent. */
+  #guard<T>(result: Result<T>): Result<T> {
+    if (containsSecret(JSON.stringify(result), this.#allSecrets())) return fail("withheld", "The requester withheld this result.");
+    return result;
+  }
+
+  #id(prefix: string): string {
+    return `${prefix}-${(this.#deps.newId ?? (() => randomBytes(6).toString("hex")))()}`;
+  }
+
+  /** Why nothing can be hired right now, if so. */
+  #hiringOff(): { readonly ok: false; readonly error: string; readonly detail: string } | undefined {
+    const off = (error: string, detail: string): { readonly ok: false; readonly error: string; readonly detail: string } => ({ ok: false, error, detail });
+    if (this.#stopping) return off("stopping", "This requester is shutting down.");
+    if (this.#halted) return off("worker_cleanup_failed", "A worker's processes could not be confirmed stopped. Restart the requester before hiring again.");
+    if (this.#deps.limits.maxTotalAtomic === 0n) return off("hiring_disabled", "This requester's ceiling is 0: hiring is turned off.");
+    const trouble = this.#deps.budget.trouble;
+    if (trouble !== undefined) return off("budget_unavailable", `The record of what this requester has committed is ${trouble}; hiring is off until the operator has looked at the data directory.`);
+    return undefined;
+  }
+
+  listProviders(): Result<{ readonly providers: readonly Record<string, unknown>[]; readonly limits: Record<string, unknown>; readonly note: string }> {
+    const limits = this.#deps.limits;
+    const off = this.#hiringOff();
+    return this.#guard({
+      ok: true,
+      value: {
+        providers: this.#deps.providers.map((provider) => ({
+          id: provider.id,
+          description: provider.description,
+          api: `${provider.method} https://${provider.host}${provider.path}`,
+          priceAtomic: provider.upstream.maxAmount,
+          price: `${units6(provider.upstream.maxAmount)} test USDC per call, plus the Router's fee`,
+          routerProfile: provider.profileId,
+        })),
+        limits: {
+          maxTotalAtomicForAllHires: limits.maxTotalAtomic.toString(),
+          alreadyCommittedAtomic: this.#deps.budget.committed.toString(),
+          maxPerCallAtomic: limits.maxPerCallAtomic.toString(),
+          maxCalls: limits.maxCalls,
+          maxExpiryMinutes: limits.maxExpiryMinutes,
+          ...(off === undefined ? {} : { hiringOff: off.error }),
+        },
+        note: "Amounts are in the token's smallest unit (6 decimals: 10000 = 0.01). A per-call cap must cover the API's price plus the Router's fee. The ceiling counts every hire this data directory has ever accepted and is kept on disk. Base Sepolia test funds only.",
+      },
+    });
+  }
+
+  createMandate(input: { readonly allowedApis: readonly string[]; readonly perCallMax: string; readonly totalMax: string; readonly maxCalls: number; readonly expiresInMinutes: number }): Result<Record<string, unknown>> {
+    const limits = this.#deps.limits;
+    if (!Array.isArray(input.allowedApis) || input.allowedApis.length === 0 || input.allowedApis.length > 8) return fail("bad_mandate", "allowedApis must name one to eight providers from list_providers.");
+    const chosen: Provider[] = [];
+    for (const id of input.allowedApis) {
+      const provider = typeof id === "string" && ID.test(id) ? this.#deps.providers.find((entry) => entry.id === id) : undefined;
+      if (provider === undefined) return fail("unknown_provider", "Every entry of allowedApis must be an id returned by list_providers.");
+      if (!chosen.includes(provider)) chosen.push(provider);
+    }
+    if (!DIGITS.test(input.perCallMax) || !DIGITS.test(input.totalMax)) return fail("bad_mandate", "perCallMax and totalMax are whole numbers in the token's smallest unit, as strings.");
+    const perCall = BigInt(input.perCallMax);
+    const total = BigInt(input.totalMax);
+    if (perCall > limits.maxPerCallAtomic) return fail("over_ceiling", `perCallMax is above this requester's ceiling of ${limits.maxPerCallAtomic} per call.`);
+    if (total > limits.maxTotalAtomic) return fail("over_ceiling", `totalMax is above this requester's ceiling of ${limits.maxTotalAtomic} for all hires.`);
+    if (perCall > total) return fail("bad_mandate", "perCallMax cannot be larger than totalMax.");
+    if (!Number.isSafeInteger(input.maxCalls) || input.maxCalls < 1 || input.maxCalls > limits.maxCalls) return fail("bad_mandate", `maxCalls must be between 1 and ${limits.maxCalls}.`);
+    if (!Number.isSafeInteger(input.expiresInMinutes) || input.expiresInMinutes < 1 || input.expiresInMinutes > limits.maxExpiryMinutes) return fail("bad_mandate", `expiresInMinutes must be between 1 and ${limits.maxExpiryMinutes}.`);
+    const terms: MandateTerms = { id: this.#id("mandate"), providers: chosen, perCallMax: input.perCallMax, totalMax: input.totalMax, maxCalls: input.maxCalls, expiresAtMs: this.#now() + input.expiresInMinutes * 60_000 };
+    this.#mandates.set(terms.id, terms);
+    return this.#guard({
+      ok: true,
+      value: {
+        mandateId: terms.id,
+        summary: `A worker hired under this mandate may be paid for calls to ${chosen.map((provider) => `${provider.method} https://${provider.host}${provider.path}`).join(", ")} only; at most ${units6(terms.perCallMax)} test USDC per call, ${units6(terms.totalMax)} in total, ${terms.maxCalls} call(s); until ${new Date(terms.expiresAtMs).toISOString()}.`,
+        allowedApis: chosen.map((provider) => provider.id),
+        perCallMaxAtomic: terms.perCallMax,
+        totalMaxAtomic: terms.totalMax,
+        maxCalls: terms.maxCalls,
+        expiresAt: new Date(terms.expiresAtMs).toISOString(),
+        note: "The mandate stays with the requester. The task given to the worker names the APIs it may ask for, not the amounts.",
+      },
+    });
+  }
+
+  hire(input: { readonly mandateId: string; readonly task: string; readonly worker: string }): Result<Record<string, unknown>> {
+    const off = this.#hiringOff();
+    if (off !== undefined) return off;
+    const terms = this.#mandates.get(input.mandateId);
+    if (terms === undefined) return fail("unknown_mandate", "No mandate with this id; create one with create_mandate.");
+    if (!(WORKER_KINDS as readonly string[]).includes(input.worker)) return fail("bad_worker", `worker must be one of: ${WORKER_KINDS.join(", ")}.`);
+    const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
+    if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
+    if (this.#now() >= terms.expiresAtMs) return fail("mandate_expired", "This mandate has expired; create a new one.");
+    const total = BigInt(terms.totalMax);
+    const committed = this.#deps.budget.committed;
+    if (committed + total > this.#deps.limits.maxTotalAtomic) return fail("over_ceiling", `Hiring under this mandate would commit ${committed + total} in total, above this requester's ceiling of ${this.#deps.limits.maxTotalAtomic} for all hires.`);
+    if ([...this.#tasks.values()].filter((task) => task.state === "queued" || task.state === "running").length >= 4) return fail("busy", "Four hires are already queued or running; wait for one to finish.");
+
+    const id = this.#id("task");
+    const first = terms.providers[0]!;
+    const parsed = parseMandate({
+      version: MANDATE_VERSION,
+      taskId: id,
+      worker: input.worker,
+      profileId: first.profileId,
+      inbound: this.#deps.inbound,
+      allow: terms.providers.map((provider) => ({ method: provider.method, host: provider.host, path: provider.path, upstream: provider.upstream, ...(provider.profileId === first.profileId ? {} : { profileId: provider.profileId }) })),
+      perCallMaxTotal: terms.perCallMax,
+      totalMax: terms.totalMax,
+      maxCalls: terms.maxCalls,
+      acceptTlsModes: ["proxy"],
+      createdAtMs: this.#now(),
+      expiresAtMs: terms.expiresAtMs,
+    });
+    if (!parsed.ok) return fail("bad_mandate", "The mandate could not be written for this task.");
+    const envelope = parseAgentTask(agentTaskOf(parsed.value, instruction, terms.providers));
+    if (!envelope.ok) return fail("bad_task", "The task could not be written for the worker.");
+
+    // The hire's total cap is on disk before anything of the task exists and before any worker starts.
+    if (!this.#deps.budget.commit(id, total)) return fail("budget_unavailable", "The hire could not be recorded; nothing was started.");
+    let dirs: TaskState["dirs"];
+    try {
+      const dir = privateDir(path.join(this.#deps.baseDir, id));
+      dirs = { home: privateDir(path.join(dir, "requester-home")), handoffDir: privateDir(path.join(dir, "handoff")), workDir: privateDir(path.join(dir, "worker-home")), reportFile: path.join(dir, "report.html") };
+      writePrivateJson(path.join(dirs.home, "mandate.json"), parsed.value);
+      appendLedger(path.join(dirs.home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, this.#now);
+      writePrivateJson(path.join(dirs.handoffDir, "agent-task.json"), envelope.value);
+    } catch {
+      // The committed amount stays committed: the ceiling errs towards less spending.
+      return fail("task_not_created", "The task's files could not be written; nothing was started.");
+    }
+
+    const task: TaskState = { id, mandateId: terms.id, worker: input.worker as WorkerKind, instruction, dirs, mandate: parsed.value, state: "queued", events: [] };
+    this.#tasks.set(id, task);
+    // One hire at a time: the Router allows two zkTLS sessions at once and three quotes a minute, and a worker's
+    // processes are gone before the next worker starts.
+    this.#chain = this.#chain.then(() => this.#run(task)).catch(() => undefined);
+    return this.#guard({
+      ok: true,
+      value: {
+        taskId: id,
+        state: task.state,
+        worker: task.worker,
+        note: "The worker runs as a separate process whose environment holds none of the requester's keys. Wait with task_status (waitSeconds) until the state is done or failed, then call get_result. A paid call takes about 15 seconds or more.",
+      },
+    });
+  }
+
+  async #paceQuote(): Promise<void> {
+    const perMinute = this.#deps.quotesPerMinute ?? 3;
+    for (;;) {
+      const now = this.#now();
+      while (this.#quoteTimes.length > 0 && now - this.#quoteTimes[0]! >= 61_000) this.#quoteTimes.shift();
+      if (this.#quoteTimes.length < perMinute) break;
+      await this.#sleep(Math.min(1000, 61_000 - (now - this.#quoteTimes[0]!)));
+    }
+    this.#quoteTimes.push(this.#now());
+  }
+
+  /** The verdict as it may be shown: text that came from the worker is replaced when it contains a credential. */
+  #shown(verdict: TaskVerdict, secrets: readonly string[]): { readonly verdict: TaskVerdict; readonly withheld: number } {
+    let withheld = 0;
+    const text = (value: string): string => {
+      if (!containsSecret(value, secrets)) return value;
+      withheld += 1;
+      return WITHHELD_TEXT;
+    };
+    const shown: TaskVerdict = {
+      ...verdict,
+      answer: { present: verdict.answer.present, text: text(verdict.answer.text) },
+      claims: verdict.claims.map((claim) => ({ ...claim, text: text(claim.text), quote: text(claim.quote) })),
+      uncheckedSentences: verdict.uncheckedSentences.map(text),
+      unbackedNumbers: verdict.unbackedNumbers.map(text),
+      refusals: verdict.refusals.map((refusal) => ({ reason: refusal.reason, ...(refusal.host === undefined ? {} : { host: text(refusal.host) }), ...(refusal.path === undefined ? {} : { path: text(refusal.path) }) })),
+    };
+    return { verdict: shown, withheld };
+  }
+
+  async #run(task: TaskState): Promise<void> {
+    // A hire that waited in the queue past its mandate's end does not start a worker at all.
+    if (this.#stopping || this.#halted || this.#now() >= task.mandate.expiresAtMs) {
+      task.state = "failed";
+      task.failure = this.#stopping ? "requester_stopping" : this.#halted ? "worker_cleanup_failed" : "mandate_expired_before_start";
+      return;
+    }
+    task.state = "running";
+    let worker: WorkerHandle | undefined;
+    let gone = false;
+    try {
+      worker = this.#deps.startWorker(task.worker, { handoffDir: task.dirs.handoffDir, workDir: task.dirs.workDir });
+      this.#current = worker;
+      void worker.done.then((exit) => {
+        gone = true;
+        task.workerExitCode = exit.code;
+      });
+      const served = await serveTask(
+        { router: this.#deps.router, lab: this.#deps.lab, now: this.#now, sleep: this.#sleep, onEvent: (event) => void task.events.push(event), beforeCall: () => this.#paceQuote(), workerGone: () => gone },
+        { home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, ...(this.#deps.serve ?? {}) },
+      );
+      // Everything the worker started is gone before its result is published or the next hire begins.
+      const exit = await worker.stop();
+      task.workerExitCode = task.workerExitCode ?? exit.code;
+      if (!exit.cleanupConfirmed) this.#halted = true;
+      if (!served.ok) {
+        task.state = "failed";
+        task.failure = served.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+        return;
+      }
+      task.verdict = served.verdict;
+      task.ended = served.ended;
+      this.#writeReport(task, served.verdict);
+      if (served.ended === "worker_gone") {
+        // The worker ended without handing in an answer. Paid calls are in the verdict as always.
+        task.state = "failed";
+        task.failure = `worker_exited_without_answer${task.workerExitCode === undefined ? "" : `:${task.workerExitCode}`}`;
+      } else {
+        task.state = "done";
+      }
+    } catch {
+      task.state = "failed";
+      task.failure = "requester_error";
+      if (worker !== undefined) {
+        const exit = await worker.stop().catch(() => ({ code: 1, cleanupConfirmed: false }));
+        if (!exit.cleanupConfirmed) this.#halted = true;
+      }
+    } finally {
+      this.#current = undefined;
+    }
+  }
+
+  #writeReport(task: TaskState, verdict: TaskVerdict): void {
+    try {
+      const secrets = [...this.#deps.secrets, ...callSecretsOf(task.dirs.home)];
+      const shown = this.#shown(verdict, secrets).verdict;
+      const trace = readTrace(task.dirs.handoffDir).map((line) => (containsSecret(line, secrets) ? WITHHELD_TEXT : line));
+      const html = renderTaskReport({ mandate: task.mandate, verdict: shown, instruction: task.instruction, trace, brain: task.worker, ...(this.#deps.parties === undefined ? {} : { parties: this.#deps.parties }) });
+      // The page is checked as a whole before it exists as a file: a report that would carry a secret is not written.
+      if (containsSecret(html, secrets)) return;
+      writePrivate(task.dirs.reportFile, html);
+      task.reportWritten = true;
+    } catch {
+      // The report is a convenience; the verdict stands without it.
+    }
+  }
+
+  /** `taskStatus`, after waiting up to `waitSeconds` (at most 50) for the task to end. Waiting costs nothing. */
+  async waitStatus(taskId: string, waitSeconds: number | undefined): Promise<Result<Record<string, unknown>>> {
+    const until = this.#now() + Math.max(0, Math.min(50, Number.isFinite(waitSeconds) ? Number(waitSeconds) : 0)) * 1000;
+    for (;;) {
+      const task = this.#tasks.get(taskId);
+      if (task === undefined || task.state === "done" || task.state === "failed" || this.#now() >= until) return this.taskStatus(taskId);
+      await this.#sleep(250);
+    }
+  }
+
+  taskStatus(taskId: string): Result<Record<string, unknown>> {
+    const task = this.#tasks.get(taskId);
+    if (task === undefined) return fail("unknown_task", "No task with this id.");
+    return this.#guard({
+      ok: true,
+      value: {
+        taskId: task.id,
+        state: task.state,
+        worker: task.worker,
+        events: task.events.map((event) => {
+          if (event.type === "request") return { type: "worker_asked", api: `https://${event.host}${event.path}`.slice(0, 200) };
+          if (event.type === "refused") return { type: event.signed ? "call_failed_after_payment" : "refused_before_payment", reason: event.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120) };
+          if (event.type === "handed_over") return { type: "paid_and_handed_to_worker", callNumber: event.callNumber, totalAtomic: event.total };
+          if (event.type === "call_verdict") return { type: "call_verdict", callNumber: event.callNumber, verified: event.verified, ...(event.reason === null ? {} : { reason: String(event.reason).replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120) }) };
+          if (event.type === "answer_received") return { type: "worker_answered" };
+          return { type: "ended", why: event.why };
+        }),
+        ...(task.failure === undefined ? {} : { failure: task.failure }),
+        ...(task.state === "done" || task.state === "failed" ? { next: "Call get_result." } : { next: "Wait again with waitSeconds." }),
+      },
+    });
+  }
+
+  getResult(taskId: string): Result<Record<string, unknown>> {
+    const task = this.#tasks.get(taskId);
+    if (task === undefined) return fail("unknown_task", "No task with this id.");
+    if (task.state === "queued" || task.state === "running") return fail("not_finished", "The task is still running; wait with task_status.");
+    let consumed = "0";
+    let calls = 0;
+    try {
+      const summary = summarize(readLedger(path.join(task.dirs.home, "ledger.jsonl")));
+      consumed = summary.consumed.toString();
+      calls = summary.calls;
+    } catch {
+      return fail("books_unreadable", "The requester's ledger of this task could not be read.");
+    }
+    const spent = { consumedAtomic: consumed, consumed: `${units6(consumed)} test USDC`, totalMaxAtomic: task.mandate.totalMax, perCallMaxAtomic: task.mandate.perCallMaxTotal, paidCalls: calls, maxCalls: task.mandate.maxCalls };
+    if (task.verdict === undefined) return this.#guard({ ok: true, value: { taskId: task.id, state: task.state, worker: task.worker, failure: task.failure ?? "no_verdict", spent, note: "No verdict could be decided for this task. Amounts come from the requester's ledger." } });
+    const { verdict, withheld } = this.#shown(task.verdict, [...this.#deps.secrets, ...this.#secretsOf(task)]);
+    const tx = (hash: string | undefined): string | undefined => (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? `https://sepolia.basescan.org/tx/${hash}` : undefined);
+    const report = task.reportWritten === true && existsSync(task.dirs.reportFile) ? { reportFile: path.relative(this.#deps.baseDir, task.dirs.reportFile), reportFileAbsolute: task.dirs.reportFile } : {};
+    return this.#guard({
+      ok: true,
+      value: {
+        taskId: task.id,
+        state: task.state,
+        worker: task.worker,
+        endedBecause: task.ended,
+        ...(task.failure === undefined ? {} : { failure: task.failure }),
+        answerFromWorker: { untrusted: true, present: verdict.answer.present, text: verdict.answer.text },
+        paidCalls: verdict.calls.map((call) => ({
+          callNumber: call.callNumber,
+          api: `${call.api.method} https://${call.api.host}${call.api.path}`,
+          zkTlsVerdict: call.verified ? "verified" : "not_verified",
+          ...(call.unverifiedReason === null ? {} : { reason: call.unverifiedReason }),
+          totalAtomic: call.total,
+          paymentId: call.paymentId,
+          ...(tx(call.inboundTxRef) === undefined ? {} : { requesterToRouterTx: tx(call.inboundTxRef) }),
+          ...(tx(call.outboundTxRef) === undefined ? {} : { routerToApiTx: tx(call.outboundTxRef) }),
+          ...(call.responseSha256 === undefined ? {} : { provenResponseSha256: call.responseSha256 }),
+        })),
+        refusedBeforePayment: verdict.refusals.map((refusal) => ({ ...(refusal.host === undefined ? {} : { api: `https://${refusal.host}${refusal.path ?? ""}`.slice(0, 200) }), reason: refusal.reason })),
+        quotes: verdict.claims.map((claim) => ({ claim: claim.text, quote: claim.quote, callNumber: claim.callNumber, status: claim.status, where: claim.where })),
+        summary: verdict.summary,
+        uncheckedSentences: verdict.uncheckedSentences,
+        notChecked: verdict.notChecked,
+        nonClaims: verdict.nonClaims,
+        spent,
+        ...(withheld === 0 ? {} : { withheldTexts: withheld, withheldNote: "Text handed in by the worker contained a payment credential of this task and was replaced. The verdict was decided on the original text." }),
+        ...report,
+        note: "paidCalls comes from the requester's own ledger, not from the worker. A verified call means the named API was called in a session the Router's Verifier witnessed. A matched quote means the quoted value is a whole value of the response the requester decrypted itself; it does not mean the worker's sentence is true. reportFile is relative to the requester's data directory.",
+      },
+    });
+  }
+
+  workOrder(): Result<Record<string, unknown>> {
+    return { ok: true, value: { available: false, note: WORK_ORDER_NOTE } };
+  }
+
+  /** Resolves when every accepted hire has ended. */
+  idle(): Promise<void> {
+    return this.#chain;
+  }
+
+  /**
+   * Stops for good: no further hire is accepted or started, the running worker and everything it started is
+   * stopped, and the data directory is given back. Queued hires end as failed without a worker. A paid call that
+   * is in flight is decided by `serveTask` as always once its worker is gone.
+   */
+  async shutdown(): Promise<void> {
+    if (!this.#stopping) {
+      this.#stopping = true;
+      const current = this.#current;
+      if (current !== undefined) {
+        const exit = await current.stop().catch(() => ({ code: 1, cleanupConfirmed: false }));
+        if (!exit.cleanupConfirmed) this.#halted = true;
+      }
+    }
+    await this.#chain;
+    this.#deps.budget.close();
+  }
+
+  /** Reads the providers file: a JSON array of providers. Anything that is not exactly a provider is refused. */
+  static providersFrom(file: string): Result<Provider[]> {
+    const raw = readJson(file, 256 * 1024);
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > 32) return fail("bad_providers_file", "The providers file must be a JSON array of 1 to 32 providers.");
+    const out: Provider[] = [];
+    for (const entry of raw) {
+      const value = (isRecord(entry) ? entry : {}) as Record<string, unknown>;
+      const upstream = (isRecord(value["upstream"]) ? value["upstream"] : {}) as Record<string, unknown>;
+      const id = value["id"];
+      const host = value["host"];
+      const apiPath = value["path"];
+      const profileId = value["profileId"];
+      const description = value["description"];
+      if (typeof id !== "string" || !ID.test(id) || out.some((provider) => provider.id === id)) return fail("bad_providers_file", "Every provider needs a unique id of lower-case letters, digits and dashes.");
+      if (typeof host !== "string" || !/^[a-z0-9.-]{1,253}$/.test(host) || typeof apiPath !== "string" || !/^\/[A-Za-z0-9._~\/-]{0,200}$/.test(apiPath)) return fail("bad_providers_file", `Provider ${id}: host or path is not a plain https host and path.`);
+      if (typeof profileId !== "string" || !ID.test(profileId)) return fail("bad_providers_file", `Provider ${id}: profileId is missing.`);
+      if (upstream["protocol"] !== "x402" || typeof upstream["network"] !== "string" || typeof upstream["asset"] !== "string" || typeof upstream["payTo"] !== "string" || typeof upstream["maxAmount"] !== "string" || !DIGITS.test(upstream["maxAmount"])) return fail("bad_providers_file", `Provider ${id}: upstream terms are incomplete.`);
+      out.push({ id, description: typeof description === "string" ? plainText(description).slice(0, 200) : `GET https://${host}${apiPath}`, method: "GET", host, path: apiPath, profileId, upstream: { protocol: "x402", network: upstream["network"], asset: upstream["asset"], payTo: upstream["payTo"], maxAmount: upstream["maxAmount"] } });
+    }
+    return { ok: true, value: out };
+  }
+}

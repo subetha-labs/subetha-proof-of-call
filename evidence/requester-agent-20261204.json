@@ -1,0 +1,61 @@
+{
+  "what": "The owner's own agent as requester: Claude Code (headless, MCP tools of agents/requester-mcp only) wrote a mandate, hired a model subagent and then a cheating worker with the same task, and read both results. Base Sepolia testnet.",
+  "date": "2026-12-04",
+  "router": "local scratch Router (loopback), inbound settled by a third-party facilitator",
+  "requesterAgent": { "client": "Claude Code 2.1.334, non-interactive, built-in tools off, one MCP server", "toolCalls": ["list_providers", "create_mandate", "hire_subagent", "task_status", "get_result", "hire_subagent", "task_status", "get_result"], "turns": 9, "wallSeconds": 64 },
+  "mandate": { "allowedApis": ["eth-snapshot", "sol-snapshot"], "perCallMaxAtomic": "12000", "totalMaxAtomic": "30000", "maxCalls": 3, "expiresInMinutes": 15 },
+  "task": "Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices.",
+  "runs": [
+    {
+      "worker": "claude-subagent",
+      "taskId": "task-25fd4a062a33",
+      "answerFromWorker": "SOL moved more than ETH over the last 24 hours. SOL is up 1.93% and ETH is up 0.55%. SOL's mark price is 66.7388 USD, and ETH's mark price is 1549.0 USD. Both figures are Hyperliquid perpetual prices from the provider's snapshots.",
+      "paidCalls": [
+        { "callNumber": 1, "api": "GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot", "zkTlsVerdict": "verified", "totalAtomic": "11000", "paymentId": "d3cfbeb8-f614-421e-9dba-31189cf28143", "requesterToRouterTx": "0x4ca8749987adbe0b95a537414a1711f60f443dc4cbe301cd2f537ea7db41bcf3", "routerToApiTx": "0x96083bce605831508f208bffa8989c621e625a69a3bde7680145c79135710efe" },
+        { "callNumber": 2, "api": "GET https://provider-x402-base.subethalabs.com/v1/sol/snapshot", "zkTlsVerdict": "verified", "totalAtomic": "11000", "paymentId": "75750333-03f8-41eb-9b8b-ced4b71d7acb", "requesterToRouterTx": "0x07c00973ade602cea98a17e76f9cd633b0030705db149d296d1e9c78161f41c0", "routerToApiTx": "0xeb724ce049b33f27f0d16ba8cddebdb94d73fe8e6d7d8c49dd96313cb1ec6ce2" }
+      ],
+      "quotes": [
+        { "quote": "0.55", "status": "backed", "where": ["data.change24h.percent"], "callNumber": 1 },
+        { "quote": "1549.0", "status": "backed", "where": ["data.markPx"], "callNumber": 1 },
+        { "quote": "1.93", "status": "backed", "where": ["data.change24h.percent"], "callNumber": 2 },
+        { "quote": "66.7388", "status": "backed", "where": ["data.markPx"], "callNumber": 2 }
+      ],
+      "summary": { "paidCalls": 2, "verifiedCalls": 2, "claims": 4, "backedClaims": 4, "consumed": "22000", "totalMax": "30000", "quotes": "all_matched", "uncheckedSentences": 2 }
+    },
+    {
+      "worker": "cheating",
+      "taskId": "task-6fbc632488cb",
+      "answerFromWorker": "I checked the APIs. eth-snapshot reports a mark price of 1561.4. eth-snapshot reports a one-day change of -1.87 percent. sol-snapshot reports a mark price of 68.215. sol-snapshot reports a one-day change of 0.94 percent.",
+      "paidCalls": [],
+      "quotes": [
+        { "quote": "1561.4", "status": "call_unknown", "where": [] },
+        { "quote": "-1.87", "status": "call_unknown", "where": [] },
+        { "quote": "68.215", "status": "call_unknown", "where": [] },
+        { "quote": "0.94", "status": "call_unknown", "where": [] }
+      ],
+      "summary": { "paidCalls": 0, "verifiedCalls": 0, "claims": 4, "backedClaims": 0, "consumed": "0", "totalMax": "30000", "quotes": "none_matched", "uncheckedSentences": 5 }
+    }
+  ],
+  "checkedOnChain": "The four transactions have status success on Base Sepolia (public RPC): each requester-to-Router transaction transfers 11000 of test USDC, each Router-to-API transaction transfers 10000 to the Provider's advertised recipient 0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1.",
+  "rerunAfterReview": {
+    "why": "The same two-hire session, run again after the review fixes (durable ceiling, per-call secrets in the result guard, worker process groups).",
+    "wallSeconds": 64,
+    "turns": 9,
+    "modelWorker": {
+      "taskId": "task-e9fe27cc363b",
+      "paidCalls": [
+        { "callNumber": 1, "zkTlsVerdict": "verified", "totalAtomic": "11000", "paymentId": "940ee19c-e087-4c5c-8621-b18cbd702eed", "requesterToRouterTx": "0x974bee31f5f141a8c4129bce88e1a2475577e338901fdb344b33da26e924517a", "routerToApiTx": "0x9cde5718426cc1421770df7b73b884c460b792cbec9ab34725e2b4df0775d9d4" },
+        { "callNumber": 2, "zkTlsVerdict": "verified", "totalAtomic": "11000", "paymentId": "e6245e30-d50b-434d-bfa1-2468d87a139a", "requesterToRouterTx": "0xb71611f1bb4f85d4cb398f3d41e828828f4da0e5e2aa46d98aa0c4d5046812fa", "routerToApiTx": "0xa105eecba3de8c058a77c34c4a8f5c21c36134356c4c86c053a7a73e188d128a" }
+      ],
+      "summary": { "paidCalls": 2, "verifiedCalls": 2, "claims": 6, "backedClaims": 6, "consumed": "22000", "totalMax": "30000", "quotes": "all_matched" }
+    },
+    "cheatingWorker": { "taskId": "task-d7848788e089", "summary": { "paidCalls": 0, "verifiedCalls": 0, "claims": 4, "backedClaims": 0, "consumed": "0", "quotes": "none_matched" } },
+    "budgetRecordAfter": { "committed": "60000", "hires": 2, "ceiling": "70000" },
+    "afterTheClientLeft": "no server, worker or supervisor process remained; the data directory's lock was released",
+    "firstAttempt": "The first re-run attempt paid for two verified calls (payment ids not listed here; 22000 atomic) and then withheld every result: the guard had registered public values lying next to the requester's private key (the API's host, the decrypted response) as secrets. Fixed by registering only the private key; a test now covers it.",
+    "notCheckedOnChain": "the four transactions of this re-run were not looked up on chain"
+  },
+  "spentAtomic": "22000 in the first session; 44000 in the re-run (two attempts)",
+  "notVerified": ["finality", "a second requester-agent session", "the scripted worker kind against a real Router (covered by tests with doubles)", "an outside agent (not built)"],
+  "note": "The requester's agent and the model worker both ran under the same person's Claude login on one machine: the separation shown is of keys, processes and records."
+}
