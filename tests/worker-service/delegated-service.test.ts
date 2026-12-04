@@ -262,6 +262,41 @@ describe("hire next action, child_result supply and the delegated final signatur
     expect(resultOf(service, "d-noanswer").answer).toContain("child_timeout");
   });
 
+  it("a failed store read when the brain hires is fail-stop (not a hire_failed the brain works around)", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let outcome: HireOutcome | undefined;
+    const brain = (): Brain => ({
+      name: "gated-hire",
+      run: async (context) => {
+        await gate;
+        outcome = await context.delegation!.hire({ ensName: CHILD_NAMES[0]!, instruction: "x", apiIds: ["eth-price"], maxCalls: 1 });
+        return { answer: "after hire", claims: [] };
+      },
+    });
+    const store = new TaskStore(path.join(dir, "fail-hire"));
+    store.open();
+    stores.push(store);
+    let fatal = 0;
+    const service = new WorkerService({ store, signer, own, brainFor: brain, brainName: "test", limits: DEFAULT_LIMITS, onFatal: () => (fatal += 1) });
+    services.push(service);
+    const task = taskOf("d-fail-hire");
+    await acceptDelegated(service, task, rootTerms(task));
+    const read = store.get.bind(store);
+    store.get = () => {
+      throw new Error("EIO");
+    };
+    release();
+    await until(() => (fatal > 0 ? true : undefined));
+    store.get = read;
+    expect(fatal).toBe(1);
+    expect(service.unavailable).toBe(true);
+    expect(outcome).toEqual({ ok: false, reason: "hire_failed" });
+    expect(service.nextAction("d-fail-hire", secretOf("d-fail-hire"))).toEqual({ ok: false, error: "worker_unavailable" });
+    expect(await service.acceptTask({ hire: hireOf(taskOf("d-other"), Date.now()), task: taskOf("d-other"), taskSecret: secretOf("d-other") })).toEqual({ accepted: false, reason: "worker_unavailable" });
+    expect(read("d-fail-hire")?.requests).toEqual([]);
+  });
+
   it("supplies of the wrong kind are refused: child_result to a call seq or to a default task, a call outcome to a hire seq, a result for another action", async () => {
     // A delegated task whose brain makes a call: child_result for that call seq is a kind mismatch.
     const calls = makeService((task) => scriptedBrain(task.apis.map((api) => ({ call: api.id })), (outcomes) => quoteFirstValues(outcomes)));

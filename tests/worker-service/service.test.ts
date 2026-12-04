@@ -536,7 +536,8 @@ describe("brains and limits", () => {
         "slow-model",
         async () => {
           turns += 1;
-          await new Promise((resolve) => setTimeout(resolve, 40));
+          // Long enough that the turn in progress at wall time outlasts signing the timeout answer under parallel load.
+          await new Promise((resolve) => setTimeout(resolve, 250));
           return { action: "call", api: "not-listed" };
         },
         { maxTurns: 50 },

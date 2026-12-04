@@ -406,7 +406,16 @@ export class WorkerService {
    * the longer hire wait; the task's wall deadline is extended (persisted) so the parent outlives its child.
    */
   private hireWorker(taskId: string, request: HireRequest): Promise<HireOutcome> {
-    const task = this.deps.store.get(taskId);
+    if (this.failed) return Promise.resolve({ ok: false, reason: "task_closed" });
+    // The brain's hire port turns any throw into `hire_failed` and carries on, so a failed store read must be
+    // fail-stop here (as a failed write already is in `put`), not a refusal the brain could work around.
+    let task: StoredTask | undefined;
+    try {
+      task = this.deps.store.get(taskId);
+    } catch (error) {
+      this.failStop();
+      throw error;
+    }
     if (task === undefined || task.result !== undefined || task.closing !== undefined || this.stopped) return Promise.resolve({ ok: false, reason: "task_closed" });
     if (task.requests.length >= task.task.maxCalls + 4) return Promise.resolve({ ok: false, reason: "worker_request_limit" });
     if (pendingRequest(task) !== undefined || this.waiters.has(taskId)) return Promise.resolve({ ok: false, reason: "call_in_progress" });
