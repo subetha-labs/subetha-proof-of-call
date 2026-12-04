@@ -63,6 +63,13 @@ yet; other platforms are not supported).
    Add `--pinned-build` to require that the binary is byte-for-byte SubEtha's own build (its sha256 is pinned in the
    package). Your own build normally has a different sha256: the binary is not reproducible across machines.
 
+   To hire workers by ENS name, also give a Sepolia JSON-RPC endpoint: `--ens-rpc-url https://<sepolia rpc>` (https,
+   no credentials in the URL's user part), and optionally `--ens-universal-resolver <address>` to override the Sepolia
+   Universal Resolver. Setup shows only the RPC's origin. The URL is kept in `config.json` (mode 600); if it carries an
+   API key you would rather not store, leave it out and set `ENS_RPC_URL` (and `ENS_UNIVERSAL_RESOLVER`) in the MCP
+   server's environment instead: `poc mcp` uses those when set, else the values from setup. There is no default RPC
+   and no default worker name.
+
 4. **Add the MCP server** to Claude Code (it reads everything from the configuration; nothing secret on its command
    line):
 
@@ -87,11 +94,27 @@ Data directory: `--data-dir`, else `POC_DATA_DIR`, else `~/.subetha-proof-of-cal
 | Tool | What it does |
 |---|---|
 | `list_providers` | The paid APIs in the witness's public catalogue of enabled zkTLS profiles, with your ceilings applied (a profile priced above your per-call ceiling is left out). Costs nothing |
+| `resolve_worker` | Read-only: resolves an ENS name on Sepolia at one pinned block (CCIP-Read off) and shows the snapshot a hire would record: name, chain, signing address, block number and hash, MCP endpoint, the worker's own agent-context text (untrusted). Writes nothing, contacts no worker |
 | `create_mandate` | Writes the terms of a hire: allowed APIs, most per call and in total, how many calls, how long. Refused above your ceilings. Spends nothing |
-| `hire_worker` | Hires a worker by its ENS name (`{ "kind": "ens", "name": "…" }`) under a mandate. Each call the worker asks for is checked against the mandate, paid with your key, run on the witness and verified by you. *Not available in this draft: ENS workers are integrated next; until then it answers `ens_worker_not_available` and spends nothing* |
-| `task_status` | Progress of a hire: requests, refusals before payment, payments, each call's verdict |
-| `get_result` | The worker's answer (untrusted), the paid calls from your own ledger with their zkTLS verdicts, quote matching, what was not checked, what was spent |
+| `hire_worker` | Hires a worker by its ENS name under a mandate. `worker` is always the object `{ "kind": "ens", "name": "<ENS name>" }`. The name is resolved again for this hire and its endpoint pinned (a name that does not resolve commits nothing); then the total cap is committed and the task id returned at once while the hire runs in the background. The worker must sign its acceptance with the resolved address before anything is paid; each call it asks for is checked against the mandate, paid with your key, run on the witness and verified by you |
+| `task_status` | Progress of a hire: the ENS snapshot, the acceptance and answer signature checks (`pending`, `valid`, `invalid`), each request's state, refusals before payment, each call's verdict. `waitSeconds` (up to 50) waits for the end |
+| `get_result` | The worker's answer (untrusted), the ENS snapshot recorded for the hire (name, block, address, endpoint, pinned address) with both signature checks, the paid calls from your own ledger with their zkTLS verdicts, quote matching, what was not checked, what was spent |
 | `audit_task` | The read-only audit of `poc audit`, from the agent |
+
+### Example flow
+
+What an agent does with these tools (amounts in the token's smallest unit, 6 decimals; ids shortened):
+
+1. `poc setup … --ens-rpc-url https://<sepolia rpc>` once, then `claude mcp add subetha-requester -- … mcp`.
+2. `resolve_worker { "name": "research.subetha-agents.eth" }` →
+   `{ "ensName": "research.subetha-agents.eth", "chainId": 11155111, "address": "0x…", "blockNumber": "…", "endpoints": { "mcp": "https://…/mcp" }, "agentContext": { "untrusted": true, "text": "…" } }`.
+   Check the address and the endpoint before hiring.
+3. `list_providers {}`, then `create_mandate { "allowedApis": ["<provider id>"], "perCallMax": "12000", "totalMax": "30000", "maxCalls": 2, "expiresInMinutes": 30 }` → `{ "mandateId": "mandate-…", "summary": "…" }`.
+4. `hire_worker { "mandateId": "mandate-…", "task": "Report the ETH reference price.", "worker": { "kind": "ens", "name": "research.subetha-agents.eth" } }`
+   → `{ "taskId": "task-…", "state": "queued", "worker": { "kind": "ens", "name": "…" }, "ensSnapshot": { "blockNumber": "…", "address": "0x…", "endpoint": "https://…/mcp", "pinnedAddress": "…" } }`.
+5. `task_status { "taskId": "task-…", "waitSeconds": 50 }` until `state` is `done` or `failed`. While it runs, `hire.signatureChecks.acceptance` turns `valid` (or `invalid`: the task then fails `worker_not_authenticated` and nothing is paid) and `hire.requests` lists each request with its state.
+6. `get_result { "taskId": "task-…" }` → `hire.ensSnapshot`, `hire.signatureChecks` (`acceptance`, `answer`), `paidCalls` (each with `zkTlsVerdict`), `quotes` (each with `status`, `backed` when the quoted value is a whole value of the verified response), `answerFromWorker` (untrusted), `spent`.
+7. `audit_task { "taskId": "task-…" }` re-derives every check from the saved evidence and reports the number of `disagreements` (0 when everything agrees).
 
 ## Licences
 

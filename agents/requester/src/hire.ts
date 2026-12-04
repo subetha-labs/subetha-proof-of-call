@@ -81,6 +81,14 @@ export interface HireDeps {
   readonly sleep?: (ms: number) => Promise<void>;
   readonly randomBytes?: (size: number) => Uint8Array;
   readonly log?: (line: string) => void;
+  /**
+   * Asked before the worker is first contacted, before each new request is taken and while waiting for the answer:
+   * `true` stops the hire there (`requester_stopping`) without marking it ended, so it can be resumed from its record.
+   * A call already reserved is finished and verified first (it is never cut off half way by this).
+   */
+  readonly shouldStop?: () => boolean;
+  /** Awaited before a NEW call is planned (never for a resumed one): the requester's shared quote pacing. */
+  readonly beforeCall?: () => Promise<void>;
 }
 
 export interface HireOptions {
@@ -122,6 +130,9 @@ interface HireInput {
   readonly requests: number;
   readonly ended?: HireEnd;
 }
+
+/** The requester is stopping: the hire stops at a safe point and stays resumable (not marked ended). */
+const STOPPING: HireResult = { ok: false, reason: "requester_stopping" };
 
 const HIRE_FILE = "hire.json";
 const HIRE_INPUT_FILE = "hire-input.json";
@@ -208,6 +219,10 @@ export class Hire {
     return seqs.find((entry) => entry.seq === seq)!;
   }
 
+  #stopping(): boolean {
+    return this.#deps.shouldStop?.() === true;
+  }
+
   #lastState(entry: SeqRecord): SeqState {
     return entry.history[entry.history.length - 1]!;
   }
@@ -272,6 +287,7 @@ export class Hire {
 
     // 2. Acceptance, verified against the RESOLVED address (never a signer field sent by W).
     if (this.#record.acceptance === undefined) {
+      if (this.#stopping()) return STOPPING;
       let output: unknown;
       try {
         output = await this.#deps.worker.acceptTask({ hire: this.#input.hire, task: this.#input.task, taskSecret: this.#input.taskSecret });
@@ -298,6 +314,7 @@ export class Hire {
     for (const pending of [...this.#record.seqs].sort((a, b) => a.seq - b.seq)) {
       if (this.#lastState(pending).state === "supplied") continue;
       const continued = await this.#continueSeq(pending);
+      if (continued === "stopping") return STOPPING;
       if (continued === "task_closed") return this.#collectResult();
       if (continued !== undefined) return this.#end(continued);
     }
@@ -307,6 +324,7 @@ export class Hire {
     const idleTimeoutMs = this.#options.idleTimeoutMs ?? 180_000;
     let lastActivity = this.#now();
     for (;;) {
+      if (this.#stopping()) return STOPPING;
       if (this.#now() >= mandate.expiresAtMs) return this.#end("mandate_expired");
       let raw: unknown;
       try {
@@ -329,6 +347,7 @@ export class Hire {
         // Known seq first: neither case consumes the request counter.
         if (known.apiId !== apiId) return this.#end("seq_conflict");
         const continued = await this.#continueSeq(known);
+        if (continued === "stopping") return STOPPING;
         if (continued === "task_closed") break;
         if (continued !== undefined) return this.#end(continued);
         continue;
@@ -344,6 +363,7 @@ export class Hire {
       this.#record = { ...this.#record, seqs: [...this.#record.seqs, { seq, apiId, history: [{ state: "received", at: this.#at() }] }] };
       this.#save();
       const continued = await this.#continueSeq(this.#record.seqs.find((entry) => entry.seq === seq)!);
+      if (continued === "stopping") return STOPPING;
       if (continued === "task_closed") break;
       if (continued !== undefined) return this.#end(continued);
     }
@@ -352,8 +372,11 @@ export class Hire {
     return this.#collectResult();
   }
 
-  /** The seq state machine (design 6.2 steps 3–6 and its resume rules). Returns an end reason, or undefined. */
-  async #continueSeq(entryIn: SeqRecord): Promise<HireEnd | "task_closed" | undefined> {
+  /**
+   * The seq state machine (design 6.2 steps 3–6 and its resume rules). Returns an end reason, `stopping` (the
+   * requester is stopping and nothing was reserved for this seq), or undefined.
+   */
+  async #continueSeq(entryIn: SeqRecord): Promise<HireEnd | "task_closed" | "stopping" | undefined> {
     let entry = entryIn;
     const base = { taskId: this.#input.task.taskId, taskSecret: this.#input.taskSecret, seq: entry.seq };
     for (let step = 0; step < 8; step += 1) {
@@ -414,7 +437,7 @@ export class Hire {
   }
 
   /** `planning`: plan the call if nothing was reserved for it yet; otherwise resume that call only (never a new purchase). */
-  async #plan(entry: SeqRecord, callNumber: number): Promise<SeqRecord | HireEnd> {
+  async #plan(entry: SeqRecord, callNumber: number): Promise<SeqRecord | HireEnd | "stopping"> {
     const home = this.#options.home;
     const ledger = readLedger(path.join(home, "ledger.jsonl"));
     const reserved = ledger.some((line) => line.type === "call_reserved" && line.callNumber === callNumber);
@@ -423,6 +446,11 @@ export class Hire {
     if (!reserved) {
       const reservations = ledger.filter((line) => line.type === "call_reserved").length;
       if (reservations + 1 !== callNumber) return "internal_mismatch";
+      // The requester's shared quote pacing (nothing is reserved or signed yet). A stop asked before or during the
+      // wait leaves the seq in `planning` with no ledger line: a resume plans it then.
+      if (this.#stopping()) return "stopping";
+      if (this.#deps.beforeCall !== undefined) await this.#deps.beforeCall();
+      if (this.#stopping()) return "stopping";
       // The planner asserts the number under its own lock, before reserving or signing anything.
       const planned = await planCall({ ...deps, randomBytes: this.#random }, { home, handoffDir: this.#options.handoffDir, target: api.target, trust: this.#options.trust, expectCallNumber: callNumber });
       if (!planned.ok && planned.stage === "internal") return "internal_mismatch";
@@ -478,6 +506,7 @@ export class Hire {
     let result: WorkerResult | undefined;
     const until = this.#now() + (this.#options.idleTimeoutMs ?? 180_000);
     while (result === undefined) {
+      if (this.#stopping()) return STOPPING;
       let raw: unknown;
       try {
         raw = await this.#deps.worker.getResult({ taskId: this.#input.task.taskId, taskSecret: this.#input.taskSecret });

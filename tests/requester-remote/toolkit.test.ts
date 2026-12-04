@@ -22,7 +22,7 @@ import { hireFile } from "../../agents/requester/src/hire.js";
 import { routerFromAccess } from "../../agents/requester/src/router.js";
 import { createPrivateRouterClient, envelopeBytesOf } from "../../packages/router-client/src/index.js";
 import { looksLikeSecret, parseArgs } from "../../packages/toolkit/src/cli.js";
-import { configFile, fundingKeyAddress, privateFileTrouble, readConfig, readFundingKey, readRouterAccess } from "../../packages/toolkit/src/config.js";
+import { CONFIG_VERSION, configFile, ensEnvOf, fundingKeyAddress, parseConfig, privateFileTrouble, readConfig, readFundingKey, readRouterAccess } from "../../packages/toolkit/src/config.js";
 import { buildSteps, checkDeliveryBinary, platformRefusal, sha256File, trustedLab } from "../../packages/toolkit/src/delivery.js";
 import { PINNED_DELIVERY_BUILDS, ROUTER_SOURCE, TOOLKIT_VERSION } from "../../packages/toolkit/src/pins.js";
 import { setup } from "../../packages/toolkit/src/setup.js";
@@ -246,6 +246,32 @@ describe("poc setup", () => {
     expect(lines.join("\n")).toContain(ROUTER_SOURCE.commit);
   });
 
+  it("checks --ens-rpc-url, shows only its origin (a path can carry an API key), and refuses a plain http one", async () => {
+    const access = privateFile("access", JSON.stringify({ principalId: "witness", token: TOKEN }));
+    const lines: string[] = [];
+    await setup({ ...base(), witnessOrigin: ORIGIN, fundingKeyFile: privateFile("key", KEY), routerAccessFile: access, fetch: fetchDescription(DESCRIPTION), ensRpcUrl: "https://sepolia.rpc.example/v3/apikey0123456789", print: (line) => void lines.push(line) });
+    const output = lines.join("\n");
+    expect(output).toContain("✓ ENS RPC https://sepolia.rpc.example");
+    expect(output).not.toContain("apikey0123456789");
+    const bad: string[] = [];
+    await setup({ ...base(), witnessOrigin: ORIGIN, routerAccessFile: access, fetch: fetchDescription(DESCRIPTION), ensRpcUrl: "http://sepolia.rpc.example", print: (line) => void bad.push(line) });
+    expect(bad.join("\n")).toMatch(/✗ --ens-rpc-url must be an https URL/);
+    const none: string[] = [];
+    await setup({ ...base(), witnessOrigin: ORIGIN, routerAccessFile: access, fetch: fetchDescription(DESCRIPTION), print: (line) => void none.push(line) });
+    expect(none.join("\n")).toMatch(/no ENS RPC given/);
+    expect(parseArgs(["setup", "--ens-rpc-url", "https://sepolia.rpc.example", "--ens-universal-resolver", "0x0000000000000000000000000000000000000001"]).ok).toBe(true);
+  });
+
+  it("keeps the ENS settings in the configuration; ENS_RPC_URL at poc mcp time wins over them", () => {
+    const stored = { version: CONFIG_VERSION, witnessOrigin: ORIGIN, routerUrl: ORIGIN, fundingKeyFile: "/k", payerAddress: ADDRESS, routerAccessFile: "/a", deliveryBin: "/d", deliverySha256: "0".repeat(64), srsFile: "/s", witness: { routerRecipient: RECIPIENT, executorVersion: "x", catalogueVersion: "y", seenAtMs: 1 } };
+    expect(parseConfig({ ...stored, ensRpcUrl: "https://sepolia.rpc.example" })?.ensRpcUrl).toBe("https://sepolia.rpc.example");
+    expect(parseConfig(stored)?.ensRpcUrl).toBeUndefined();
+    expect(parseConfig({ ...stored, ensUniversalResolver: "not-an-address" })).toBeUndefined();
+    expect(ensEnvOf({ ensRpcUrl: "https://from-config.example" }, {})).toEqual({ ENS_RPC_URL: "https://from-config.example" });
+    expect(ensEnvOf({ ensRpcUrl: "https://from-config.example" }, { ENS_RPC_URL: "https://from-env.example", ENS_UNIVERSAL_RESOLVER: "" })).toEqual({ ENS_RPC_URL: "https://from-env.example" });
+    expect(ensEnvOf({}, {})).toEqual({});
+  });
+
   it("stops on an unsupported platform and on an old Node", async () => {
     const lines: string[] = [];
     expect(await setup({ ...base(), platform: "win32-x64", print: (line) => void lines.push(line) })).toBe(false);
@@ -322,7 +348,7 @@ describe("audit answer location", () => {
 });
 
 describe("toolkit MCP server", () => {
-  it("lists the catalogue's providers and answers hire_worker for an ENS name through the seam, spending nothing", async () => {
+  it("without an ENS RPC: resolve_worker and hire_worker say ENS is not configured, spending nothing", async () => {
     const base = path.join(dir, "tasks");
     const opened = HireBudget.open(base);
     if (!opened.ok) throw new Error("budget");
@@ -346,11 +372,13 @@ describe("toolkit MCP server", () => {
     const client = new Client({ name: "test", version: "0" });
     await client.connect(clientSide);
     const names = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(names).toEqual(["list_providers", "create_mandate", "hire_worker", "audit_task", "task_status", "get_result"]);
+    expect(names).toEqual(["list_providers", "resolve_worker", "create_mandate", "hire_worker", "audit_task", "task_status", "get_result"]);
     const text = (result: unknown): Record<string, unknown> => JSON.parse(((result as { content: { text: string }[] }).content[0]!).text) as Record<string, unknown>;
     const mandate = text(await client.callTool({ name: "create_mandate", arguments: { allowedApis: ["eth-snapshot"], perCallMax: "15000", totalMax: "30000", maxCalls: 2, expiresInMinutes: 10 } }));
     const hired = text(await client.callTool({ name: "hire_worker", arguments: { mandateId: mandate["mandateId"], task: "What is the ETH price?", worker: { kind: "ens", name: "research.subetha-agents.eth" } } }));
     expect(hired["error"]).toBe("ens_worker_not_available");
+    expect(String(hired["detail"])).toContain("--ens-rpc-url");
+    expect(text(await client.callTool({ name: "resolve_worker", arguments: { name: "research.subetha-agents.eth" } }))["error"]).toBe("ens_not_configured");
     expect(opened.budget.committed).toBe(0n);
     await client.close();
     await core.shutdown();

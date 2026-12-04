@@ -39,6 +39,22 @@ export interface PocConfig {
   readonly srsFile: string;
   /** The witness identity trusted at setup; `poc mcp` refuses a witness that describes itself otherwise. */
   readonly witness: WitnessIdentity;
+  /**
+   * A Sepolia JSON-RPC endpoint (https, no credentials in the userinfo) for resolving workers' ENS names. Optional:
+   * without it (and without `ENS_RPC_URL` at `poc mcp` time) `resolve_worker` and `hire_worker` answer that ENS is
+   * not configured.
+   */
+  readonly ensRpcUrl?: string;
+  /** An override of viem's Sepolia Universal Resolver address. Optional. */
+  readonly ensUniversalResolver?: string;
+}
+
+/** The ENS settings in the form `ensConfigFromEnv` reads; `ENS_RPC_URL` / `ENS_UNIVERSAL_RESOLVER` in `env` win. */
+export function ensEnvOf(config: Pick<PocConfig, "ensRpcUrl" | "ensUniversalResolver">, env: Readonly<Record<string, string | undefined>>): { readonly ENS_RPC_URL?: string; readonly ENS_UNIVERSAL_RESOLVER?: string } {
+  const set = (value: string | undefined): string | undefined => (value === undefined || value.trim() === "" ? undefined : value);
+  const rpc = set(env["ENS_RPC_URL"]) ?? config.ensRpcUrl;
+  const resolver = set(env["ENS_UNIVERSAL_RESOLVER"]) ?? config.ensUniversalResolver;
+  return { ...(rpc === undefined ? {} : { ENS_RPC_URL: rpc }), ...(resolver === undefined ? {} : { ENS_UNIVERSAL_RESOLVER: resolver }) };
 }
 
 export function defaultDataDir(env: Readonly<Record<string, string | undefined>>): string {
@@ -78,7 +94,9 @@ export function parseConfig(value: unknown): PocConfig | undefined {
     isChecksumAddress(witness["routerRecipient"]) &&
     typeof witness["executorVersion"] === "string" &&
     typeof witness["catalogueVersion"] === "string" &&
-    typeof witness["seenAtMs"] === "number";
+    typeof witness["seenAtMs"] === "number" &&
+    (value["ensRpcUrl"] === undefined || (typeof value["ensRpcUrl"] === "string" && value["ensRpcUrl"].length <= 2048)) &&
+    (value["ensUniversalResolver"] === undefined || (typeof value["ensUniversalResolver"] === "string" && /^0x[0-9a-fA-F]{40}$/.test(value["ensUniversalResolver"])));
   return ok ? (value as unknown as PocConfig) : undefined;
 }
 

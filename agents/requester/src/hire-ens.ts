@@ -15,16 +15,12 @@
  * Configuration: `ENS_RPC_URL` (required, https) and `ENS_UNIVERSAL_RESOLVER` (optional). There is no default name,
  * endpoint or address anywhere in this module.
  */
-import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import path from "node:path";
 
 import { ensConfigFromEnv, normalizeEnsName, resolveWorker, viemEnsReader, type EnsSnapshot, type ResolveOutcome } from "../../../packages/identity/src/ens.js";
 import { isForbiddenAddress, pinEndpoint, type PinnedFetchOptions, type PinnedHost, type PinOptions } from "../../../packages/identity/src/safe-fetch.js";
-import { isAgentEndpoint, MANDATE_VERSION, parseMandate, type Trust } from "../../../packages/protocol/src/index.js";
-import { privateDir, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
+import { isAgentEndpoint, type Trust } from "../../../packages/protocol/src/index.js";
 import { hireWorker, mcpWorkerClient, readHire, type EnsWorker, type HireApi, type HireDeps, type HireOptions, type HireResult, type WorkerClient } from "./hire.js";
-import { appendLedger } from "./ledger.js";
 import type { RequesterTransport } from "./transport-local.js";
 
 /** The ENS resolution port: `resolveWorker` over a block-pinned reader in production, a fake in tests. */
@@ -206,99 +202,52 @@ export async function resolveWorkerView(resolve: EnsResolutionPort, name: string
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The requester MCP seam (`RequesterCore` deps.hireEns): mandate, budget and task directory, then `hireEns`.
+// The requester MCP seam (`RequesterCore` deps.hireEns). The core owns the mandate, the budget, the task directory and
+// the task's state; the seam resolves and pins the name for one new hire, then runs that hire to its end.
 // ---------------------------------------------------------------------------------------------------------------
 
-/** A provider as the requester MCP server knows it (structurally its `Provider`). */
-export interface SeamProvider {
-  readonly id: string;
-  readonly description: string;
-  readonly method: "GET";
-  readonly host: string;
-  readonly path: string;
-  readonly profileId: string;
-  readonly upstream: { readonly protocol: "x402"; readonly network: string; readonly asset: string; readonly payTo: string; readonly maxAmount: string };
-}
-
-export interface EnsSeamInput {
-  readonly mandate: { readonly id: string; readonly providers: readonly SeamProvider[]; readonly perCallMax: string; readonly totalMax: string; readonly maxCalls: number; readonly expiresAtMs: number };
-  readonly task: string;
-  readonly name: string;
-}
-
-export type SeamResult = { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly error: string; readonly detail: string };
-
 export interface EnsSeamDeps extends Omit<EnsHireDeps, "transport"> {
-  /** The witness transport of a task's requester home. */
+  /** The execution transport of a task's requester home (the witness transport in the toolkit). */
   readonly transportFor: (home: string) => RequesterTransport;
-  /** The record of committed hires (the requester MCP server's `HireBudget`). */
-  readonly budget: { commit(taskId: string, total: bigint): boolean };
-  readonly baseDir: string;
-  readonly inbound: { readonly network: string; readonly asset: string };
-  readonly trust: Trust;
   /** R's payer address (EIP-55), or `sponsored:<live origin>`. */
   readonly requester: string;
-  readonly newId?: () => string;
   readonly idleTimeoutMs?: number;
 }
 
+/** What `EnsHireSeam.run` needs of one task the core has created (mandate written, budget committed). */
+export interface EnsSeamRun {
+  readonly home: string;
+  readonly handoffDir: string;
+  readonly trust: Trust;
+  /** The snapshot `resolve` returned for this hire: recorded as is, never resolved again. */
+  readonly worker: EnsWorker;
+  readonly instruction: string;
+  readonly apis: readonly HireApi[];
+  /** The core's shutdown flag (`HireDeps.shouldStop`). */
+  readonly shouldStop?: () => boolean;
+  /** The core's shared quote pacing (`HireDeps.beforeCall`). */
+  readonly beforeCall?: () => Promise<void>;
+}
+
+export interface EnsHireSeam {
+  /** Resolves the name afresh and pins its endpoint. Nothing is written and nothing but DNS is contacted. */
+  resolve(name: string): Promise<{ readonly ok: true; readonly worker: EnsWorker } | EnsRefusal>;
+  /** Runs (or resumes) the hire in `run.home` with the snapshot resolved for it. */
+  run(run: EnsSeamRun): Promise<HireResult>;
+}
+
 /**
- * Backs `RequesterCore`'s `hireEns` seam: resolves and pins the name for this hire first (a refusal commits nothing),
- * then commits the total cap, writes the mandate and runs the hire to its end. Returns the task id, how the hire
- * ended, the recorded worker snapshot and the task verdict.
+ * Backs `RequesterCore`'s `hireEns`: `resolve` comes first (a refusal commits nothing), the core then commits the
+ * total cap, writes the mandate, registers the task and calls `run` in the background.
  */
-export function ensHireSeam(deps: EnsSeamDeps): (input: EnsSeamInput) => Promise<SeamResult> {
-  const now = deps.now ?? Date.now;
-  return async (input) => {
-    const resolved = await resolveForHire(deps.resolve, input.name, deps.connection ?? {});
-    if (!resolved.ok) return { ok: false, error: resolved.reason, detail: "The worker could not be resolved and pinned for this hire. Nothing was committed, contacted or spent." };
-    const first = input.mandate.providers[0];
-    if (first === undefined) return { ok: false, error: "bad_mandate", detail: "The mandate names no provider." };
-    const id = `task-${(deps.newId ?? (() => randomBytes(6).toString("hex")))()}`;
-    const parsed = parseMandate({
-      version: MANDATE_VERSION,
-      taskId: id,
-      worker: "ens-worker",
-      profileId: first.profileId,
-      inbound: deps.inbound,
-      allow: input.mandate.providers.map((provider) => ({ method: provider.method, host: provider.host, path: provider.path, upstream: provider.upstream, ...(provider.profileId === first.profileId ? {} : { profileId: provider.profileId }) })),
-      perCallMaxTotal: input.mandate.perCallMax,
-      totalMax: input.mandate.totalMax,
-      maxCalls: input.mandate.maxCalls,
-      acceptTlsModes: ["proxy"],
-      createdAtMs: now(),
-      expiresAtMs: input.mandate.expiresAtMs,
-    });
-    if (!parsed.ok) return { ok: false, error: "bad_mandate", detail: "The mandate could not be written for this task." };
-    if (!deps.budget.commit(id, BigInt(input.mandate.totalMax))) return { ok: false, error: "budget_unavailable", detail: "The hire could not be recorded; nothing was started." };
-    let home: string;
-    let handoffDir: string;
-    try {
-      const dir = privateDir(path.join(deps.baseDir, id));
-      home = privateDir(path.join(dir, "requester-home"));
-      handoffDir = privateDir(path.join(dir, "handoff"));
-      writePrivateJson(path.join(home, "mandate.json"), parsed.value);
-      appendLedger(path.join(home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, now);
-    } catch {
-      return { ok: false, error: "task_not_created", detail: "The task's files could not be written; nothing was started." };
-    }
-    const apis: HireApi[] = input.mandate.providers.map((provider) => ({ id: provider.id, description: provider.description, target: { method: "GET", host: provider.host, path: provider.path } }));
-    const { transportFor, budget: _budget, baseDir: _baseDir, inbound: _inbound, trust, requester, newId: _newId, idleTimeoutMs, ...hireDeps } = deps;
-    const result = await hireEns(
-      { ...hireDeps, transport: transportFor(home) },
-      { home, handoffDir, trust, requester, name: input.name, resolved: resolved.worker, instruction: input.task, apis, ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }) },
-    );
-    if (!result.ok) return { ok: false, error: result.reason, detail: `The hire ${id} did not run.` };
-    return {
-      ok: true,
-      value: {
-        taskId: id,
-        endedBecause: result.ended,
-        worker: result.record.worker,
-        acceptanceValid: result.record.acceptance?.valid === true,
-        ...(result.verdict === undefined ? {} : { verdict: result.verdict }),
-        note: "The worker snapshot was resolved for this hire at one pinned block; every request to the worker went to the pinned address. Paid calls come from the requester's own ledger; the worker's answer is untrusted text.",
-      },
-    };
+export function ensHireSeam(deps: EnsSeamDeps): EnsHireSeam {
+  const { transportFor, requester, idleTimeoutMs, resolve, connection, ...hireDeps } = deps;
+  return {
+    resolve: (name) => resolveForHire(resolve, name, connection ?? {}),
+    run: (run) =>
+      hireEns(
+        { ...hireDeps, resolve, ...(connection === undefined ? {} : { connection }), transport: transportFor(run.home), ...(run.shouldStop === undefined ? {} : { shouldStop: run.shouldStop }), ...(run.beforeCall === undefined ? {} : { beforeCall: run.beforeCall }) },
+        { home: run.home, handoffDir: run.handoffDir, trust: run.trust, requester, name: run.worker.ensName, resolved: run.worker, instruction: run.instruction, apis: run.apis, ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }) },
+      ),
   };
 }
