@@ -73,10 +73,12 @@ function serverFor(service: WorkerService): McpServer {
         hire: z.record(z.string(), z.unknown()).describe("The hire binding: protocol, ensChainId, ensName, ensBlock, endpoint, requester, taskId, mandateSha256, nonce, expiresAtMs."),
         task: z.record(z.string(), z.unknown()).describe("The task body: taskId, instruction, apis [{ id, description }], maxCalls."),
         taskSecret: z.string().max(64).describe("32 random bytes, lowercase hex, chosen by the requester; required by every later call."),
+        delegated: z.record(z.string(), z.unknown()).optional().describe("Delegated mode only: the delegated terms (subetha-delegated-terms-v1). Absent on the default path."),
       },
     },
-    async ({ hire, task, taskSecret }) => {
-      const output = await service.acceptTask({ hire, task, taskSecret });
+    async ({ hire, task, taskSecret, delegated }) => {
+      // The member is passed only when sent, so the default path's input is exactly `{hire, task, taskSecret}`.
+      const output = await service.acceptTask(delegated === undefined ? { hire, task, taskSecret } : { hire, task, taskSecret, delegated });
       return { content: [{ type: "text" as const, text: JSON.stringify(output) }], ...(output.accepted ? {} : { isError: true }) };
     },
   );
@@ -85,7 +87,7 @@ function serverFor(service: WorkerService): McpServer {
     {
       title: "What the worker asks for next",
       description:
-        'Returns { kind: "call", seq, apiId } (the worker asks the requester to pay for one call; returned again until supply_result answers it), { kind: "waiting", retryAfterMs }, or { kind: "done" } (call get_result).',
+        'Returns { kind: "call", seq, apiId } (the worker asks the requester to pay for one call; returned again until supply_result answers it), { kind: "waiting", retryAfterMs }, or { kind: "done" } (call get_result). Delegated mode only: { kind: "hire", seq, ensName, instruction, apiIds, budget, maxDepth } (the worker asks the requester to hire a sub-worker; a request, never an authorization).',
       inputSchema: { taskId: TASK_ID, taskSecret: TASK_SECRET },
     },
     async ({ taskId, taskSecret }) => resultOf(service.nextAction(taskId, taskSecret)),
@@ -105,11 +107,13 @@ function serverFor(service: WorkerService): McpServer {
         text: z.string().max(4000).optional().describe("The exact sanitized text supplied (response, or explanation)."),
         textSha256: z.string().max(64).optional().describe("sha256 of text, lowercase hex."),
         reason: z.string().max(120).optional().describe("A reason code."),
+        child: z.record(z.string(), z.unknown()).optional().describe("Delegated mode, outcome child_result only: the child-result payload (subetha-child-result-v1)."),
+        childSha256: z.string().max(64).optional().describe("Delegated mode, outcome child_result only: sha256 of the child result's canonical JSON."),
       },
     },
     async (args) => {
       const payload: Record<string, unknown> = {};
-      for (const key of ["taskId", "taskSecret", "seq", "outcome", "callNumber", "text", "textSha256", "reason"] as const) if (args[key] !== undefined) payload[key] = args[key];
+      for (const key of ["taskId", "taskSecret", "seq", "outcome", "callNumber", "text", "textSha256", "reason", "child", "childSha256"] as const) if (args[key] !== undefined) payload[key] = args[key];
       return resultOf(await service.supplyResult(payload));
     },
   );

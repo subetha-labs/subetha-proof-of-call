@@ -11,6 +11,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { sha256Hex, type HireBinding, type SupplyResultInput, type TaskBody, type WorkerResult } from "../../../packages/protocol/src/witness.js";
+import type { DelegatedTerms } from "../../../packages/protocol/src/delegated.js";
+import type { StoredChildSupply, StoredRequest } from "./delegated.js";
 
 export const WORKER_TASK_VERSION = "subetha-worker-task-v1";
 
@@ -27,10 +29,12 @@ export interface StoredTask {
   /** End of the task's wall time. */
   readonly deadlineAtMs: number;
   readonly brain: string;
-  /** Published requests, in seq order. */
-  readonly requests: readonly { readonly seq: number; readonly apiId: string; readonly atMs: number }[];
-  /** Supplied results, in seq order. */
-  readonly supplied: readonly StoredSupply[];
+  /** Published requests, in seq order (a `hire` row only in delegated mode). */
+  readonly requests: readonly StoredRequest[];
+  /** Supplied results, in seq order (a `child_result` row only in delegated mode). */
+  readonly supplied: readonly (StoredSupply | StoredChildSupply)[];
+  /** Delegated mode only (specs/delegated-d.md DH-2): the terms R sent with `accept_task`. */
+  readonly delegated?: DelegatedTerms;
   /** Set when a restart found the brain gone with a request outstanding (design 9 restart rule). */
   readonly restarted?: true;
   /** Set when no more requests may be published (supply timeout, wall time). */
