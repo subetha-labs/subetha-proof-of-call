@@ -45,8 +45,11 @@ export class RateLimiter {
 
 export interface BudgetState {
   /**
-   * The latest UTC day (`YYYY-MM-DD`) this budget has ever seen: a high-water mark. `spentToday` belongs to it.
-   * It only moves forward; while the clock shows an earlier day, paid runs are refused.
+   * The latest accounting day (UTC, `YYYY-MM-DD`) that has been durably recorded: a high-water mark, written with
+   * every reservation and settlement. `spentToday` belongs to it. It only moves forward; while the clock shows an
+   * earlier day, paid runs are refused. (A later day that was only looked at — a status read with nothing
+   * reserved or settled — is held in memory and is not written; a restart then starts again from the recorded day.
+   * That cannot hand an allowance out twice: every reservation and settlement records its day.)
    */
   readonly day: string;
   readonly spentToday: string;
@@ -88,7 +91,10 @@ function parseBudget(text: string): Loaded | undefined {
   }
   if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return undefined;
   const { day, spentToday, spentLifetime, reservations } = saved as Record<string, unknown>;
-  if (typeof day !== "string" || !DAY.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) return undefined;
+  // A real calendar day: `Date` would turn 2026-02-30 into March 2, so the parsed day must read back as written.
+  if (typeof day !== "string" || !DAY.test(day)) return undefined;
+  const parsedDay = Date.parse(`${day}T00:00:00Z`);
+  if (Number.isNaN(parsedDay) || new Date(parsedDay).toISOString().slice(0, 10) !== day) return undefined;
   if (typeof spentToday !== "string" || !AMOUNT.test(spentToday) || typeof spentLifetime !== "string" || !AMOUNT.test(spentLifetime)) return undefined;
   const held = new Map<string, bigint>();
   if (reservations !== undefined) {

@@ -108,6 +108,8 @@ export class LiveService {
   readonly #records = new Map<string, RunRecord>();
   /** What is stored and served for each run: a copy that passed the output guard, or a bare projection. */
   readonly #public = new Map<string, RunRecord>();
+  /** Runs of which nothing may be shown (already said once in the log). */
+  readonly #unpublishable = new Set<string>();
   readonly #queue: string[] = [];
   readonly #reserved = new Map<string, bigint>();
   readonly #subscribers = new Map<string, Set<(record: RunRecord) => void>>();
@@ -193,6 +195,8 @@ export class LiveService {
       // The streak could not be recorded: do not go on spending on a count that would be lost.
       this.#admission = { ...this.#admission, paused: true };
     }
+    // Runs that were accepted while paid runs were still on must not pay now.
+    if (this.#admission.paused) this.#cancelQueuedPaid("paid_runs_paused");
   }
 
   #readRecovery(id: string): RecoveryState | undefined {
@@ -273,7 +277,7 @@ export class LiveService {
    * notes), which is checked again; if even that fails, a still barer one is used. The service's own record is not
    * changed by this: the run goes on, and its payment and recovery state are kept elsewhere.
    */
-  #publicOf(record: RunRecord): RunRecord {
+  #publicOf(record: RunRecord): RunRecord | undefined {
     if (this.#guard.clean(JSON.stringify(record))) return clone(record);
     if (this.#public.get(record.id)?.withheld !== true) this.#log("live: a run record was withheld by the output guard before it was stored");
     const done = record.state === "done";
@@ -294,19 +298,35 @@ export class LiveService {
       withheld: true,
     };
     if (this.#guard.clean(JSON.stringify(bare))) return bare;
-    return { id: record.id, scenario: record.scenario, api: { key: "withheld", method: "GET", host: "withheld.invalid", path: "/" }, createdAt: record.createdAt, state: record.state, steps: [], ...result, withheld: true };
+    const last: RunRecord = { id: record.id, scenario: record.scenario, api: { key: "withheld", method: "GET", host: "withheld.invalid", path: "/" }, createdAt: record.createdAt, state: record.state, steps: [], ...result, withheld: true };
+    // The last fallback is checked like the others. If even it is not clean, there is no representation of this
+    // run that may be shown, and none is.
+    return this.#guard.clean(JSON.stringify(last)) ? last : undefined;
   }
 
-  /** Stores the public copy of the record (and only that) and returns it. */
-  #save(record: RunRecord): RunRecord {
-    const shown = this.#publicOf(record);
+  /**
+   * Stores the public copy of the record (and only that) and returns it. The exact text that is written is checked
+   * once more. When no clean representation exists, nothing of the run is public — what was stored for it is
+   * removed and it is no longer listed or served — while the run itself, its budget and its recovery state go on
+   * unchanged in private.
+   */
+  #save(record: RunRecord): RunRecord | undefined {
+    const candidate = this.#publicOf(record);
+    const text = candidate === undefined ? undefined : `${JSON.stringify(candidate, null, 2)}\n`;
     const dir = path.join(this.#runsDir, record.id);
+    if (candidate === undefined || text === undefined || !this.#guard.clean(text)) {
+      if (this.#public.has(record.id) || !this.#unpublishable.has(record.id)) this.#log("live: no representation of a run passed the output guard; nothing of it is published");
+      this.#unpublishable.add(record.id);
+      this.#public.delete(record.id);
+      rmSync(dir, { recursive: true, force: true });
+      return undefined;
+    }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     // A published report belongs to a finished record that names it; a withheld record names none.
-    if (shown.withheld === true || (shown.state === "done" && shown.result?.reportPath === undefined)) rmSync(path.join(dir, "report.html"), { force: true });
-    writePrivateJson(path.join(dir, "record.json"), shown);
-    this.#public.set(record.id, shown);
-    return shown;
+    if (candidate.withheld === true || (candidate.state === "done" && candidate.result?.reportPath === undefined)) rmSync(path.join(dir, "report.html"), { force: true });
+    writePrivate(path.join(dir, "record.json"), text);
+    this.#public.set(record.id, candidate);
+    return candidate;
   }
 
   #prune(): void {
@@ -403,6 +423,13 @@ export class LiveService {
     this.#reserved.set(id, cap);
     this.#queue.push(id);
     const shown = this.#save(record);
+    if (shown === undefined) {
+      // Nothing of this request may be shown, not even that it exists: it is not run.
+      this.#queue.pop();
+      this.#records.delete(id);
+      this.#settle(id, 0n);
+      return { ok: false, status: 400, error: "run_withheld", detail: "This request cannot be shown by the service and was not started." };
+    }
     const queue = this.#queueView(id);
     this.#kick();
     return { ok: true, record: shown, queue };
@@ -445,14 +472,25 @@ export class LiveService {
   }
 
   /** Ends a run that has not started anything: nothing was signed, its reservation is released durably. */
-  #cancel(record: RunRecord): void {
+  #cancel(record: RunRecord, reason = "service_stopping", headline = "The run did not start: the service was stopping"): void {
     for (const step of record.steps) if (step.state === "pending" || step.state === "running") step.state = "skipped";
     delete record.wait;
     record.state = "done";
     record.finishedAt = new Date(this.#now()).toISOString();
-    record.result = { outcome: "failed", headline: "The run did not start: the service was stopping", reason: "service_stopping", paid: false, payment: "none" };
+    record.result = { outcome: "failed", headline, reason, paid: false, payment: "none" };
     this.#settle(record.id, 0n);
     this.#publish(record);
+  }
+
+  /** Paid runs have just been turned off: the paid runs still waiting in the queue are cancelled and their reservations released. */
+  #cancelQueuedPaid(reason: string): void {
+    for (const id of [...this.#queue]) {
+      if (id === this.#current) continue;
+      const record = this.#records.get(id);
+      if (record === undefined || record.scenario === "refused" || record.state === "done") continue;
+      this.#cancel(record, reason, "The run did not start: paid runs were turned off while it waited");
+      this.#queue.splice(this.#queue.indexOf(id), 1);
+    }
   }
 
   /**
@@ -524,6 +562,7 @@ export class LiveService {
 
   #publish(record: RunRecord): void {
     const shown = this.#save(record);
+    if (shown === undefined) return;
     for (const listener of this.#subscribers.get(record.id) ?? []) listener(shown);
   }
 
@@ -599,6 +638,10 @@ export class LiveService {
           // which "the paid step has begun" is written down for a restart to find.
           beforePaidStep: () => {
             if (this.#stopping) return "service_stopping";
+            // Whatever turned paid runs off since this run was accepted — the pause after ambiguous failures, a
+            // budget write that failed, a clock set back — holds for it too.
+            const off = this.#paidOff(this.#now());
+            if (off !== undefined) return off.error;
             try {
               this.#writeRecovery(path.join(this.#recoveryDir, `${record.id}.json`), { id: record.id, cap: reserved.toString(), paidStepBegun: true, at: new Date(this.#now()).toISOString() });
             } catch {

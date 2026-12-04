@@ -176,10 +176,19 @@ export const nodeExec: Exec = (file, args, options) =>
     };
     let giveUp: NodeJS.Timeout | undefined;
     // The supervisor should be gone by `timeout + grace`. If it is not, stop the group from here, and bound that too.
+    let backstopKilled = false;
     const backstop = setTimeout(() => {
       signalWhileOurs("SIGKILL");
+      backstopKilled = true;
       giveUp = setTimeout(() => finish(true), cleanupLimit);
     }, options.timeoutMs + grace + 2000);
+    /**
+     * The group is known to be gone only if the supervisor said so before it ended (its second line: the group was
+     * empty, or it killed the whole group), or if this process killed the group itself while the supervisor was
+     * still there. A supervisor that just disappears (killed from outside, crashed) has confirmed nothing: its tool
+     * may be alive, and by then its group id can no longer be signalled safely.
+     */
+    const cleanupConfirmed = (): boolean => backstopKilled || /^\{"group":"(empty|killed)"\}$/m.test(status);
 
     supervisor.stdout?.on("data", (chunk: Buffer) => {
       if (tooMuch) return;
@@ -204,10 +213,11 @@ export const nodeExec: Exec = (file, args, options) =>
       // From here on nothing is signalled: the supervisor's id may be reused by the system.
       reaped = true;
       // `close` (all output read) follows at once; do not wait long for a stray holder of the pipes.
-      const drain = setTimeout(() => finish(false), 1000);
+      // Without the supervisor's acknowledgement this is a cleanup failure: the caller must not go on.
+      const drain = setTimeout(() => finish(!cleanupConfirmed()), 1000);
       supervisor.once("close", () => {
         clearTimeout(drain);
-        finish(false);
+        finish(!cleanupConfirmed());
       });
     });
   });

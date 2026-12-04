@@ -28,6 +28,19 @@ const report = (code) => {
   }
 };
 
+/**
+ * The second line on file descriptor 3, `{"group":"empty"}` or `{"group":"killed"}`: the group is confirmed empty,
+ * or is being killed as a whole. A supervisor that ends without it (it was itself killed from outside, say) has NOT
+ * confirmed that the tool is gone, and the service must treat that as a cleanup failure.
+ */
+const acknowledge = (how) => {
+  try {
+    writeSync(3, `${JSON.stringify({ group: how })}\n`);
+  } catch {
+    // The service is gone; there is no one to tell.
+  }
+};
+
 /** Calls back with the number of OTHER processes in this group, or -1 when that cannot be found out. */
 const others = (done) => {
   const ps = execFile("ps", ["-A", "-o", "pid=,pgid="], { timeout: 2000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
@@ -52,7 +65,11 @@ const sweep = (code) => {
   let termSent = false;
   const look = () => {
     others((count) => {
-      if (count === 0) process.exit(code === 0 ? 0 : 1);
+      if (count === 0) {
+        // The acknowledgement the service waits for: nothing of this group is left but this process.
+        acknowledge("empty");
+        process.exit(code === 0 ? 0 : 1);
+      }
       if (!termSent) {
         termSent = true;
         try {
@@ -62,7 +79,9 @@ const sweep = (code) => {
         }
       }
       if (Date.now() - started >= graceMs) {
-        // Everything of the group, this process included. Nothing survives this.
+        // Everything of the group, this process included. Nothing survives this; it is said first, because
+        // nothing can be said afterwards.
+        acknowledge("killed");
         try {
           process.kill(0, "SIGKILL");
         } catch {
@@ -85,6 +104,8 @@ process.on("SIGHUP", () => undefined);
 
 if (!Number.isFinite(timeoutMs) || !Number.isFinite(graceMs) || file === undefined) {
   report(2);
+  // Nothing was started.
+  acknowledge("empty");
   process.exit(2);
 }
 
