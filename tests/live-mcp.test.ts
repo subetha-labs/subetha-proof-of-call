@@ -465,6 +465,17 @@ describe("what was paid is decided by the requester's ledger, after every planni
     expect(world.router.counts.sign).toBe(0);
   });
 
+  it("a task whose verdict could not be produced says its quotes are unavailable, not that none were submitted", async () => {
+    await boot();
+    const taskId: string = (await tool("start_task", {})).value.taskId;
+    hooks.finishFails = true;
+    const claims = [{ text: "ETH mark price is 1548.8", callNumber: 1, quote: "1548.8" }];
+    const finished = await tool("finish", { taskId, answer: "ETH mark price is 1548.8.", claims });
+    expect(finished.value).toMatchObject({ decided: false, quotes: "unavailable" });
+    expect(finished.value.quotes).not.toBe("none_submitted");
+    expect(tasks.record(taskId)).toMatchObject({ decided: false, quotes: "unavailable" });
+  });
+
   it("a policy refusal leaves the ledger unchanged and says so", async () => {
     await boot();
     const taskId: string = (await tool("start_task", {})).value.taskId;

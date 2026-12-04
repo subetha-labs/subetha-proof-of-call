@@ -67,7 +67,12 @@ A task verdict is three separate statements. None of them takes a statement of t
    quote does not.
 
    The summary field `quotes` is about the submitted quotes and nothing else: `all_matched` when there is at least one
-   claim and every claim is backed, `none_matched` when none is, `some_matched` otherwise. It is deliberately not
+   claim and every claim is backed, `none_matched` when there is at least one claim and none is backed, `some_matched`
+   otherwise, and `none_submitted` when the worker submitted no claim at all (nothing was compared — not the same as
+   "none matched"). A live task record whose verdict could not be produced carries `quotes: "unavailable"` with
+   `decided: false`: nothing was compared and nothing says whether quotes were submitted. Records made before the
+   zero-claim case existed (for example the pinned `showcase/refused-before-payment` record) may carry `none_matched`
+   for a task with no claim; they are kept as recorded. It is deliberately not
    called grounding of the answer (Codex review 1 of this branch): **the answer's text is not compared with the
    claims, and the meaning of a claim is not checked**. A worker can submit one true quote next to any amount of
    uncited prose, or quote a real value inside a false sentence. So every place a task verdict is shown — the report

@@ -94,8 +94,8 @@ Your agent says it checked. Did it?
 [[noagent]]
 3. (Connecting your own agent is switched off on this service.)
 [[/noagent]]
-4. Trust boundary: "call verified" is a statement to a requester who trusts the Router as witness. Whether an
-   answer is right is not checked anywhere. "Quote matched" means a quoted value is a whole value of a response
+4. Trust boundary: "call verified" is a statement to a requester who trusts the Router as witness and, in proxy
+   mode, the Router-to-provider network path. Whether an answer is right is not checked anywhere. "Quote matched" means a quoted value is a whole value of a response
    the requester decrypted itself; a sentence can quote a real value and still be false.
 
 This site runs on Base Sepolia (a test network), with the team's test funds.
@@ -291,7 +291,7 @@ function apiDocFull(config: LiveConfig, typicalPaidSeconds?: number): unknown {
       "1. Recorded example: two workers handed in the same answer; the requester's record shows 'Call verified' for one and 'Call not verified' (no proof bundle) for the other. Payment was recorded for both. See recordedExamples.",
       "2. Fresh run: POST /api/runs starts one paid call now, with the team's test funds (a single call, no language model).",
       `3. Connect your own agent over MCP (bringYourOwnAgent). ${AGENT_ROLE}`,
-      "4. Trust boundary: 'call verified' is a statement to a requester who trusts the Router as witness. Whether an answer is right is not checked; a sentence can quote a real, matched value and still be false.",
+      "4. Trust boundary: 'call verified' is a statement to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path. Whether an answer is right is not checked; a sentence can quote a real, matched value and still be false.",
     ],
     recordedExamples: {
       note: "Pinned records of testnet runs of 2026-12-04, arranged to show one thing each. Not live; the worker in them is a script with fixed wording.",

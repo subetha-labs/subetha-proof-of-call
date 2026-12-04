@@ -180,7 +180,7 @@
       var button = el("button", "quote" + (annotations[r.index] ? " quote-flagged" : ""), sentence.slice(r.at, r.end));
       button.type = "button";
       button.setAttribute("aria-pressed", "false");
-      button.setAttribute("aria-label", "Value " + sentence.slice(r.at, r.end) + ": show its source");
+      button.setAttribute("aria-label", "Value " + sentence.slice(r.at, r.end) + ": show the matching response value");
       button.addEventListener("click", function () { select(button, function () { showClaim(r.index); }); });
       buttons.push(button);
       add(span, button);

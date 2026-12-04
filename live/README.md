@@ -84,7 +84,8 @@ address (`/runs/<id>`).
 ## What a result proves
 
 The page says it in one box, and so does every finished run's JSON: `verified` is the Router's statement about one
-call, made to a requester who trusts the Router as the witness (proxy TLS mode). The transactions can be checked
+call, made to a requester who trusts the Router as the witness and, in proxy TLS mode, the Router-to-provider
+network path (worker collusion with an attacker on that path is outside the guarantee). The transactions can be checked
 by anyone on the block explorer; the zkTLS checks cannot be re-verified by a third party from this page.
 
 Every finished run's JSON and every report also carry `nonClaims` (what the verdict does not say), the parties'

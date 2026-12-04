@@ -5,52 +5,63 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Proof of Call report · demo-062525</title>
 <style>
-:root{color-scheme:light}
+:root{color-scheme:light;--paper:#f6f3ec;--surface:#fffdf8;--ink:#14161a;--ink2:#454a53;--ink3:#6b717b;--rule:#d8d2c3;--rule2:#b9b2a0;--call:#1b3a9c;--call-tint:#e8ecfa;--quote:#0a655e;--quote-tint:#dff1ee;--warn:#8a4a00;--warn-tint:#fbefdc;--slate:#39424f;--serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,ui-serif,serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
 *{box-sizing:border-box}
-body{margin:0;background:#f6f7f9;color:#14181f;font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
-main{max-width:1040px;margin:0 auto;padding:40px 28px 72px}
-h1{font-size:40px;line-height:1.15;margin:0 0 8px;letter-spacing:-.01em}
-h2{font-size:26px;margin:48px 0 16px}
-h3{font-size:26px;line-height:1.25;margin:4px 0 12px}
-h4{font-size:16px;text-transform:uppercase;letter-spacing:.06em;color:#4a5361;margin:20px 0 8px}
+body{margin:0;background:var(--paper);color:var(--ink);font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,system-ui,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:0 28px 72px}
+.brandbar{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;border-bottom:1px solid var(--rule);padding:16px 0 14px;margin:0 0 44px;font-size:16px}
+.brandbar strong{letter-spacing:.01em}
+.brandbar span{font-family:var(--mono);font-size:13px;color:var(--ink2)}
+h1{font-family:var(--serif);font-weight:600;font-size:46px;line-height:1.08;margin:0 0 10px;letter-spacing:-.015em}
+h2{font-family:var(--serif);font-weight:600;font-size:30px;line-height:1.12;margin:56px 0 16px;letter-spacing:-.01em}
+h3{font-family:var(--serif);font-weight:600;font-size:26px;line-height:1.25;margin:8px 0 12px}
+h4{font-family:var(--mono);font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.12em;color:var(--ink3);margin:22px 0 8px}
 p{margin:0 0 12px}
-code{font:0.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#eceff3;padding:1px 6px;border-radius:4px;overflow-wrap:anywhere}
-a{color:#0b4fbf}
-.sub{font-size:20px;color:#3a4350;margin:0}
-.dim{color:#5b6472;font-size:.9em}
-.panel,.card{background:#fff;border:1px solid #d9dee6;border-radius:12px;padding:24px 28px;margin:0 0 20px}
-.card{border-left-width:8px}
-.card.ok{border-left-color:#1f7a3d}
-.card.bad{border-left-color:#b42318}
-.card.refused{border-left-color:#8a5a00}
-.card.pending{border-left-color:#5b6472}
-.kicker{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:#4a5361;margin:0}
-.ok .state{color:#1f7a3d}.bad .state{color:#b42318}.refused .state{color:#8a5a00}.pending .state{color:#3a4350}
+code{font:0.86em var(--mono);background:#f1eee5;padding:1px 6px;border-radius:3px;overflow-wrap:anywhere}
+a{color:var(--call);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--call);outline-offset:2px;border-radius:3px}
+.sub{font-size:20px;color:var(--ink2);margin:0;max-width:44em}
+.dim{color:var(--ink3);font-size:.9em}
+.panel,.card{background:var(--surface);border:1px solid var(--rule2);border-radius:6px;padding:24px 28px;margin:0 0 20px}
+.card{border-left-width:6px}
+.card.ok{border-left-color:var(--call)}
+.card.bad{border-left-color:var(--warn);border-left-style:dashed}
+.card.refused{border-left-color:var(--slate)}
+.card.pending{border-left-color:var(--ink3)}
+.kicker{font-family:var(--mono);font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:var(--ink3);margin:0}
+.ok .state{color:var(--call)}.bad .state{color:var(--warn)}.refused .state{color:var(--slate)}.pending .state{color:var(--ink2)}
+.marks{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 14px}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:8px 32px}
 table{border-collapse:collapse;width:100%}
-.checks td{padding:8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.checks td{padding:8px 0;border-top:1px solid var(--rule);vertical-align:top}
 .checks .result{text-align:right;width:92px}
+.checks .result.wide{width:170px}
 .facts{margin-top:20px}
-.facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid #e6e9ee}
-.facts td{padding:8px 0;border-top:1px solid #e6e9ee}
-.badge{display:inline-block;font-size:14px;font-weight:700;letter-spacing:.05em;padding:2px 10px;border-radius:999px;border:2px solid}
-.badge.pass{color:#1f7a3d;border-color:#1f7a3d;background:#eaf6ee}
-.badge.fail{color:#b42318;border-color:#b42318;background:#fdecea}
+.facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid var(--rule)}
+.facts td{padding:8px 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}
+.badge{display:inline-block;font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;padding:4px 9px 3px;border-radius:3px;border:2px solid currentColor;line-height:1.2;white-space:nowrap}
+.badge.pass{color:var(--call);background:var(--call-tint)}
+.badge.fail{color:var(--warn);background:var(--warn-tint);border-style:dashed}
+.badge.none{color:var(--ink3);border:1px dashed var(--ink3);font-weight:600}
+.badge.paid{color:var(--ink2);border-width:1px;font-weight:600}
+.badge.quote{color:var(--quote);background:var(--quote-tint);border-width:0 0 3px;border-radius:2px}
+.badge.refusedmark{color:#fff;background:var(--slate);border-color:var(--slate)}
 .meter{margin:0 0 18px}
-.meter-head{display:flex;justify-content:space-between;gap:16px;font-weight:600;margin-bottom:6px}
-.track{height:18px;background:#e6e9ee;border-radius:9px;overflow:hidden}
-.fill{height:100%}.fill.spend{background:#0b4fbf}.fill.good{background:#1f7a3d}
-.proof{border-left:8px solid #0b4fbf}
-.timeline td{padding:8px 12px 8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.meter-head{display:flex;justify-content:space-between;gap:16px;font-weight:600;margin-bottom:6px;flex-wrap:wrap}
+.track{height:14px;background:#e9e4d7;border-radius:2px;overflow:hidden}
+.fill{height:100%}.fill.spend{background:var(--ink)}.fill.good{background:var(--call)}
+.proof{border-left:6px solid var(--ink)}
+.timeline td{padding:8px 12px 8px 0;border-top:1px solid var(--rule);vertical-align:top}
 .timeline .time{white-space:nowrap;font-variant-numeric:tabular-nums}
 .call{font-weight:600;white-space:nowrap}
 ul{margin:0;padding-left:22px}
-footer{margin-top:40px;color:#5b6472;font-size:15px}
-@media (max-width:760px){body{font-size:16px}h1{font-size:30px}h3{font-size:22px}.cols{grid-template-columns:1fr}.facts th{width:auto;display:block;border-top:1px solid #e6e9ee;padding-bottom:0}.facts td{display:block;border-top:0}}
+footer{margin-top:40px;color:var(--ink3);font-size:15px}
+@media (max-width:760px){body{font-size:16px}main{padding:0 18px 56px}h1{font-size:32px}h2{font-size:24px}h3{font-size:21px}.cols{grid-template-columns:1fr}.panel,.card{padding:20px 18px}.facts th{width:auto;display:block;padding-bottom:0}.facts td{display:block;border-top:0}table.history,table.history tbody,table.history tr,table.history td{display:block}table.history th{display:none}table.history tr{border-top:1px solid var(--rule);padding:10px 0}table.history td{border-top:0;padding:3px 0}table.timeline,table.timeline tbody{display:block}table.timeline tr{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;border-top:1px solid var(--rule);padding:8px 0}table.timeline td{border-top:0;padding:0}table.timeline td:empty{display:none}}
 </style>
 </head>
 <body>
 <main>
+<p class="brandbar"><strong>SubEtha Proof of Call</strong><span>Receipts for paid API calls.</span></p>
 <header>
 <h1>Proof of Call report</h1>
 <p class="sub">A requester agent hired a worker agent, named the paid API it must use and set a budget. This is what happened, task <code>demo-062525</code>.</p>
@@ -65,14 +76,14 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 
 <h2>The mandate</h2>
 <div class="panel">
-<p>The worker <code>agent-b</code> may be paid for calls to this API only:</p>
+<p>The worker may be paid for calls to this API only:</p>
 <ul><li><code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code></li></ul>
 <table class="facts">
-<tr><th scope="row">At most per call</th><td>0.011 test USDC <span class="dim">(11000 atomic)</span></td></tr>
+
 <tr><th scope="row">At most in total</th><td>0.03 test USDC <span class="dim">(30000 atomic)</span></td></tr>
 <tr><th scope="row">At most this many calls</th><td>3</td></tr>
-<tr><th scope="row">Accepted TLS modes</th><td><code>proxy</code></td></tr>
-<tr><th scope="row">Expires</th><td><code>2026-12-04T06:40:27.842Z</code></td></tr>
+
+
 </table>
 <p class="dim">The mandate stays with the requester. The worker never holds the requester's keys.</p>
 </div>
@@ -80,14 +91,16 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 <h2>What happened</h2>
 <section class="card refused">
 <p class="kicker">Before any call</p>
+<p class="marks"><span class="badge refusedmark">REFUSED BEFORE PAYMENT</span></p>
 <h3><span class="state">Refused before any payment</span></h3>
 <p>The API is not the one named in the mandate. <span class="dim">Recorded reason: <code>api_not_allowed</code></span></p>
-<p>Asked for: <code>https://not-allowed.example.com/v1/anything</code>. The requester signed nothing and no funds moved.</p>
+<p>The requester signed nothing and no funds moved.</p>
 </section>
 <section class="card ok">
 <p class="kicker">Call 1</p>
-<h3><span class="state">Verified</span>: the worker called the API you named</h3>
-<p>The Router's zkTLS Verifier witnessed the call, and the requester decrypted the proven response with its own key. Nothing the worker said was used to reach this verdict.</p>
+<p class="marks"><span class="badge paid">PAYMENT RECORDED</span><span class="badge pass">CALL VERIFIED</span></p>
+<h3><span class="state">Verified</span>: the API named in the mandate was called in a session the Router&#39;s Verifier witnessed</h3>
+<p>The Router&#39;s zkTLS Verifier witnessed the session, and the requester decrypted the proven response with its own key. The worker&#39;s report text is not an input to this verdict.</p>
 <div class="cols">
 <div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks"><tr><td>The Router reports the purchase as delivered <span class="dim">status <code>delivered_private</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The request is the one the requester approved and paid for</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>Host, port and path are the API named in the mandate</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The request line is the expected <code>GET</code> of that path</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The API answered <code>200 OK</code></td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The Router recorded the Provider's payment receipt</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The delivery proof was accepted</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The TLS mode is one the mandate accepts <span class="dim">mode <code>proxy</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
 <div><h4>Checked by the requester itself</h4><table class="checks"><tr><td>The proof bundle was verified before decryption</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The requester decrypted the response with its own key</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The worker's report points at the proven response <span class="dim">informational</span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
@@ -99,14 +112,16 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 <tr><th scope="row">Router's credential → API</th><td><a href="https://sepolia.basescan.org/tx/0x0f09133bb456cf887c3ab8a2bb3770f2bd5a7c2d3137df7974841133c441c47b" rel="noopener noreferrer"><code>0x0f09133b…c47b</code></a></td></tr>
 <tr><th scope="row">Proven response</th><td>401 bytes, sha256 <code>37f980f720a1517dd7896495d2badf5cd4dc456526fe8a4f17851f50d397ff9a</code></td></tr>
 </table>
+<p class="dim">The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
 </section>
 <section class="card bad">
 <p class="kicker">Call 2</p>
+<p class="marks"><span class="badge paid">PAYMENT RECORDED</span><span class="badge fail">CALL NOT VERIFIED</span></p>
 <h3><span class="state">Not verified</span></h3>
 <p>The worker returned no proof bundle, so nothing shows that the API was called. <span class="dim">Recorded reason: <code>no_bundle</code></span></p><p>The payment to the Router was already made, so 0.011 test USDC <span class="dim">(11000 atomic)</span> stays counted against the budget.</p>
 <div class="cols">
-<div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks"><tr><td>The Router reports the purchase as delivered <span class="dim">status <code>awaiting_session</code></span></td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The request is the one the requester approved and paid for</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>Host, port and path are the API named in the mandate</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The request line is the expected <code>GET</code> of that path</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The API answered <code>200 OK</code></td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The Router recorded the Provider's payment receipt</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The delivery proof was accepted</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The TLS mode is one the mandate accepts <span class="dim">mode <code>proxy</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
-<div><h4>Checked by the requester itself</h4><table class="checks"><tr><td>The requester had no proven response to decrypt.</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The worker's report points at the proven response <span class="dim">informational</span></td><td class="result"><span class="badge fail">FAIL</span></td></tr></table></div>
+<div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks"><tr><td>The Router reports the purchase as delivered <span class="dim">status <code>awaiting_session</code></span></td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The request is the one the requester approved and paid for</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>Host, port and path are the API named in the mandate</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The request line is the expected <code>GET</code> of that path</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The API answered <code>200 OK</code></td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The Router recorded the Provider's payment receipt</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The delivery proof was accepted</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The TLS mode is one the mandate accepts</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr></table></div>
+<div><h4>Checked by the requester itself</h4><table class="checks"><tr><td>The proof bundle was verified before decryption</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The requester decrypted the response with its own key</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr><tr><td>The worker's report points at the proven response</td><td class="result wide"><span class="badge none">NOT EVALUATED</span><br><span class="dim">no proof bundle</span></td></tr></table></div>
 </div>
 <table class="facts">
 <tr><th scope="row">Counted against the budget</th><td>0.011 test USDC <span class="dim">(11000 atomic)</span>: 0.01 test USDC <span class="dim">(10000 atomic)</span> for the API, 0.001 test USDC <span class="dim">(1000 atomic)</span> Router fee</td></tr>
@@ -115,12 +130,22 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 <tr><th scope="row">Router's credential → API</th><td><span class="dim">none</span></td></tr>
 
 </table>
+<p class="dim">The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
 </section>
 
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified</strong> means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p>It is a statement about the call, made to a requester who trusts the Router. The full list of what a verdict does not say is saved with every verdict (<code>nonClaims</code>).</p>
+<p>It is a statement about the call, made to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path (worker collusion with an attacker on that path is outside the guarantee). It does not show who ran the session.</p>
+<p><strong>What a verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
+<ul><li>the quality or correctness of the deliverable, or of the API&#39;s response</li><li>that the worker used no other API</li><li>who ran the executor</li><li>that the deliverable&#39;s text was derived from the proven response</li><li>that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)</li><li>isolation of the requester&#39;s keys from a malicious process of the same user on the same host</li><li>that the upstream executed exactly once</li><li>that the worker showed the response to no one</li><li>the name or content of the Provider&#39;s receipt header: the requester checks only that the Router recorded a receipt digest</li><li>chain finality</li><li>anything to a third party who does not trust the Router</li></ul>
+</div>
+
+<h2>Who is who on chain</h2>
+<div class="panel">
+<p class="dim">The addresses of this deployment were not given to the report.</p>
+<p class="dim">The requester signs a transfer authorization (EIP-3009) and a facilitator submits it on chain, often batched through Multicall3. So the explorer&#39;s “From” of the Requester → Router transaction is the facilitator or a relayer contract, not the requester: read the USDC Transfer event inside it (from the requester&#39;s address to the Router&#39;s inbound recipient).</p>
+<p class="dim">The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
 </div>
 
 <h2>Timeline</h2>
@@ -132,12 +157,12 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 <tr><td class="time">06:25:30 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Requester signed the payment to the Router</td><td></td></tr>
 <tr><td class="time">06:25:35 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Router accepted the purchase</td><td><code>awaiting_session</code></td></tr>
 <tr><td class="time">06:25:35 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Call handed to the worker</td><td></td></tr>
-<tr><td class="time">06:25:44 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Verdict</td><td><span class="badge pass">VERIFIED</span></td></tr>
+<tr><td class="time">06:25:44 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Verdict</td><td><span class="badge pass">CALL VERIFIED</span></td></tr>
 <tr><td class="time">06:25:46 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Budget reserved</td><td></td></tr>
 <tr><td class="time">06:25:46 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Requester signed the payment to the Router</td><td></td></tr>
 <tr><td class="time">06:25:50 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Router accepted the purchase</td><td><code>awaiting_session</code></td></tr>
 <tr><td class="time">06:25:50 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Call handed to the worker</td><td></td></tr>
-<tr><td class="time">06:25:51 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Verdict</td><td><span class="badge fail">NOT VERIFIED</span></td></tr>
+<tr><td class="time">06:25:51 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Verdict</td><td><span class="badge fail">CALL NOT VERIFIED</span></td></tr>
 </table>
 </div>
 

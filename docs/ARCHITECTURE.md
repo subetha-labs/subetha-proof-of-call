@@ -7,8 +7,8 @@ the hackathon) or **[planned]** (described, not built yet). The marks are update
 
 | Role | What it does | Holds |
 |---|---|---|
-| **Agent A** (requester) | Defines the task, the APIs that may be used and the budget. Funds the purchases. Checks the evidence afterwards. | Its own wallet key. Never shares it. |
-| **Agent B** (worker) | Does the task. Runs the API call as the TLS client under the Router's Verifier, produces the proof bundle, and returns the bundle and its report. It does not call the Router API and does not pay. | No key of A. It receives one payment header (a bearer) for one call, and sees the API request and response (it has to, to do the work). |
+| **Agent A** (requester) | Defines the task, the APIs that may be used and the budget. Funds the purchases. Checks the evidence afterwards. Can be your own agent through the requester MCP server (`agents/requester-mcp/`), the role CLI, or the public demo service. | Its own wallet key. Never shares it. |
+| **Agent B** (worker) | Does the task. In agent mode a model decides which mandated API it needs. The worker's process runs the API call as the TLS client under the Router's Verifier, produces the proof bundle, and returns it with the answer. It does not call the Router API and does not pay. | No key of A. It receives one payment header (a bearer) for one call, and sees the API request and response (it has to, to do the work). |
 | **SubEtha Router** | Reads the upstream price with an unpaid request, quotes upstream price plus fee, takes A's payment, and issues one payment credential the upstream accepts. In the zkTLS private purchase used here it does not call the upstream API itself; it runs the Verifier. | Its own outbound signing key and balance. |
 | **SubEtha Coordinator** | For zUSDC payments: prepares a receiving address per order, binds the order to the buyer's signed authorization, confirms the payment from the mined receipt. Sends no transaction. | The provider's POS key. |
 | **Settle facilitator** (x402 sense) | Broadcasts the buyer's signed authorization and pays the gas. | A broadcaster key. |
@@ -55,18 +55,28 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
 | The provider was paid | Chain (the outbound transaction, payer = Router) and the provider's receipt header | Chain; the receipt is the provider's claim |
 | The named API was called with the paid credential and answered 200 | The Router's zkTLS check of the session B ran (host, path, method, issued payment header, status, receipt) | The Router as the witness; with the relay (proxy) mode also the Router-to-provider network path |
 | What the API answered | B, or A itself if the response is encrypted to A's key | The zkTLS proof binds the delivered ciphertext to the session |
+| Which submitted claim quotes match whole values in verified API responses (not how the answer was produced) | A compares each quoted value with the JSON response it decrypted for a verified call (whole values only) | A's own check |
+| Which calls were paid | A's own ledger, not B's account | A's own record |
 
 - zkTLS private purchase in the Router: **[exists]**, verified on testnets in MPC and proxy modes, with
-  limits (response body up to 704 bytes, TLS 1.2, third-party APIs GET only).
+  limits (response body up to 704 bytes, TLS 1.2, third-party APIs GET only). This project's runs use proxy mode.
 - A reading the verdict from the Router itself and decrypting the proven response with its own key, without
-  taking any statement from B: **[new]**. A portable receipt signed by the Router: **[planned]**.
+  taking any statement from B: **[new]**. Quote matching and the ledger-derived call history: **[new]**.
+  A portable receipt signed by the Router: **[planned]**.
 
-## Limits stated up front
+## Where the call runs
 
-- The credential B receives fixes recipient, amount and expiry. B could present it outside the verified
-  session; then A sees no proof and treats the call as unverified. The loss is bounded to that one call.
-- A and B run on the same host in the demo (the Verifier listens on loopback only). The demo shows that A does
-  not hand its keys to B; it does not show isolation from a malicious process of the same OS user.
-- The proof covers one request and its response. It says nothing about the quality of B's work or about
-  other APIs B may have called.
-- Everything runs on testnets.
+| Flow | Who chooses the call | Who runs the TLS session, where |
+|---|---|---|
+| Role CLIs (`requester` / `worker`) | The operator | The worker process, on the same host as the requester and the Router |
+| Requester MCP server (your own agent hires a subagent) | The subagent's model | The subagent's worker process, on the requester's host |
+| Public demo, `/run` | The visitor picks a scenario | A worker process on the demo host |
+| Public demo, `/mcp` (your agent as the worker) | The visitor's model, remotely | A worker process on the demo host, on the agent's behalf |
+
+The Verifier listens on loopback, so a verifiable call always runs on the host of the Router; an agent on another
+machine can only ask for one. **[exists]** constraint; exposing the Verifier is **[planned]**, not built.
+
+## Limits
+
+The claims and their limits are stated once, in the README section "What the requester's record establishes, and
+what it does not", and in every verdict (`nonClaims`). Everything runs on testnets.

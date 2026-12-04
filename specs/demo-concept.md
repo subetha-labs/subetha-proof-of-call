@@ -1,8 +1,10 @@
 # Demo concept: how Proof of Call is shown
 
-Decision record for the presentation of the demo (page, reports, video). Status: **proposed** — built as a
-prototype on branch `demo-polish` so that it can be looked at and changed; the owner's go-ahead for the direction
-is pending, and nothing here is deployed.
+Decision record for the presentation of the demo (page, reports, video). Status: **adopted** — built as a
+prototype on branch `demo-polish`, approved by the owner on 2026-12-04, integrated into the product (pull request
+#2) and served as the landing page of the public live demo. On the same day the owner made the requester flow (your
+own agent hires a subagent, `specs/requester-agent.md`) the hero of the video; the landing page's recorded pair and
+value inspection stay as they are.
 
 Inputs: the working flows (single call; agent mode on branch `agent-mode`; the public service at
 `demo.subethalabs.com`), two blind tests by an outside-judge stand-in, and an independent consultation with Codex

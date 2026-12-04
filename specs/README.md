@@ -10,8 +10,12 @@ The specification, prompt and review artifacts used to direct AI tools, as the e
 | `reviews/ad-req-review1-prompt.md` | Prompt given to the independent reviewer (Codex CLI, `gpt-6-astra`) for the requirements |
 | `reviews/ad-req-review1.md` | The reviewer's output (verdict REVISE; all findings applied in v1.1) |
 | `reviews/impl-review1-prompt.md` | Prompt given to the independent reviewer (Codex CLI, `gpt-6-astra`) for the design, implementation, tests, demo and evidence |
-| `reviews/impl-review1.md` | The reviewer's output (verdict REVISE: 3 must-fix, 5 should-fix, 2 notes). All must-fix and should-fix findings and the receipt-check note were applied in the commits that follow it; the changes themselves have not had a second independent review |
-| `demo-concept.md` | How the demo is presented: the problem with the dry version, the chosen package ("Same answer. Different evidence."), exact first-screen copy, what may and may not be claimed, the video beat sheet, and the risk that a mark is read as "the answer is true". Status: proposed |
+| `reviews/impl-review1.md` | The reviewer's output (verdict REVISE: 3 must-fix, 5 should-fix, 2 notes). All must-fix and should-fix findings and the receipt-check note were applied in the commits that follow it |
+| `reviews/*` (other files) | The later rounds (live demo service, agent mode, landing page, requester server, video material) and the blind-judge summary; see `reviews/README.md` |
+| `agent-mode.md` | Requirements and design of agent mode: a worker model chooses among the mandated APIs; per-call verdicts, the ledger-derived paid-call history, quote matching, and the public MCP worker endpoint |
+| `requester-agent.md` | Requirements and design of the requester MCP server (your own agent sets the mandate and hires a subagent), with the table of who runs the TLS session in each flow and what is and is not isolated |
+| `demo-concept.md` | How the demo is presented: the problem with the dry version, the chosen package ("Same answer. Different evidence."), exact first-screen copy, what may and may not be claimed, the video beat sheet, and the risk that a mark is read as "the answer is true". Built and live on the landing page |
+| `reviews/README.md` | **Index of the review loop**: every review round in order, with verdicts and what happened to the findings, and the two blind outside-judge tests |
 | `reviews/demo-concept-consult-prompt.md` | Prompt of the product consultation with Codex CLI (`gpt-6-astra`) on the demo concept (not a code review) |
 | `reviews/demo-concept-consult.md` | Its output: six independent concepts, a critique of the shortlist, a recommended package and beat sheet. `demo-concept.md` records what was taken and what was cut |
 

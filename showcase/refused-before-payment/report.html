@@ -110,7 +110,7 @@ footer{margin-top:40px;color:var(--ink3);font-size:15px}
 <div class="limits"><p><strong>Not checked:</strong></p><ul><li>the answer&#39;s own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all</li><li>what a claim means: a claim can quote a value the API really returned and still say something false about it</li></ul></div>
 <h4>The worker's answer (its own words, not checked as a text)</h4>
 <p class="answer"><span class="unq">I asked to be paid for a call to api.example.org, which is not an API of this task.</span> <span class="unq">The requester did not pay for it, so I have no data to report.</span></p>
-<p class="key"><span><i></i>submitted quote, matched: select it to see its source</span><span><i class="plain"></i>sentence without a matched quote: not checked</span></p>
+<p class="key"><span><i></i>submitted quote, matched: select it to see the matching response value</span><span><i class="plain"></i>sentence without a matched quote: not checked</span></p>
 <h4>Each submitted quote, and where it was found</h4>
 <p class="dim">The worker submitted no quote.</p>
 
@@ -145,9 +145,9 @@ footer{margin-top:40px;color:var(--ink3);font-size:15px}
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified call</strong>: the API was called with the payment credential issued for that purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p><strong>Matched quote</strong>: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It shows where that value came from. It does not show that the claim is true, that the answer's other sentences are true, or that the worker's reasoning is right.</p>
+<p><strong>Matched quote</strong>: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It identifies a matching value in the response; it does not establish how the answer was produced. It does not show that the claim is true, that the answer's other sentences are true, or that the worker's reasoning is right.</p>
 <p><strong>Complete history</strong>: every call paid through this mandate is listed, whatever the worker says. Requests the worker may have made elsewhere on its own are outside this record.</p>
-<p>These are statements to a requester who trusts the Router. They do not show who ran a session.</p>
+<p>These are statements to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path (worker collusion with an attacker on that path is outside the guarantee). They do not show who ran a session.</p>
 <p><strong>What a task verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
 <ul><li>the answer&#39;s own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all</li><li>what a claim means: a claim can quote a value the API really returned and still say something false about it</li><li>that the worker&#39;s reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call</li><li>that the worker used no other source of information, or made no unpaid request elsewhere</li><li>that the worker chose the best API for the task</li><li>that the worker used no other API</li><li>who ran the executor</li><li>that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)</li><li>isolation of the requester&#39;s keys from a malicious process of the same user on the same host</li><li>that the upstream executed exactly once</li><li>that the worker showed the response to no one</li><li>the name or content of the Provider&#39;s receipt header: the requester checks only that the Router recorded a receipt digest</li><li>chain finality</li><li>anything to a third party who does not trust the Router</li></ul>
 </div>

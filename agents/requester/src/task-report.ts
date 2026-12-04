@@ -283,7 +283,7 @@ ${input.recorded === undefined ? "" : `<div class="recorded" role="note"><p clas
 ${limits}
 <h4>The worker's answer (its own words, not checked as a text)</h4>
 <p class="answer">${verdict.answer.present ? markAnswer(verdict.answer.text, verdict) : '<span class="dim">The worker returned no readable answer.</span>'}</p>
-<p class="key"><span><i></i>submitted quote, matched: select it to see its source</span><span><i class="plain"></i>sentence without a matched quote: not checked</span></p>
+<p class="key"><span><i></i>submitted quote, matched: select it to see the matching response value</span><span><i class="plain"></i>sentence without a matched quote: not checked</span></p>
 <h4>Each submitted quote, and where it was found</h4>
 ${claims}
 ${numbers}
@@ -318,9 +318,9 @@ ${refusals}
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified call</strong>: the API was called with the payment credential issued for that purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p><strong>Matched quote</strong>: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It shows where that value came from. It does not show that the claim is true, that the answer's other sentences are true, or that the worker's reasoning is right.</p>
+<p><strong>Matched quote</strong>: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It identifies a matching value in the response; it does not establish how the answer was produced. It does not show that the claim is true, that the answer's other sentences are true, or that the worker's reasoning is right.</p>
 <p><strong>Complete history</strong>: every call paid through this mandate is listed, whatever the worker says. Requests the worker may have made elsewhere on its own are outside this record.</p>
-<p>These are statements to a requester who trusts the Router. They do not show who ran a session.</p>
+<p>These are statements to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path (worker collusion with an attacker on that path is outside the guarantee). They do not show who ran a session.</p>
 <p><strong>What a task verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
 <ul>${verdict.nonClaims.map((line) => `<li>${e(line)}</li>`).join("")}</ul>
 </div>

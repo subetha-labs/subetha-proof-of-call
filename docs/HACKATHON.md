@@ -60,7 +60,7 @@ Technicality, Originality, Practicality, Usability (UI/UX/DX), WOW factor. Sourc
 
 Up to 5 people; solo is allowed. Source: the start page.
 
-## Partner prizes (read today: ParticleCS, Tachi; the others from the prizes index only)
+## Partner prizes (read on the partner pages: ENS; ParticleCS and Tachi from the index and other sources)
 
 Index: <https://ethglobal.com/events/agenticmarkets/prizes> — Finalist (top 10 teams), Hedera $15,000,
 Uniswap Foundation $5,000, ENS $5,000, Tachi $1,750, ParticleCS $1,750.
@@ -69,7 +69,7 @@ Uniswap Foundation $5,000, ENS $5,000, Tachi $1,750, ParticleCS $1,750.
 |---|---|---|---|
 | ParticleCS (Bloxchain Protocol) | Best Governed Agentic App, $1,750 | Close: "who may act, which contracts and actions are allowed" is the bounded-spending-authority half of this project | Latest `@bloxchain/contracts` + `@bloxchain/sdk` on a supported network, one governed Account, public repo with setup/architecture/tx links, video showing one allowed and one rejected action on-chain, root `FEEDBACK.md` + their feedback form |
 | Tachi | Best Agentic App on Bitcoin, $1,750 | Their first example is x402 agent-to-agent payments with spending limits and receipts | A contract deployed with Tachi on Bitcoin Signet and a working end-to-end flow there |
-| ENS | AI agents with ENS, $5,000 | Possible for agent identity; not core | **Unverified today**: details not re-read |
+| ENS | Best Integration of AI Agents with ENSv2, $5,000 (2,000 / 1,500 / 1,000 / 500) | Possible for agent identity; not core | Read on 2026-12-04: ENS must improve the agent's identity or discoverability (not cosmetic); names registered on Sepolia or Mainnet and resolving; no hard-coded values; a link to a working live demo (a video alone does not qualify). An implementation exists on the unmerged branch `ens-identity`; no name is registered |
 | Hedera, Uniswap Foundation | — | Not a natural fit | **Unverified today** |
 
 Whether Continuity-track projects are eligible for each partner prize is **unverified**.
@@ -77,12 +77,13 @@ Whether Continuity-track projects are eligible for each partner prize is **unver
 ## Submission checklist
 
 - [ ] Track selected on the dashboard (Continuity)
-- [ ] Pre-existing work disclosed in writing to ETHGlobal and in the description
+- [ ] Pre-existing work disclosed in writing to ETHGlobal (the disclosure below is ready to paste; the README and `docs/SUBMISSION.md` carry it)
 - [x] This repository public, with commit history across the event (<https://github.com/subetha-labs/subetha-proof-of-call>)
-- [x] Router changes made during the event public (pull requests #232 and #233, merged; linked below)
-- [x] `specs/` contains the requirements, design, tasks, prompts and review records
-- [ ] `docs/AI-USAGE.md` complete
-- [x] README: run instructions that work (tests and the example client checked from a fresh clone on 2026-12-04), transaction links in `evidence/`
+- [x] Router changes made during the event public (pull requests #232, #233 and #234, merged; linked below)
+- [x] `specs/` contains the requirements, designs, tasks, prompts and review records, with the review loop indexed in `specs/reviews/README.md`
+- [x] `docs/AI-USAGE.md` complete (tools, how they were used, the author's decisions, which parts)
+- [x] README: run instructions, the public live demo, transaction links in `evidence/`
+- [x] Public live demo an outside judge can operate without a wallet: <https://demo.subethalabs.com> (operated end to end by a blind outside tester)
 - [ ] Demo video, 2–4 minutes, human voice, ≥ 720p
 - [ ] Up to 3 partner prizes chosen, with the per-partner write-up and any required `FEEDBACK.md`
 - [ ] Submitted before 2026-12-06 17:00 UTC
@@ -115,9 +116,8 @@ built during the event is public and MIT-licensed: this repository and the Route
 
 - In the Router repository, branch `task/credential-handover`, based on `5b0aef4`; its first commit is
   `bac1314` (2026-12-03 19:41 UTC, after hacking started) and its head `ed3136c`. Merged into `main` as
-  pull request subetha-labs/subetha-router#232, followed by #233 (enabling the entry on the hosted Router);
-  `main` is `683f970` after both. A documentation-only pull request (#234, the deployment record) was open
-  when this section was last updated (2026-12-04).
+  pull request subetha-labs/subetha-router#232, followed by #233 (enabling the entry on the hosted Router)
+  and #234 (the deployment record), all merged on 2026-12-04.
   What it adds: a new
   entry where a standard x402 client pays the Router in USDC or zUSDC and receives an upstream payment
   credential instead of the upstream response, with its requirements, design, tasks and tests.
@@ -136,8 +136,13 @@ built during the event is public and MIT-licensed: this repository and the Route
   wrote this line).
   Contents: the agent-hires-agent Proof of Call flow built on the Router's pre-existing zkTLS private
   purchase (mandate and policy check before payment, task-bound order id, budget ledger, the split of the
-  single-party purchase into a requester process and a worker process, the verdict), the demo, the
-  testnet evidence (`evidence/`), the specs and review records (`specs/`), and the documentation.
+  single-party purchase into a requester process and a worker process, the verdict); agent mode, in which a
+  worker model chooses among the mandated APIs, with quote matching against the proven responses; the
+  requester MCP server that lets your own agent set a mandate and hire a subagent; the MCP worker endpoint;
+  the public live demo service at <https://demo.subethalabs.com> and its hosting (a dedicated testnet
+  instance with its own keys, Router and zkTLS binary built for Linux); the landing page and the pinned
+  recorded runs (`showcase/`); the reports; the testnet evidence (`evidence/`); the specs and review records
+  (`specs/`); and the documentation.
 
 Link: Router <https://github.com/subetha-labs/subetha-router> (public). The zkTLS lab
 (`subetha-labs/subetha-zktls-router`) and the SubEtha protocol (`subetha-labs/subetha-protocol`) are private

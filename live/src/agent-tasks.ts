@@ -278,7 +278,7 @@ export const TASK_RULES: readonly string[] = [
 
 /** Shown with every task result. The two limits are the first lines of the verdict's `notChecked`. */
 export const WHAT_A_TASK_RESULT_MEANS =
-  "zkTLS-verified call: the Router's Verifier witnessed the call and the requester decrypted the proven response itself. Matched quote: the quoted value is a whole value of the JSON response of such a call, and the claim's text contains it. NOT checked: the answer's own text (a sentence without a matched quote is not checked at all), and what a claim means (a claim can quote a real value and still say something false). Statements to a requester who trusts the Router.";
+  "zkTLS-verified call: the Router's Verifier witnessed the call and the requester decrypted the proven response itself. Matched quote: the quoted value is a whole value of the JSON response of such a call, and the claim's text contains it. NOT checked: the answer's own text (a sentence without a matched quote is not checked at all), and what a claim means (a claim can quote a real value and still say something false). Statements to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path.";
 
 export class AgentTasks {
   readonly #deps: AgentTasksDeps;
@@ -889,8 +889,9 @@ export class AgentTasks {
       // `decided: false` means the requester's verdict could not be produced: the lists below are then empty and say nothing.
       decided: verdict !== undefined,
       ...(input.historyUnavailable === true ? { history: "unavailable" } : {}),
-      // Without a verdict nothing was compared: that is "none submitted", never "none matched".
-      quotes: match(summary["quotes"], /^(all_matched|some_matched|none_matched|none_submitted)$/) ?? "none_submitted",
+      // Without a verdict nothing was compared, and nothing says whether the worker submitted quotes: that is
+      // "unavailable", never "none submitted" or "none matched".
+      quotes: verdict === undefined ? "unavailable" : match(summary["quotes"], /^(all_matched|some_matched|none_matched|none_submitted)$/) ?? "unavailable",
       summary: {
         paidCalls: verdict === undefined ? 0 : count(summary["paidCalls"]),
         verifiedCalls: verdict === undefined ? 0 : count(summary["verifiedCalls"]),

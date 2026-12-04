@@ -55,7 +55,7 @@
   </div>
 
   <p class="fineprint">Controlled demonstration · recorded testnet runs · no wallet needed. The wording of the answer was fixed for the pair; Worker B handed in Worker A's text.<br>
-  <strong>Call verification trusts the Router as witness. Answer correctness is not checked.</strong></p>
+  <strong>Call verification trusts the Router as witness and, in proxy mode, the Router-to-provider network path. Answer correctness is not checked.</strong></p>
 </section>
 
 <section class="legend-band" aria-label="What the marks mean">
@@ -68,8 +68,8 @@
 
 <section class="wrap block" id="inspect" aria-labelledby="inspect-title">
   <p class="eyebrow">A task with two paid calls</p>
-  <h2 id="inspect-title">Inspect the source of a quoted value</h2>
-  <p class="block-lede">The worker was asked: <q id="inspect-task"></q> Select an underlined value in its answer to see where it came from.</p>
+  <h2 id="inspect-title">Inspect a quoted value and the response value it matches</h2>
+  <p class="block-lede">The worker was asked: <q id="inspect-task"></q> Select an underlined value in its answer to see which verified response value it matches.</p>
 
   <div class="inspect">
     <div class="inspect-answer">
@@ -77,7 +77,7 @@
       <p class="prose" id="inspect-prose"></p>
       <p class="prose-key"><span class="key-swatch key-quote"></span>submitted quote, matched <span class="key-swatch key-plain"></span>sentence without a quote: not checked</p>
     </div>
-    <aside class="detail" id="detail" aria-live="polite" aria-label="Source of the selected value">
+    <aside class="detail" id="detail" aria-live="polite" aria-label="Matching response value of the selected quote">
       <p class="detail-empty" id="detail-empty">Select a value on the left.</p>
       <div id="detail-body" hidden></div>
     </aside>
@@ -149,7 +149,7 @@
 
 <footer class="foot">
   <div class="wrap">
-    <p class="foot-trust">Call verification trusts the Router as witness: these records are statements to a requester who trusts it, not proofs a third party can check alone. Answer correctness is not checked. Testnet only.</p>
+    <p class="foot-trust">Call verification trusts the Router as witness and, in proxy mode, the Router-to-provider network path: these records are statements to a requester who trusts it, not proofs a third party can check alone. Answer correctness is not checked. Testnet only.</p>
     <p class="foot-links"><a href="https://github.com/subetha-labs/subetha-proof-of-call">Source and documentation</a> · <a href="llms.txt">Instructions for AI assistants</a></p>
   </div>
 </footer>

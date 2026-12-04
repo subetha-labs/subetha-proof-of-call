@@ -136,7 +136,7 @@ footer{margin-top:40px;color:var(--ink3);font-size:15px}
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified</strong> means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p>It is a statement about the call, made to a requester who trusts the Router. It does not show who ran the session.</p>
+<p>It is a statement about the call, made to a requester who trusts the Router as witness and, in proxy mode, the Router-to-provider network path (worker collusion with an attacker on that path is outside the guarantee). It does not show who ran the session.</p>
 <p><strong>What a verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
 <ul><li>the quality or correctness of the deliverable, or of the API&#39;s response</li><li>that the worker used no other API</li><li>who ran the executor</li><li>that the deliverable&#39;s text was derived from the proven response</li><li>that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)</li><li>isolation of the requester&#39;s keys from a malicious process of the same user on the same host</li><li>that the upstream executed exactly once</li><li>that the worker showed the response to no one</li><li>the name or content of the Provider&#39;s receipt header: the requester checks only that the Router recorded a receipt digest</li><li>chain finality</li><li>anything to a third party who does not trust the Router</li></ul>
 </div>

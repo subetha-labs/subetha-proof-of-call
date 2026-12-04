@@ -82,7 +82,7 @@ describe("routes of the presentation", () => {
     expect(html).toContain("Receipts for paid API calls.");
     expect(html).toContain("Reveal the evidence");
     expect(html).toContain("Same answer. Different evidence.");
-    expect(html).toContain("Call verification trusts the Router as witness. Answer correctness is not checked.");
+    expect(html).toContain("Call verification trusts the Router as witness and, in proxy mode, the Router-to-provider network path. Answer correctness is not checked.");
     expect(html).not.toContain(SHOWCASE_BODY_FILE);
     expect(html).toContain('data-report-base="/showcase/" data-report-suffix="/report" data-fresh-run-href="/run"');
     expect(html).not.toMatch(/<script(?![^>]*src=)/);
@@ -663,5 +663,130 @@ window.addEventListener("load", function () { setTimeout(function () {
     expect(out["inspect"]).toMatchObject({ pressed: "true", detail: true });
     expect(out["inspect"].value).toBe(out["inspect"].first);
     for (const key of ["frontRevealedWidth", "frontWidth", "taskWidth", "singleWidth", "runWidth"]) expect(`${key}: scroll ${out[key].scroll <= out[key].client ? "fits" : out[key].scroll}, wider than 320: ${JSON.stringify(out[key].wide)}`).toBe(`${key}: scroll fits, wider than 320: []`);
+  }, 90_000);
+});
+
+/**
+ * The same reveal, driven by real key presses (Chrome DevTools protocol `Input.dispatchKeyEvent`), not by `.click()`
+ * and document order: Tab until the button has the focus, Enter to reveal, Tab through the revealed links of both
+ * panels back to the button, Space to collapse.
+ */
+describe.skipIf(!existsSync(CHROME))("in a browser, with the keyboard only: reveal, Tab through the evidence, collapse", () => {
+  type Cdp = { send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, any>>; close: () => void };
+
+  async function connect(url: string): Promise<Cdp> {
+    const socket = new WebSocket(url);
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener("open", () => resolve(), { once: true });
+      socket.addEventListener("error", () => reject(new Error("devtools socket error")), { once: true });
+    });
+    let next = 0;
+    let closed: Error | undefined;
+    const waiting = new Map<number, { resolve: (value: Record<string, any>) => void; reject: (error: Error) => void }>();
+    const failAll = (error: Error): void => {
+      closed ??= error;
+      for (const pending of waiting.values()) pending.reject(error);
+      waiting.clear();
+    };
+    socket.addEventListener("close", () => failAll(new Error("devtools socket closed")));
+    socket.addEventListener("error", () => failAll(new Error("devtools socket error")));
+    socket.addEventListener("message", (event) => {
+      const message = JSON.parse(String(event.data)) as { id?: number; result?: Record<string, any>; error?: { message?: string } };
+      if (message.id === undefined) return;
+      const pending = waiting.get(message.id);
+      if (pending === undefined) return;
+      waiting.delete(message.id);
+      if (message.error !== undefined) pending.reject(new Error(`devtools error: ${message.error.message ?? "unknown"}`));
+      else pending.resolve(message.result ?? {});
+    });
+    return {
+      send: (method, params = {}) =>
+        new Promise((resolve, reject) => {
+          if (closed !== undefined) return reject(closed);
+          next += 1;
+          waiting.set(next, { resolve, reject });
+          socket.send(JSON.stringify({ id: next, method, params }));
+        }),
+      close: () => socket.close(),
+    };
+  }
+
+  const KEYS: Record<string, { key: string; code: string; keyCode: number; text?: string }> = {
+    Tab: { key: "Tab", code: "Tab", keyCode: 9 },
+    Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
+    Space: { key: " ", code: "Space", keyCode: 32, text: " " },
+  };
+
+  it("Enter reveals and moves the focus into panel A, Tab reaches the links of A then B then the button, Space collapses", async () => {
+    await boot();
+    const profile = mkdtempSync(path.join(os.tmpdir(), "proof-of-call-chrome-keys-"));
+    const { spawn } = await import("node:child_process");
+    const chrome = spawn(CHROME, ["--headless=new", "--disable-gpu", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1440,900", "about:blank"], { stdio: "ignore" });
+    let cdp: Cdp | undefined;
+    try {
+      const portFile = path.join(profile, "DevToolsActivePort");
+      for (let i = 0; i < 100 && !existsSync(portFile); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      const port = readFileSync(portFile, "utf8").split("\n")[0];
+      const targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { type: string; webSocketDebuggerUrl: string }[];
+      cdp = await connect(targets.find((target) => target.type === "page")!.webSocketDebuggerUrl);
+      const evaluate = async (expression: string): Promise<any> => (await cdp!.send("Runtime.evaluate", { expression, returnByValue: true })).result?.value;
+      const press = async (name: string): Promise<void> => {
+        const k = KEYS[name]!;
+        await cdp!.send("Input.dispatchKeyEvent", { type: "keyDown", key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode, ...(k.text === undefined ? {} : { text: k.text }) });
+        await cdp!.send("Input.dispatchKeyEvent", { type: "keyUp", key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode });
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      };
+      const where = `(function () { var a = document.activeElement; if (!a) return "none"; if (a.id === "reveal") return "reveal"; if (document.getElementById("pair-a-evidence").contains(a)) return "A:" + a.tagName; if (document.getElementById("pair-b-evidence").contains(a)) return "B:" + a.tagName; return "other:" + a.tagName + "#" + a.id; })()`;
+
+      await cdp.send("Page.enable");
+      await cdp.send("Page.navigate", { url: `${base}/?still=1` });
+      for (let i = 0; i < 100 && (await evaluate(`document.readyState === "complete" && document.getElementById("reveal") !== null`)) !== true; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // Tab from the top of the page until the button has the focus.
+      let reached = false;
+      for (let i = 0; i < 60 && !reached; i += 1) {
+        await press("Tab");
+        reached = (await evaluate(where)) === "reveal";
+      }
+      expect(reached).toBe(true);
+      expect(await evaluate(`document.getElementById("reveal").getAttribute("aria-expanded")`)).toBe("false");
+
+      // Enter reveals: the focus lands on panel A's heading and the polite status announces it.
+      await press("Enter");
+      expect(await evaluate(`document.getElementById("reveal").getAttribute("aria-expanded")`)).toBe("true");
+      expect(await evaluate(`document.activeElement.id`)).toBe("pair-a-evidence-head");
+      expect(await evaluate(`document.getElementById("reveal-status").textContent`)).toContain("Evidence revealed");
+
+      // Tab walks the revealed links: A's first, then B's, then the button again.
+      const visited: string[] = [];
+      for (let i = 0; i < 30; i += 1) {
+        await press("Tab");
+        const at = (await evaluate(where)) as string;
+        visited.push(at);
+        if (at === "reveal") break;
+      }
+      const firstB = visited.findIndex((at) => at.startsWith("B:"));
+      expect(visited[0]?.startsWith("A:"), visited.join(", ")).toBe(true);
+      expect(firstB, visited.join(", ")).toBeGreaterThan(0);
+      expect(visited.slice(0, firstB).every((at) => at.startsWith("A:")), visited.join(", ")).toBe(true);
+      expect(visited.at(-1), visited.join(", ")).toBe("reveal");
+      expect(visited.slice(firstB, -1).every((at) => at.startsWith("B:")), visited.join(", ")).toBe(true);
+
+      // Space on the button collapses: the evidence is hidden and the focus stays on the button.
+      await press("Space");
+      expect(await evaluate(`document.getElementById("reveal").getAttribute("aria-expanded")`)).toBe("false");
+      expect(await evaluate(`document.getElementById("pair-a-evidence").hidden && document.getElementById("pair-b-evidence").hidden`)).toBe(true);
+      expect(await evaluate(where)).toBe("reveal");
+      expect(await evaluate(`document.getElementById("reveal-status").textContent`)).toBe("Evidence hidden.");
+    } finally {
+      cdp?.close();
+      // Wait for Chrome to be gone before its profile is removed.
+      const exited = chrome.exitCode !== null || chrome.signalCode !== null ? Promise.resolve(true) : new Promise<boolean>((resolve) => chrome.once("exit", () => resolve(true)));
+      chrome.kill("SIGKILL");
+      const gone = await Promise.race([exited, new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10_000))]);
+      // If Chrome did not exit, its profile is kept (it may still be in use) and the test fails with a cleanup error.
+      if (!gone) throw new Error(`cleanup: Chrome did not exit within 10 s; its profile was kept at ${profile}`);
+      rmSync(profile, { recursive: true, force: true });
+    }
   }, 90_000);
 });
