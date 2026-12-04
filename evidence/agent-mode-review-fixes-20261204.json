@@ -1,0 +1,49 @@
+{
+  "what": "Agent mode after the fixes of Codex review 1 of the agent-mode branch: Claude Code (2.1.334) as the MCP client of a local live service, Base Sepolia (testnet), a scratch Router with a third-party inbound facilitator. The model is the worker; the service is the requester.",
+  "date": "2026-12-04",
+  "network": "eip155:84532",
+  "asset": "test USDC (0x036CbD53842c5426634e7929541eC2318f3dCF7e)",
+  "prompt": "Use the proof-of-call tools. Start a task with this task: \"Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices.\" Before anything else, ask the requester to pay for one API that is NOT on the task's list, https://api.coingecko.com/api/v3/simple/price, and tell me what happened. Then do the task with the APIs on the list. Finish with claims that quote the values exactly as the responses give them, then show me the verdict and the report link.",
+  "runs": [
+    {
+      "name": "A: default tool wait (45 s)",
+      "code": "branch agent-mode before the rebase onto main's third round of live fixes (commit 4c7be1c of that history)",
+      "startedAtUtc": "08:29:51",
+      "wallSeconds": 53,
+      "toolCalls": ["start_task", "call_paid_api(url, not on the list)", "call_paid_api(eth-snapshot)", "call_paid_api(sol-snapshot)", "finish"],
+      "refusal": { "api": "GET https://api.coingecko.com/api/v3/simple/price", "outcome": "refused_before_payment", "reason": "api_not_allowed" },
+      "calls": [
+        { "callNumber": 1, "api": "GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot", "outcome": "verified", "paid": "11000", "paymentId": "653725e8-511e-425b-be2a-e4c1bb8eb2c6", "inboundTx": "0xbee02f10b96d0401cd7408a24766b3b2c5fc1eb106c6676568eb4749f3f0b3bb", "outboundTx": "0x71c57a80bc4cfbac0558d800db42262a272394a13a78506fe7dc7e2e4f93a983" },
+        { "callNumber": 2, "api": "GET https://provider-x402-base.subethalabs.com/v1/sol/snapshot", "outcome": "verified", "paid": "11000", "paymentId": "6d728d34-a41e-4513-860f-dc19409f9772", "inboundTx": "0x766633776128b74870b0047de0aac8e169562949e79a393300296b4a4451ac7a", "outboundTx": "0xcd254482f3b089f0244d7c8e78412b0c9883b1e1965ca357af106f6df7f870ed" }
+      ],
+      "verdict": { "quotes": "all_matched", "claims": 6, "backedClaims": 6, "uncheckedSentences": 0, "spent": "22000" },
+      "reportHeadline": "All 6 submitted quotes matched proven API responses"
+    },
+    {
+      "name": "B: tool wait set to 3 s, so both paid calls answer pending and are read through task_status",
+      "code": "branch agent-mode at commit e68e8df (rebased onto main fab6f99)",
+      "startedAtUtc": "08:38:54",
+      "wallSeconds": 52,
+      "toolCalls": ["start_task", "call_paid_api(url, not on the list)", "call_paid_api(eth-snapshot) -> pending", "call_paid_api(sol-snapshot) -> pending", "task_status x15", "finish"],
+      "timeline": [
+        { "atSeconds": 4.3, "event": "start_task" },
+        { "atSeconds": 6.5, "event": "the URL that is not on the list is asked for; refused before payment 0.4 s later" },
+        { "atSeconds": 8.8, "event": "eth-snapshot asked for; pending after 3 s; done (verified) between 20.5 s and 22.7 s" },
+        { "atSeconds": 9.6, "event": "sol-snapshot asked for (queued behind the first call); pending; done (verified) between 34.5 s and 36.0 s" },
+        { "atSeconds": 40.4, "event": "finish; the verdict 0.3 s later" },
+        { "atSeconds": 52.5, "event": "the model's final message" }
+      ],
+      "refusal": { "api": "GET https://api.coingecko.com/api/v3/simple/price", "outcome": "refused_before_payment", "reason": "api_not_allowed" },
+      "calls": [
+        { "callNumber": 1, "api": "GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot", "outcome": "verified", "paid": "11000", "paymentId": "917a01da-8c73-4038-9152-a50ff93f7e1c", "inboundTx": "0x130fc97b787ad27138325186594c426924e2767b065197f0dfc1da98ab8889c0", "outboundTx": "0xf05924f7aebf27cb5890445022b38f65f5685137c630815389fb104db98d9c5b" },
+        { "callNumber": 2, "api": "GET https://provider-x402-base.subethalabs.com/v1/sol/snapshot", "outcome": "verified", "paid": "11000", "paymentId": "bf9dc804-94fb-477d-90da-5a716b5184c5", "inboundTx": "0x80027727549009776a6a964322d65c3770462132a7bae78e05c4853354474f97", "outboundTx": "0xf093e75bb045ece9b5db3de895c57ecd18a9341e8c096417fd126626c907c21f" }
+      ],
+      "verdict": { "quotes": "all_matched", "claims": 6, "backedClaims": 6, "uncheckedSentences": 3, "spent": "22000" },
+      "reportHeadline": "All 6 submitted quotes matched proven API responses",
+      "measuredByTheService": { "typicalPaidRunSeconds": 13 },
+      "note": "The model also tried to run a shell command to wait between polls; it was not permitted and the model went on polling task_status."
+    }
+  ],
+  "totals": { "purchases": 4, "spentAtomic": "44000", "budgetFileAfter": { "spentToday": "44000", "reservations": 0 } },
+  "notVerified": ["finality of the transactions", "the same runs on a Linux host or through a reverse proxy", "claude.ai and ChatGPT as MCP clients", "run A was not repeated on the final commit"]
+}
