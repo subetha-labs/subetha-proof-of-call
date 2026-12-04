@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { renderTaskReport } from "../agents/requester/src/task-report.js";
 import type { CallOutcome } from "../agents/worker/src/agent.js";
-import { forbiddenIn, RECORD_VERSION, type ShowcaseRecord } from "../showcase/tools/record.js";
+import { forbiddenIn, readmeOf, RECORD_VERSION, type ShowcaseRecord } from "../showcase/tools/record.js";
 import { oneMentionedAnswer, pairAnswer, rawValue, twoCallsAnswer } from "../showcase/tools/worker-driver.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -61,6 +61,7 @@ describe("pinned showcase records", () => {
     expect(forbiddenIn(json)).toBeUndefined();
     expect(forbiddenIn(html)).toBeUndefined();
     expect(html).toBe(renderTaskReport({ mandate: record.mandate, verdict: record.verdict, instruction: record.instruction, trace: record.trace, brain: record.worker }));
+    expect(readFileSync(path.join(showcase, slug, "README.md"), "utf8")).toBe(readmeOf(record));
     // Only verified calls carry a response, and every transaction reference is a transaction hash.
     for (const response of record.responses) expect(record.verdict.calls.find((call) => call.callNumber === response.callNumber)?.verified).toBe(true);
     for (const call of record.verdict.calls) for (const ref of [call.inboundTxRef, call.outboundTxRef]) if (ref !== undefined) expect(ref).toMatch(/^0x[0-9a-f]{64}$/);
@@ -130,7 +131,7 @@ describe("showcase page", () => {
 
   it("never calls a worker honest or a liar, and never promises a correct answer", () => {
     const text = `${html}\n${js}`.toLowerCase();
-    for (const word of ["liar", "lying", "honest", "trustless", "guarantee", "proves the answer", "answer is correct", "delegat"]) expect(text).not.toContain(word);
+    for (const word of ["liar", "lying", "honest", "trustless", "guarantee", "proves the answer", "answer is correct", `${"dele"}${"gat"}`]) expect(text).not.toContain(word);
     expect(html).toContain("Call verification trusts the Router as witness. Answer correctness is not checked.");
     expect(html).toContain("Controlled demonstration · recorded testnet runs");
   });

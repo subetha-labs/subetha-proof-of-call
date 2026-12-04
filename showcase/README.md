@@ -92,13 +92,14 @@ The prototype touches only new files. To make it the demo's first screen:
 | `live/src/server.ts` | Serve `showcase.html`/`.css`/`.js`/`showcase-data.js` (decide: showcase becomes `/` and the current run form moves to `/run`, or showcase lives at `/showcase`). Serve each record at `/showcase/<slug>` (JSON) and `/showcase/<slug>/report` (HTML). The page has no inline script or style, so the existing content security policy holds. |
 | `live/public/showcase.html` | Set `data-report-base` to the served record path, `data-fresh-run-href` to the run form, and `data-mcp-origin` to the public origin (or let the server fill it: the script falls back to `window.location.origin` when the attribute is empty). |
 | `live/public/index.html`, `app.js` | Take the masthead, the three marks and the limit sentences; the run form keeps its function. The verified/not-verified result should use the same marks (*Call verified*, *Payment recorded*) and no green. |
-| `agents/requester/src/task-report.ts` | Answer and evidence first, mandate after; the matched literal marked inside the answer text; *Call verified* and *Quote matched* as separate marks; the headline wording from the agent-mode review ("all submitted quotes matched…"), never "every claim is backed"; the demonstrator's note when a record has `annotations`. Then `record.ts render` rewrites the five reports. |
+| `agents/requester/src/task-report.ts` | Answer and evidence first, mandate after; the matched literal marked inside the answer text; *Call verified* and *Quote matched* as separate marks; the headline and the "Not checked" notice stay as they are at `4c0acd8`; the demonstrator's note when a record has `annotations` (a new optional input of the renderer). Then `record.ts render` rewrites the five reports. |
 | `agents/requester/src/report.ts` | The same marks and palette for the single-call report (its `STYLE` is shared). |
 | `live/src/guide.ts` (`/llms.txt`, `/api`) | Name the pinned records with their JSON and report URLs; state "recorded example / fresh run / who is trusted"; add the three boundary experiments. |
 | `live/src/mcp.ts` | The tested prompt on the page asks the agent to request an API outside the mandate first; make sure the tool descriptions make that possible. |
 | `README.md`, `demo/VIDEO-SCRIPT-agent-mode.draft.md` | Descriptor and headline; the beat sheet of `specs/demo-concept.md` section 6. |
 | `tsconfig.json` | Add `showcase/tools` to `include` (the files type-check today when named on the command line). |
 
-The reports in this folder were rendered with the task report as it is on `agent-mode` today, so they still carry
-its headline ("Every claim is backed by a proven API response") where all quotes match. That wording is being
-changed on `agent-mode`; run `record.ts render` after it lands.
+The verdicts in the records were decided again offline (`requester verify-task`, which asks nobody) with the
+requester code of `agent-mode` at `4c0acd8`, after its review fixes; the runs themselves were made with the tools
+one revision earlier. The reports carry that revision's headline ("All N submitted quotes matched proven API
+responses" and its variants) and its "Not checked" notice; the page prints the same headline, word for word.

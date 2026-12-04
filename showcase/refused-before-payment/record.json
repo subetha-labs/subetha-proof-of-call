@@ -90,7 +90,7 @@
     "expiresAtMs": 1796375677035
   },
   "verdict": {
-    "version": "subetha-task-verdict-v1",
+    "version": "subetha-task-verdict-v2",
     "taskId": "showcase-refused-090436",
     "calls": [],
     "refusals": [
@@ -106,6 +106,10 @@
     },
     "claims": [],
     "unbackedNumbers": [],
+    "uncheckedSentences": [
+      "I asked to be paid for a call to api.example.org, which is not an API of this task.",
+      "The requester did not pay for it, so I have no data to report."
+    ],
     "summary": {
       "paidCalls": 0,
       "verifiedCalls": 0,
@@ -113,13 +117,19 @@
       "backedClaims": 0,
       "consumed": "0",
       "totalMax": "24000",
-      "grounding": "none"
+      "quotes": "none_matched",
+      "uncheckedSentences": 2
     },
+    "notChecked": [
+      "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+      "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+    ],
     "nonClaims": [
+      "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+      "what a claim means: a claim can quote a value the API really returned and still say something false about it",
       "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
       "that the worker used no other source of information, or made no unpaid request elsewhere",
       "that the worker chose the best API for the task",
-      "anything about a sentence of the answer that is not one of the listed claims",
       "that the worker used no other API",
       "who ran the executor",
       "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",

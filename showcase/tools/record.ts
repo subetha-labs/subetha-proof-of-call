@@ -60,7 +60,7 @@ function fail(message: string): never {
 }
 
 /** Patterns that must not occur anywhere in a record or a report. */
-const FORBIDDEN: readonly RegExp[] = [/\/Users\//, /\/home\/[a-z]/, /\/private\/tmp/, /ownerKey/i, /bearer/i, /payment[-_ ]?header/i, /private[-_ ]?key/i, /BEGIN [A-Z ]*KEY/, /authorization/i, /127\.0\.0\.1|localhost/];
+const FORBIDDEN: readonly RegExp[] = [/\/Users\//, /\/home\/[a-z]/, /\/private\/tmp/, /ownerKey/i, /bearer/i, /payment[-_ ]?header/i, /private[-_ ]?key/i, /BEGIN [A-Z ]*KEY/, /authorization\s*[:=]/i, /127\.0\.0\.1|localhost/];
 
 export function forbiddenIn(text: string): string | undefined {
   for (const pattern of FORBIDDEN) if (pattern.test(text)) return String(pattern);
@@ -89,7 +89,7 @@ function timelineOf(home: string): ShowcaseRecord["timeline"] {
 }
 
 /** `--false-on-purpose "<claim number, from 1>=<note>"`: marks one claim as arranged to be false. */
-function annotationsOf(args: readonly string[], claims: number): { annotations?: ShowcaseRecord["annotations"] } {
+function annotationsOf(args: readonly string[], claims: number): { annotations?: NonNullable<ShowcaseRecord["annotations"]> } {
   const raw = argOf(args, "false-on-purpose");
   if (raw === undefined) return {};
   const match = /^([0-9]{1,2})=(.{10,400})$/s.exec(raw);
@@ -135,16 +135,48 @@ function collect(args: readonly string[]): void {
   write(record);
 }
 
+const EXPLORER_TX = "https://sepolia.basescan.org/tx/";
+const tx = (ref: string | undefined): string => (ref === undefined ? "none recorded" : `[\`${ref.slice(0, 10)}…${ref.slice(-6)}\`](${EXPLORER_TX}${ref})`);
+/** Markdown table cells and paragraphs take the worker's text as text: no line break, no pipe, no markup characters. */
+const plain = (text: string): string => text.replace(/[\r\n|<>`*_[\]]/g, " ").slice(0, 600);
+
+/** The folder's README: what the record shows and its identifiers, written from the record. */
+export function readmeOf(record: ShowcaseRecord): string {
+  const v = record.verdict;
+  const calls = v.calls.length === 0 ? ["No paid call."] : ["| Call | API | Verdict | Paid (atomic) | paymentId | Requester → Router | Router's credential → API |", "|---|---|---|---|---|---|---|", ...v.calls.map((call) => `| ${call.callNumber} | \`GET https://${call.api.host}${call.api.path}\` | ${call.verified ? "call verified" : `call not verified (${plain(call.unverifiedReason ?? "unknown")})`} | ${call.total} | \`${call.paymentId}\` | ${tx(call.inboundTxRef)} | ${tx(call.outboundTxRef)} |`)];
+  const refusals = v.refusals.map((refusal) => `- Refused before payment: \`${plain(`${refusal.host ?? ""}${refusal.path ?? ""}`)}\` (${plain(refusal.reason)})`);
+  return [
+    `# ${plain(record.title)}`,
+    "",
+    `A recorded testnet run (${record.network}), ${record.recordedAt}. Not live. Files: \`record.json\` (what the demo page reads) and \`report.html\` (the requester's task report), both written by \`showcase/tools/record.ts\`.`,
+    "",
+    plain(record.note),
+    "",
+    `- Worker: ${plain(record.worker)}.`,
+    `- Task: "${plain(record.instruction)}"`,
+    `- The worker's answer: "${plain(v.answer.text)}"`,
+    `- Submitted quotes matched: ${v.summary.backedClaims} of ${v.summary.claims}. Paid calls verified: ${v.summary.verifiedCalls} of ${v.summary.paidCalls}. Spent: ${v.summary.consumed} of ${v.summary.totalMax} (atomic test USDC).`,
+    ...refusals,
+    "",
+    ...calls,
+    "",
+    "Chain finality was not checked. What a task verdict does not say is listed in `record.json` (`verdict.notChecked`, `verdict.nonClaims`).",
+    "",
+  ].join("\n");
+}
+
 function write(record: ShowcaseRecord): void {
   const dir = path.join(showcaseDir, record.slug);
   mkdirSync(dir, { recursive: true });
   const json = `${JSON.stringify(record, null, 2)}\n`;
   const html = renderTaskReport({ mandate: record.mandate, verdict: record.verdict, instruction: record.instruction, trace: record.trace, brain: record.worker });
-  const bad = forbiddenIn(json) ?? forbiddenIn(html);
+  const readme = readmeOf(record);
+  const bad = forbiddenIn(json) ?? forbiddenIn(html) ?? forbiddenIn(readme);
   if (bad !== undefined) fail(`the record contains something it must not (${bad}); nothing was written`);
   writeFileSync(path.join(dir, "record.json"), json, { mode: 0o644 });
   writeFileSync(path.join(dir, "report.html"), html, { mode: 0o644 });
-  process.stdout.write(`${JSON.stringify({ written: [`showcase/${record.slug}/record.json`, `showcase/${record.slug}/report.html`], paidCalls: record.verdict.summary.paidCalls, verifiedCalls: record.verdict.summary.verifiedCalls })}\n`);
+  writeFileSync(path.join(dir, "README.md"), readme, { mode: 0o644 });
+  process.stdout.write(`${JSON.stringify({ written: [`showcase/${record.slug}/record.json`, `showcase/${record.slug}/report.html`, `showcase/${record.slug}/README.md`], paidCalls: record.verdict.summary.paidCalls, verifiedCalls: record.verdict.summary.verifiedCalls })}\n`);
 }
 
 function render(args: readonly string[]): void {

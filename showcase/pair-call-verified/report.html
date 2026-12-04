@@ -30,6 +30,8 @@ a{color:#0b4fbf}
 table{border-collapse:collapse;width:100%}
 .checks td{padding:8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
 .checks .result{text-align:right;width:92px}
+.checks .result.wide{width:170px}
+.badge.none{color:#4a5361;border-color:#8a93a1;background:#eef0f3}
 .facts{margin-top:20px}
 .facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid #e6e9ee}
 .facts td{padding:8px 0;border-top:1px solid #e6e9ee}
@@ -56,7 +58,10 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 .history td{padding:12px 12px 12px 0;border-top:1px solid #e6e9ee;vertical-align:top}
 .trace{font-size:16px;color:#3a4350;margin:0;padding-left:22px}
 .grade{font-size:26px;font-weight:700;margin:0 0 6px}
-.grade.full{color:#1f7a3d}.grade.partial{color:#8a5a00}.grade.none{color:#b42318}
+.grade.all_matched{color:#1f7a3d}.grade.some_matched{color:#8a5a00}.grade.none_matched{color:#b42318}
+.limits{border:2px solid #8a5a00;background:#fdf3dc;border-radius:10px;padding:14px 18px;margin:14px 0}
+.limits p{margin:0 0 6px}.limits ul{margin:0;padding-left:22px}
+.unchecked li{margin:0 0 6px}
 </style>
 </head>
 <body>
@@ -78,21 +83,23 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 </table>
 </div>
 
-<h2>The answer, and what backs it</h2>
+<h2>The answer, and which of its quotes matched</h2>
 <div class="card ok">
-<p class="grade full">Every claim is backed by a proven API response</p>
-<p class="dim">3 of 3 claims backed; 1 of 1 paid call verified.</p>
-<h4>The worker's answer (its own words)</h4>
+<p class="grade all_matched">All 3 submitted quotes matched proven API responses</p>
+<p class="dim">3 of 3 submitted quotes matched; 1 of 1 paid call verified; 0 sentences of the answer with no matched quote.</p>
+<div class="limits"><p><strong>Not checked:</strong></p><ul><li>the answer&#39;s own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all</li><li>what a claim means: a claim can quote a value the API really returned and still say something false about it</li></ul></div>
+<h4>The worker's answer (its own words, not checked as a text)</h4>
 <p class="answer">ETH mark price is 1548.8. The previous day price was 1569.7. The one-day change is -1.33 percent.</p>
-<h4>Claims checked by the requester</h4>
-<table class="claims"><tr><td class="mark"><span class="badge pass">BACKED</span></td><td>ETH mark price is 1548.8<br><span class="dim">Backed by a proven response. Quoted value <code>1548.8</code>, call 1 at <code>data.markPx</code>.</span></td></tr><tr><td class="mark"><span class="badge pass">BACKED</span></td><td>The previous day price was 1569.7<br><span class="dim">Backed by a proven response. Quoted value <code>1569.7</code>, call 1 at <code>data.prevDayPx</code>.</span></td></tr><tr><td class="mark"><span class="badge pass">BACKED</span></td><td>The one-day change is -1.33 percent<br><span class="dim">Backed by a proven response. Quoted value <code>-1.33</code>, call 1 at <code>data.change24h.percent</code>.</span></td></tr></table>
+<h4>Quotes the requester compared with the proven responses</h4>
+<table class="claims"><tr><td class="mark"><span class="badge pass">QUOTE MATCHED</span></td><td>ETH mark price is 1548.8<br><span class="dim">The quote matched a proven response. Quoted value <code>1548.8</code>, call 1 at <code>data.markPx</code>.</span></td></tr><tr><td class="mark"><span class="badge pass">QUOTE MATCHED</span></td><td>The previous day price was 1569.7<br><span class="dim">The quote matched a proven response. Quoted value <code>1569.7</code>, call 1 at <code>data.prevDayPx</code>.</span></td></tr><tr><td class="mark"><span class="badge pass">QUOTE MATCHED</span></td><td>The one-day change is -1.33 percent<br><span class="dim">The quote matched a proven response. Quoted value <code>-1.33</code>, call 1 at <code>data.change24h.percent</code>.</span></td></tr></table>
+
 
 </div>
 
 <h2>API calls the requester paid for</h2>
 <div class="panel">
 <table class="history"><tr><th>Call</th><th>API</th><th>zkTLS verdict</th><th>Paid</th><th>Requester → Router</th><th>Router's credential → API</th></tr><tr><td class="call">1</td><td><code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code><br><span class="dim">proven response: 401 bytes, sha256 ce1a30e6e352f8b9…</span></td><td><span class="badge pass">VERIFIED</span></td><td>0.011 test USDC</td><td><a href="https://sepolia.basescan.org/tx/0x91160111dd248e0ad48c060a414df092c7978a46fb22f58905b22e5a86babe0c"><code>0x91160111…be0c</code></a></td><td><a href="https://sepolia.basescan.org/tx/0x09bc3c6738c1c99c3f33e0861a428996d3ac2ebc6c4daabdb6e71c901391e5b1"><code>0x09bc3c67…e5b1</code></a></td></tr></table>
-<p class="dim">This list comes from the requester's own ledger, not from the worker. Each verdict is the Router's zkTLS check of that call plus the requester's own decryption of the proven response.</p>
+<p class="dim">This list comes from the requester's own ledger, not from the worker. Each verdict is the Router's zkTLS check of that call plus the requester's own decryption of the proven response. The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
 </div>
 
 
@@ -106,9 +113,18 @@ footer{margin-top:40px;color:#5b6472;font-size:15px}
 <h2>What this proves</h2>
 <div class="panel proof">
 <p><strong>Verified call</strong>: the API was called with the payment credential issued for that purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
-<p><strong>Backed claim</strong>: the value the claim quotes is a whole value of the response the requester decrypted for a verified call, and the claim contains it. It shows where the value came from. It does not show that the worker's reasoning or wording is right.</p>
+<p><strong>Matched quote</strong>: the value a claim quotes is a whole value of the JSON response the requester decrypted for a verified call, and the claim's text contains it. It shows where that value came from. It does not show that the claim is true, that the answer's other sentences are true, or that the worker's reasoning is right.</p>
 <p><strong>Complete history</strong>: every call paid through this mandate is listed, whatever the worker says. Requests the worker may have made elsewhere on its own are outside this record.</p>
-<p>These are statements to a requester who trusts the Router. The full list of what a task verdict does not say is saved with it (<code>nonClaims</code>).</p>
+<p>These are statements to a requester who trusts the Router. They do not show who ran a session.</p>
+<p><strong>What a task verdict does not say</strong> (<code>nonClaims</code>, saved with every verdict):</p>
+<ul><li>the answer&#39;s own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all</li><li>what a claim means: a claim can quote a value the API really returned and still say something false about it</li><li>that the worker&#39;s reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call</li><li>that the worker used no other source of information, or made no unpaid request elsewhere</li><li>that the worker chose the best API for the task</li><li>that the worker used no other API</li><li>who ran the executor</li><li>that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)</li><li>isolation of the requester&#39;s keys from a malicious process of the same user on the same host</li><li>that the upstream executed exactly once</li><li>that the worker showed the response to no one</li><li>the name or content of the Provider&#39;s receipt header: the requester checks only that the Router recorded a receipt digest</li><li>chain finality</li><li>anything to a third party who does not trust the Router</li></ul>
+</div>
+
+<h2>Who is who on chain</h2>
+<div class="panel">
+<p class="dim">The addresses of this deployment were not given to the report.</p>
+<p class="dim">The requester signs a transfer authorization (EIP-3009) and a facilitator submits it on chain, often batched through Multicall3. So the explorer&#39;s “From” of the Requester → Router transaction is the facilitator or a relayer contract, not the requester: read the USDC Transfer event inside it (from the requester&#39;s address to the Router&#39;s inbound recipient).</p>
+<p class="dim">The Router&#39;s fee is a flat amount per purchase, set by the Router&#39;s operator; the requester pays it on top of the API&#39;s price.</p>
 </div>
 
 <h2>The worker's own account of its steps</h2><div class="panel"><p class="dim">Written by the worker. Not checked, and not used for any verdict above.</p><ol class="trace"><li>Asking to be paid for a call to the ETH snapshot.</li></ol></div>
