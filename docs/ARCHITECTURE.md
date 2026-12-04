@@ -3,12 +3,69 @@
 Each item is marked **[exists]** (running code before or outside this repository), **[new]** (built during
 the hackathon) or **[planned]** (described, not built yet). The marks are updated as work lands.
 
+## Witness topology (the main flow since 2026-12-04) **[new]**
+
+The zkTLS Verifier listens on loopback, so a verifiable call must run on the Verifier's host. The witness design turns
+that into the product: SubEtha operates one host that runs a Router, a TLS executor and the loopback Verifier as an
+explicitly trusted **witness**. The requester and the worker can be anywhere.
+
+```
+ requester R (anywhere)                witness S: witness.subethalabs.com (SubEtha)          worker W (anywhere)
+ ┌──────────────────────────┐   HTTPS  ┌───────────────────────────────────────────┐        ┌──────────────────────┐
+ │ poc mcp / sponsored R    │────────▶ │ execution gateway  /v1/executions,        │        │ worker service (MCP) │
+ │ mandate, policy check    │          │   execution store, scheduler, executor    │        │ accept_task,         │
+ │ ledger, funding key      │────────▶ │ SubEtha Router  /v1/private/quotes,       │        │ next_action,         │
+ │ verify proof, decrypt    │          │   /purchases, /attest, /record            │        │ supply_result,       │
+ │ hire orchestrator, audit │          │   facts read on loopback only (PR #235)   │        │ get_result           │
+ │ ENS resolver             │          │ Verifier on 127.0.0.1 ◀── executor ──▶ provider    │ identity key = ENS   │
+ └─────┬────────────────────┘          └───────────────────────────────────────────┘        │ address record       │
+       │ Sepolia RPC: ENS records at one pinned block                                        └──────────▲───────────┘
+       └────────────── MCP over HTTPS, always started by R, to the pinned agent-endpoint[mcp] ───────────┘
+```
+
+One hire, in order: R resolves W's name (address, `agent-endpoint[mcp]`, `agent-context`) at one block → W signs its
+acceptance with the resolved key (else nothing is paid) → W asks for one permitted API → R reserves a slot, takes a
+quote, checks it against the mandate, reserves the amount in its ledger, signs the payment → R signs an execution
+request as the purchase's payer → S checks payer, ownership and the final order against the Router's own state, runs
+one TLS session under the Verifier and proves it → R collects the bundle, has the Router attest it, verifies the proof
+and decrypts the exact attested bytes → R supplies the verified response to W → W returns a signed answer → R checks the
+signature, matches quotes and writes the verdict. `audit_task` re-derives every check from the saved evidence offline.
+
+Deployed on the existing demo host (owner decision D1, branch A): the witness Router is a separate instance with its
+own keys and journal; the gateway shares one proof scheduler with the live demo (one proof at a time); the worker
+service runs as its own low-privilege user behind `/worker/mcp`. `GET /v1/witness` publishes the Router recipient, the
+executor's sha256, the catalogue, the limits, the retention and the disclosures.
+
+### Who sees and holds what
+
+| Party | Holds | Sees | Trusted for |
+|---|---|---|---|
+| Requester R | Funding key, per-order decryption secret, mandate, ledger, hire records | Task, approved request, its own decrypted response, worker answer | — (it is the party the record is for) |
+| SubEtha Router | Its outbound payment key and balance, purchase state | Quotes and payment metadata | Issuing one credential per paid quote; attesting the bundle |
+| SubEtha executor | One upstream payment credential per call, TLS client state | **The full request and response in plaintext** | Running the session it was asked for, once; removing plaintext afterwards (operational, not cryptographic) |
+| SubEtha Verifier | Its view of the session | The full GET request **including its payment header**, the status line and receipt header; **not** the response body | Witnessing that this session, with this credential, reached the named API and got 200 |
+| SubEtha network path (proxy mode) | — | Encrypted traffic to the provider | Not being an attacker colluding against the session |
+| Worker W | Its identity key, a per-task secret, a model credential if it uses a model | The task, the permitted API names, the verified responses R chooses to return | Nothing: its answer is untrusted text; only its signatures are checked |
+| Provider | TLS server keys | Request, payment credential, response | Its own answer |
+
+R's keys never leave R; W receives none of R's keys, no payment credential and no Verifier address. SubEtha runs the witness and the demonstration worker, and on `/hire` also the sponsored requester;
+this common operator is disclosed on `/hire` and in the README.
+
+Limits of this topology, in short: the record is a statement to a requester who trusts SubEtha as the witness (and, in
+proxy mode, its provider-facing network path), not a portable or trustless proof; SubEtha's executor sees every
+request and response in plaintext; the ENS signature says only that the key the name resolved to when hired accepted
+the task and signed the answer, not who runs the agent or that the answer is correct; one session per purchase and
+plaintext removal are operational promises, not cryptographic guarantees; a paid call can end without a proof and is
+not refunded. The full claims and non-claims are in the README section "What the requester's record establishes, and
+what it does not".
+
 ## Roles
 
 | Role | What it does | Holds |
 |---|---|---|
 | **Agent A** (requester) | Defines the task, the APIs that may be used and the budget. Funds the purchases. Checks the evidence afterwards. Can be your own agent through the requester MCP server (`agents/requester-mcp/`), the role CLI, or the public demo service. | Its own wallet key. Never shares it. |
-| **Agent B** (worker) | Does the task. In agent mode a model decides which mandated API it needs. The worker's process runs the API call as the TLS client under the Router's Verifier, produces the proof bundle, and returns it with the answer. It does not call the Router API and does not pay. | No key of A. It receives one payment header (a bearer) for one call, and sees the API request and response (it has to, to do the work). |
+| **Agent B** (worker) | Does the task. In agent mode a model decides which mandated API it needs. In the local flow the worker's process runs the API call as the TLS client under the Router's Verifier and returns the proof bundle; in the witness flow it only names the API and receives the verified response from A. It does not call the Router API and does not pay. | No key of A. Local flow: one payment header (a bearer) for one call. Witness flow: no payment credential at all; its own identity key, whose address is its ENS name's address record. |
+| **SubEtha witness** (witness flow) | Runs the TLS session for A's paid purchase on SubEtha's executor, under the Verifier, once per purchase, and returns the encrypted proof bundle. | One upstream credential per call; sees request and response in plaintext. |
 | **SubEtha Router** | Reads the upstream price with an unpaid request, quotes upstream price plus fee, takes A's payment, and issues one payment credential the upstream accepts. In the zkTLS private purchase used here it does not call the upstream API itself; it runs the Verifier. | Its own outbound signing key and balance. |
 | **SubEtha Coordinator** | For zUSDC payments: prepares a receiving address per order, binds the order to the buyer's signed authorization, confirms the payment from the mined receipt. Sends no transaction. | The provider's POS key. |
 | **Settle facilitator** (x402 sense) | Broadcasts the buyer's signed authorization and pays the gas. | A broadcaster key. |
@@ -53,10 +110,11 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
 |---|---|---|
 | A's payment happened | Chain (the inbound transaction) | Chain |
 | The provider was paid | Chain (the outbound transaction, payer = Router) and the provider's receipt header | Chain; the receipt is the provider's claim |
-| The named API was called with the paid credential and answered 200 | The Router's zkTLS check of the session B ran (host, path, method, issued payment header, status, receipt) | The Router as the witness; with the relay (proxy) mode also the Router-to-provider network path |
+| The named API was called with the paid credential and answered 200 | The zkTLS check of the session B ran (local flow) or SubEtha's executor ran (witness flow) (host, path, method, issued payment header, status, receipt) | The Router as the witness; with the relay (proxy) mode also the Router-to-provider network path |
 | What the API answered | B, or A itself if the response is encrypted to A's key | The zkTLS proof binds the delivered ciphertext to the session |
 | Which submitted claim quotes match whole values in verified API responses (not how the answer was produced) | A compares each quoted value with the JSON response it decrypted for a verified call (whole values only) | A's own check |
 | Which calls were paid | A's own ledger, not B's account | A's own record |
+| Which agent accepted the task and signed the answer (witness flow) | B's signatures checked against the address its ENS name resolved to at the pinned block | ENS at that block; says nothing about who owns the name or ran the session |
 
 - zkTLS private purchase in the Router: **[exists]**, verified on testnets in MPC and proxy modes, with
   limits (response body up to 704 bytes, TLS 1.2, third-party APIs GET only). This project's runs use proxy mode.
@@ -72,11 +130,14 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
 | Requester MCP server (your own agent hires a subagent) | The subagent's model | The subagent's worker process, on the requester's host |
 | Public demo, `/run` | The visitor picks a scenario | A worker process on the demo host |
 | Public demo, `/mcp` (your agent as the worker) | The visitor's model, remotely | A worker process on the demo host, on the agent's behalf |
+| Witness flow: toolkit `poc` or `/hire` (requester and worker anywhere) | The worker's model, remotely, by naming a permitted API | SubEtha's executor on the witness host, for the requester's purchase **[new]** |
 
-The Verifier listens on loopback, so a verifiable call always runs on the host of the Router; an agent on another
-machine can only ask for one. **[exists]** constraint; exposing the Verifier is **[planned]**, not built.
+The Verifier listens on loopback, so a verifiable call always runs on the Verifier's host. **[exists]** constraint. The
+witness flow keeps it and runs every call on SubEtha's executor instead of in a worker process; exposing the Verifier
+off-host is not planned for this submission.
 
 ## Limits
 
 The claims and their limits are stated once, in the README section "What the requester's record establishes, and
-what it does not", and in every verdict (`nonClaims`). Everything runs on testnets.
+what it does not". Verdicts carry the local flow's `nonClaims` list; the witness-specific disclosures are printed in full on
+`/hire` and in the README; the toolkit's README carries a shorter, partial trust statement. Everything runs on testnets.

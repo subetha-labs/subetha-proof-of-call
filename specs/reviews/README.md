@@ -31,18 +31,46 @@ blocks the step; "should" is follow-up.
 | 16 | Requester-side MCP server (your own agent hires a subagent) | `requester-review1(-prompt).md` | REVISE | 5 / 3 | All 8 applied |
 | 17 | Requester-side MCP server after fixes | `requester-review2(-prompt).md` | REVISE | 1 / 2 | All 3 applied |
 | 18 | Requester-side MCP server, last round | `requester-review3(-prompt).md` | APPROVE | 0 / 0 | Merged (pull request #3) |
-
 | 19 | Witness (design c): requirements, design and tasks, draft v1 (no code) | `witness-spec-review1(-prompt).md` | REVISE | 7 / 13 | All 20 applied in v1.1 of `../witness-*.md` (fail-closed final order, ownership kept by the facts read, seq state machine, executor fencing, discriminated proof check, mapped-address SSRF guard, idempotency before admission, schedule recount) |
 | 20 | Witness specs v1.1, re-review | `witness-spec-review2(-prompt).md` | REVISE | 7 / 3 (round 1: 5 must and 9 should resolved, the rest partly) | All 10 applied in v1.2 (containment before spawn, admission as one transaction, re-POST after `execution_not_found`, purchase recovery per write boundary, seq lookup first, worker restart continuation, Router attested digest in both modes, slot binding, schedule). v1.2 not reviewed again; its first check is the T1 review |
 | 21 | Witness task T1: answers to C1–C9 (Router, lab, demo host) and the full specs | `witness-spec-review3(-prompt).md` | REVISE | 6 / 4 (C1, C3, C4, C6, C7, C8 ok) | All 10 applied in v1.3 (local hand-off input persisted, final order re-acquired before every session, atomic finalize, recovered proofs through the scheduler, completed formats, D2-B needs a requirements decision, lock takeover after the containment check, D1-B containment, schedule, body-free lab logs). Not re-reviewed; next check is T1 part 2 |
 | 22 | Witness task T1 part 2: frozen formats in `packages/protocol/src/witness.ts` and their test vectors | `witness-t1b-review(-prompt).md` | REVISE | 1 / 1 (+1 nit) | All applied (surrogate-safe supplied text, final-order size guard for escaped headers, EIP-55 wording and test); recorded in `../witness-design.md` 14.2 and 16. Not re-reviewed |
+| 23 | Witness gateway (T2a–T2c, T3a): HTTP surface, store, executor runner, scheduler, Router facts adapter | `witness-gateway-review.md` | REVISE | 3 / 1 | All applied (scheduler fenced after a cleanup failure, uncertain durability fails closed, tickets tracked apart from records, tombstoned bundles reconciled) |
+| 24 | Witness gateway, round-1 fixes and the final T3b facts read | `witness-gateway-review2.md` | REVISE | 2 / 1 | All applied with regression tests (fence re-checked before a dispatched job, fatal state checked after every await, leftover bundles of failed records reconciled); not re-reviewed |
+| 25 | Requester transport, staged finalize, ledger events, proof check (T4a–T4c) | `witness-requester-review1(-prompt).md` | REVISE | 3 / 5 | All applied (Router binding before every witness decryption, no witness-to-local downgrade, unrelated deletion restored, terminal refusals kept, verify lock, bounded bodies) |
+| 26 | Requester transport after fixes | `witness-requester-review2(-prompt).md` | REVISE | 0 / 3 | All applied (GET before re-POST on recovery, crash-boundary tests, no re-sign on unexpected statuses) |
+| 27 | Hire orchestrator and read-only audit (T6) | `witness-requester-t6-review1(-prompt).md` | REVISE | 6 / 2 | All applied (pending seqs resumed before polling, audit derives validity from evidence, full Router predicate, quotes on fresh plaintext, supplied digests recomputed, call number asserted under the lock) |
+| 28 | Hire orchestrator and audit after fixes | `witness-requester-t6-review2(-prompt).md` | REVISE | 4 / 2 | All applied (missing supplied text, expired acceptance refused before spending, missing proof check reported, verdict identity checked); not re-reviewed |
+| 29 | Worker and ENS lane (T5a–T5c): ENS resolver, guarded fetch, signatures, worker service | `witness-worker-review(-prompt).md` | REVISE | 5 / 2 | All applied (invalid status no longer crashes the requester, exclusive stale-lock takeover, timers for recovered tasks, timeout stops the model loop, unbounded CLI model refused, no-call label kept, unrelated deletion restored) |
+| 30 | Worker and ENS lane after fixes | `witness-worker-review2(-prompt).md` | REVISE | 1 / 0 (round 1: all 7 resolved) | Applied (an HTTP 101 upgrade or early close rejects instead of hanging, with a real TLS test); not re-reviewed |
+| 31 | Witness deployment preparation: shared scheduler binding, gateway mount, systemd, Caddy, rollout runbook | `witness-deploy-review(-prompt).md` | REVISE | 4 / 1 | All applied (containment with the runtime, failed start opens nothing, strict worker path allowlist, Router restart only after draining purchases, binary size units) |
+| 32 | Witness deployment after fixes | `witness-deploy-review2.md` | REVISE | 2 / 0 | Applied (a fence after reservation stops new payments; Router restart only after an applied admission pause); not re-reviewed |
+| 33 | Requester toolkit `poc` (T4d) and lane U items | `witness-toolkit-review(-prompt).md` | REVISE | 3 / 4 | All 7 applied (no token echoed in errors, binary hash checked before every run, trusted Router recipient enforced before the key is read, bounded catalogue read, audit answer path, platform check, secret files read from one descriptor) |
+| 34 | Requester toolkit, readback | `witness-toolkit-review2(-prompt).md` | APPROVE WITH CHANGES | 0 / 4 | All applied (binary check/use guarantee narrowed in writing, FIFO refused, key not read at startup, audit-path tests) |
+| 35 | ENS hire path: lane W plugged into lane R | `witness-ens-hire-review(-prompt).md` | REVISE | 2 / 0 | Both applied (snapshot chosen under the hire lock, ENS configuration checked before the budget lock) |
+| 36 | ENS hire path after fixes | `witness-ens-hire-review2(-prompt).md` | APPROVE | 0 / 0 | — |
+| 37 | ENS hire wired into `poc mcp` | `witness-ens-seam-review(-prompt).md` | REVISE (no verdict line; must findings) | 2 / 1 | All applied (ENS hires stop on shutdown, `resolve_worker` results pass the secret guard, shared quote pacing) |
+| 38 | ENS seam after fixes | `witness-ens-seam-review2(-prompt).md` | REVISE (no verdict line; must finding) | 1 / 1 | Both applied (a stop before or during pacing plans nothing; tests for the stop points); not re-reviewed |
+| 39 | Walletless `/hire` page (T8) | `witness-hire-page-review(-prompt).md`, disposition in `witness-hire-page-review-disposition.md` | REVISE | 4 / 3 | All applied (uncertain payments feed the pause, no-call contrast rendered, commitments not shown as spending, snapshot shown, refresh stampede, failure tests) |
+| 40 | `/hire` page after fixes | `witness-hire-page-review2(-prompt).md` | REVISE | 2 / 0 | Both applied (Router-confirmed paid calls only, terminal states for recovered hires); not re-reviewed |
+| 41 | T7 catalogue fix found in the first real remote hire | `../../evidence/witness-t7-20261204T174746Z-review.md` | REVISE, then APPROVE | 2 findings (medium, low) / then 0 | Both applied, approved on re-review |
+| 42 | Submission documentation for the witness, toolkit and ENS work (T9) | `witness-docs-review(-prompt).md` | REVISE | 5 / 3 | All applied (limits stated where claims are made, verdict `nonClaims` described accurately, ENS wording narrowed to the signature's scope, worker key wording, `/hire` marked as being deployed, vendored client excluded from "new", index table, shorter first screen) |
+| 43 | Submission documentation after fixes | `witness-docs-review2(-prompt).md` | REVISE | 1 / 2 (round 1: 6 resolved, 2 partly) | All applied (first way in says `/hire` is being deployed and points to the recorded run; toolkit statement called partial; worker key parentheticals removed); not re-reviewed |
 
-Rounds 14 to 18 reviewed work in pull requests #2 and #3, both merged on 2026-12-04. Rounds 19 to 22 took place on
-2026-12-05 on branch `task/witness-c`.
+Rounds 14 to 18 reviewed work in pull requests #2 and #3, both merged on 2026-12-04. Rounds 19 to 43 took place on
+2026-12-04 and 2026-12-05 (JST) on branch `task/witness-c`, the lane branches and `task/witness-integration`. The Router
+side of the witness work (the facts read, Router pull request #235: request changes, then approve) and of the zkTLS
+source publication (#236: approve with changes, then readback approve with changes) are recorded in the Router
+repository (`docs/witness-facts.md`, `docs/zktls-public-import.md`).
 
 In numbers: 14 review rounds on this repository's requirements, design and code (plus four on the video material and
 one demo consultation); two ended in APPROVE and two in APPROVE WITH CHANGES; the rounds with counted findings
 (all but round 1) raised 28 must and 45 should findings, all applied; and two blind outside-judge tests.
+
+The witness work added rounds 19 to 41: 22 rounds on its specs and code (rounds 19–40) raised 65 must and 51 should
+findings, all applied (none declined; where a lane's budget allowed one re-review, the last fixes were not reviewed
+again, as each row says); one ended in APPROVE (36) and one in APPROVE WITH CHANGES (34); round 41 (two findings) ended
+in APPROVE. The documentation rounds 42–43 raised 6 must and 5 should findings, all applied.
 
 ## The Router side
 

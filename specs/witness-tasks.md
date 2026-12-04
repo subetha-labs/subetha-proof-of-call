@@ -112,3 +112,52 @@ demo host's witness Router before that branch is merged (needed by T7; ask when 
   interfaces) and `tests/witness-protocol.test.ts` (frozen vectors); stricter readings in design 14.2. `npm run types`
   and `npm test` pass. Independent review round 4 (`reviews/witness-t1b-review.md`): REVISE, 1 must, 1 should, 1 nit,
   all applied; not re-reviewed. The D2 question to the owner remains.
+- **Owner decisions** (recorded here from the commits and the deployed state): D1 branch A (demo host, DNS
+  `witness.subethalabs.com`); D2 — the requester verifies proofs itself with a `delivery` binary built from source,
+  after the pre-existing source was published in the Router's `zktls/` (Router pull request #236, merged 2026-12-04);
+  no prebuilt release asset; D3 — `research.subetha-agents.eth` on Sepolia ENSv2 (`ens-registration.md`); D4 — no npm
+  publication for now (build from this repository). D2-B was not built.
+- **T2a–T2c, T3a (lane I)**, `d390a19`, review fixes `5910d7d`, `3e38628`: execution gateway (`POST`/`GET
+  /v1/executions`, `GET /v1/witness`, slots), execution store with the purchase latch, owner lock and recovery,
+  executor runner with containment, shared FIFO scheduler, Router facts adapter. Review rounds 23–24
+  (`reviews/witness-gateway-review*.md`): REVISE 3/1, then REVISE 2/1; all applied, the second round's fixes not
+  re-reviewed.
+- **T3b (lane I, Router repository)**: subetha-labs/subetha-router#235 (`task/witness-facts`): payer recorded on the
+  private settle row, loopback facts-only listener returning `finalOrderB64` after checking it; Router review: request
+  changes, then approve; merged on 2026-12-04. The witness Router runs Router `9f111c3`.
+- **T4a0**, `18e5924`: `viem` 2.58.10 pinned.
+- **T4a–T4c (lane R)**, `143a5f4`: `ExecutionTransport` (local hand-off kept, witness client), staged finalize with
+  `finalOrderSha256`, `call_execution` events, durable execution request and the 6.1 resume table, `ProofCheck` with the
+  requester mode and a router-mode seam (D2-B not built). Rounds 25–26: REVISE 3/5, then REVISE 0/3; all applied.
+- **T5a–T5c (lane W)**, `f5281b9`: ENS resolver (pinned block, hash re-check, CCIP-Read off), safe fetch with address
+  normalization and a pinned TLS transport, acceptance and answer signatures, the worker service. Rounds 29–30: REVISE
+  5/2, then REVISE 1/0; all applied, the last not re-reviewed.
+- **T6 (lane R)**, `085db88`: hire orchestrator with the seq state machine and resume, read-only audit, MCP
+  `hire_worker` alias and `audit_task`. Rounds 27–28: REVISE 6/2, then REVISE 4/2; all applied, the last not
+  re-reviewed.
+- **T4d (lane R) and lane U items**, `24d5312`: requester toolkit `@subetha/proof-of-call` (`poc setup`, `poc mcp`,
+  `poc audit`; not published), vendored MIT Router client with its source commit, catalogue client, `delivery` built
+  from public source with sha256 and capability checks. Rounds 33–34: REVISE 3/4, then APPROVE WITH CHANGES 0/4; all
+  applied.
+- **Integration**: lanes merged into `task/witness-integration` (`bda7f3c`, `d52994c`, `01cb777`); deployment
+  preparation `21d30bf` (shared scheduler binding, systemd units, Caddy site, rollout runbook; rounds 31–32: REVISE 4/1,
+  then REVISE 2/0, all applied); ENS hire path `e15cbff` + `5bb3a71` (rounds 35–36: REVISE 2/0, then APPROVE); ENS seam
+  in `poc mcp` `4502e11` + `ec29635` + `3089e70` (rounds 37–38: 2/1, then 1/1, all applied, last not re-reviewed).
+- **T2c real run and rollout steps 0–5** on the demo host (2026-12-04), runbook corrections `21f33ec`/`8e393f1`, and
+  the requester fix for the gateway's `202` admission answer (`a50ed6d`). Measured on c7g.xlarge: admission to
+  `bundle_ready` about 9 s; after a SIGKILL during proving, recovery re-proved from the saved session output and ended
+  `bundle_ready` about 16 s after admission (`live/DEPLOY.md`).
+- **T7 ★**, `57274d1`, 2026-12-04 17:38–17:47 UTC: rollout steps 6–8 (worker service as its own user behind
+  `/worker/mcp`, Caddy site, admission on for the public slot principal); then the first real remote hire from the
+  owner's laptop through `https://witness.subethalabs.com` to `research.subetha-agents.eth`: acceptance and answer
+  signatures valid, 2 of 2 paid calls verified, 5 of 5 quotes backed, `audit_task` 0 disagreements, 0.013 test USDC
+  spent (`evidence/witness-t7-20261204T174746Z.md`). Bug found and fixed on the way (catalogue shape; `poc setup` now
+  refuses an unusable catalogue); review round 41: REVISE, then APPROVE. This run is the positive path only; the
+  failure cases of the tests named for T7 (AT-1 refusal, AT-7 wrong key, AT-9 worker gone) are not recorded here.
+- **T8 (lane U)**, `5556c9e`, integrated `d144566`: walletless `/hire` (sponsored requester through `hireEns` and the
+  witness transport, sponsor allowlist, crash recovery without resuming, disclosures, labelled no-call contrast; off
+  by default, `HIRE_ENABLED=0`). Rounds 39–40: REVISE 4/3, then REVISE 2/0; all applied, the last not re-reviewed.
+- **T9 (lane U, docs)**: README, `docs/SUBMISSION.md` (with the ENS write-up), `docs/HACKATHON.md`,
+  `docs/ARCHITECTURE.md`, `docs/AI-USAGE.md`, this record and `reviews/README.md` rows 23–43. Independent docs review
+  (`reviews/witness-docs-review*.md`): REVISE 5/3, then REVISE 1/2; all applied, the last not re-reviewed. `/hire` is
+  described as being deployed until a public `/hire` run is recorded.
