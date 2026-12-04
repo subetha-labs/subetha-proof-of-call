@@ -93,3 +93,8 @@ node -e '
   process.stdout.write(JSON.stringify({ trust: process.argv[2], api: process.argv[3], call1: strip(read("verdict-call-1.json")), call2: strip(read("verdict-call-2.json")), ledger: read("ledger-summary.json") }, null, 2) + "\n");
 ' "$run" "$DEMO_TRUST" "GET https://${DEMO_API_HOST}${DEMO_API_PATH}" > "$out"
 echo "evidence written: ${out#$repo/}" >&2
+
+# The same run as one page for people: mandate, budget, one card per call (open it in a browser).
+report="${out%.json}.html"
+requester report --out "$report" > /dev/null
+echo "report written: ${report#$repo/}" >&2

@@ -2,6 +2,8 @@
 
 Records of real runs: transaction hashes with explorer links, the verdict of each call (Router checks, local decryption result, settlement references, the three amounts, the non-claims) and the requester's budget ledger. No payment header values, no private keys, no ownerKey, no order preimages, no local paths.
 
+**To read a run as a page rather than as JSON**, open [`report-testnet-full-20261204.html`](report-testnet-full-20261204.html) in a browser: the mandate, the budget, and one card per call (refused before payment, verified, not verified) with each check and the transaction links. It is generated from `testnet-full-20261204T040842Z.json` and nothing else (`npm run requester -- report --evidence evidence/<file>.json --out <file>.html` renders any launcher evidence file; a test checks that the committed page matches). The launcher now writes such a page next to every evidence file.
+
 A file named `synthetic-*` comes from a run with the lab fixture CA and no funds; `testnet-*` from a run with public PKI on Base Sepolia.
 
 The order ids in the files below were derived with the domain tag in use at the time of those runs (`subetha-delegation-v1`); the tag is now `subetha-proof-of-call-v1`.

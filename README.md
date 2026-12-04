@@ -4,6 +4,8 @@
 
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work).
 
+**See a real run:** [evidence/report-testnet-full-20261204.html](evidence/report-testnet-full-20261204.html) is the requester's report of one testnet run — a call refused before payment, a verified call, and a worker that reported without calling the API. Download it and open it in a browser (one static file), or render it yourself: `npm run requester -- report --evidence evidence/testnet-full-20261204T040842Z.json --out report.html`.
+
 ## The idea in one paragraph
 
 Agent **A** (the requester) asks agent **B** (the worker) to do a job using a specific paid API. A writes a **mandate**: the allowed API (host, path, method), a per-call cap, a total cap, a call count and an expiry. For each call, A asks the **SubEtha Router** for a quote, checks it against the mandate, and only then signs the payment to the Router with its own key. The Router pays nothing upstream itself: it issues one payment credential for the API and starts a zkTLS **Verifier**. A hands B that credential and the Verifier address. B makes the API call *under the Verifier* and returns a proof bundle with its report. A then asks the Router for the verdict and decrypts the proven response with its own key. **A's keys never go to B, and nothing B says is an input to A's verdict.**

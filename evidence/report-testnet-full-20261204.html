@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proof of Call report · demo-040815</title>
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:#f6f7f9;color:#14181f;font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:40px 28px 72px}
+h1{font-size:40px;line-height:1.15;margin:0 0 8px;letter-spacing:-.01em}
+h2{font-size:26px;margin:48px 0 16px}
+h3{font-size:26px;line-height:1.25;margin:4px 0 12px}
+h4{font-size:16px;text-transform:uppercase;letter-spacing:.06em;color:#4a5361;margin:20px 0 8px}
+p{margin:0 0 12px}
+code{font:0.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#eceff3;padding:1px 6px;border-radius:4px;overflow-wrap:anywhere}
+a{color:#0b4fbf}
+.sub{font-size:20px;color:#3a4350;margin:0}
+.dim{color:#5b6472;font-size:.9em}
+.panel,.card{background:#fff;border:1px solid #d9dee6;border-radius:12px;padding:24px 28px;margin:0 0 20px}
+.card{border-left-width:8px}
+.card.ok{border-left-color:#1f7a3d}
+.card.bad{border-left-color:#b42318}
+.card.refused{border-left-color:#8a5a00}
+.card.pending{border-left-color:#5b6472}
+.kicker{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:#4a5361;margin:0}
+.ok .state{color:#1f7a3d}.bad .state{color:#b42318}.refused .state{color:#8a5a00}.pending .state{color:#3a4350}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:8px 32px}
+table{border-collapse:collapse;width:100%}
+.checks td{padding:8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.checks .result{text-align:right;width:92px}
+.facts{margin-top:20px}
+.facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid #e6e9ee}
+.facts td{padding:8px 0;border-top:1px solid #e6e9ee}
+.badge{display:inline-block;font-size:14px;font-weight:700;letter-spacing:.05em;padding:2px 10px;border-radius:999px;border:2px solid}
+.badge.pass{color:#1f7a3d;border-color:#1f7a3d;background:#eaf6ee}
+.badge.fail{color:#b42318;border-color:#b42318;background:#fdecea}
+.meter{margin:0 0 18px}
+.meter-head{display:flex;justify-content:space-between;gap:16px;font-weight:600;margin-bottom:6px}
+.track{height:18px;background:#e6e9ee;border-radius:9px;overflow:hidden}
+.fill{height:100%}.fill.spend{background:#0b4fbf}.fill.good{background:#1f7a3d}
+.proof{border-left:8px solid #0b4fbf}
+.timeline td{padding:8px 12px 8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.timeline .time{white-space:nowrap;font-variant-numeric:tabular-nums}
+.call{font-weight:600;white-space:nowrap}
+ul{margin:0;padding-left:22px}
+footer{margin-top:40px;color:#5b6472;font-size:15px}
+@media (max-width:760px){body{font-size:16px}h1{font-size:30px}h3{font-size:22px}.cols{grid-template-columns:1fr}.facts th{width:auto;display:block;border-top:1px solid #e6e9ee;padding-bottom:0}.facts td{display:block;border-top:0}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Proof of Call report</h1>
+<p class="sub">A requester agent hired a worker agent, named the paid API it must use and set a budget. This is what happened, task <code>demo-040815</code>.</p>
+</header>
+
+<h2>Budget</h2>
+<div class="panel">
+<div class="meter"><div class="meter-head"><span>Spent against the total cap</span><span>0.004 test USDC <span class="dim">(4000 atomic)</span> of 0.006 test USDC <span class="dim">(6000 atomic)</span></span></div><div class="track"><div class="fill spend" style="width:66.6%"></div></div></div>
+<div class="meter"><div class="meter-head"><span>Calls that were verified</span><span>1 verified of 2 paid calls <span class="dim">(the mandate allows 3)</span></span></div><div class="track"><div class="fill good" style="width:50.0%"></div></div></div>
+<p class="dim">1 call was refused before any payment and cost nothing.</p>
+</div>
+
+<h2>The mandate</h2>
+<div class="panel">
+<p>The worker may be paid for calls to this API only:</p>
+<ul><li><code>GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello</code></li></ul>
+<table class="facts">
+
+<tr><th scope="row">At most in total</th><td>0.006 test USDC <span class="dim">(6000 atomic)</span></td></tr>
+<tr><th scope="row">At most this many calls</th><td>3</td></tr>
+
+
+</table>
+<p class="dim">The mandate stays with the requester. The worker never holds the requester's keys.</p>
+</div>
+
+<h2>What happened</h2>
+<section class="card refused">
+<p class="kicker">Before any call</p>
+<h3><span class="state">Refused before any payment</span></h3>
+<p>The API is not the one named in the mandate. <span class="dim">Recorded reason: <code>api_not_allowed</code></span></p>
+<p>The requester signed nothing and no funds moved.</p>
+</section>
+<section class="card ok">
+<p class="kicker">Call 1</p>
+<h3><span class="state">Verified</span>: the worker called the API you named</h3>
+<p>The Router's zkTLS Verifier witnessed the call, and the requester decrypted the proven response with its own key. Nothing the worker said was used to reach this verdict.</p>
+<div class="cols">
+<div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks"><tr><td>The Router reports the purchase as delivered <span class="dim">status <code>delivered_private</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The request is the one the requester approved and paid for</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>Host, port and path are the API named in the mandate</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The request line is the expected <code>GET</code> of that path</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The API answered <code>200 OK</code></td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The Router recorded the Provider's payment receipt</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The delivery proof was accepted</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The TLS mode is one the mandate accepts <span class="dim">mode <code>proxy</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
+<div><h4>Checked by the requester itself</h4><table class="checks"><tr><td>The proof bundle was verified before decryption</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The requester decrypted the response with its own key</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>The worker's report points at the proven response <span class="dim">informational</span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
+</div>
+<table class="facts">
+<tr><th scope="row">Paid for this call</th><td>0.002 test USDC <span class="dim">(2000 atomic)</span>: 0.001 test USDC <span class="dim">(1000 atomic)</span> for the API, 0.001 test USDC <span class="dim">(1000 atomic)</span> Router fee</td></tr>
+<tr><th scope="row">Payment id</th><td><code>09b26563-ec2d-4124-b88d-16970355065c</code></td></tr>
+<tr><th scope="row">Requester → Router</th><td><a href="https://sepolia.basescan.org/tx/0x30d67bde304a4ffff6f6537cc600419bcb4c8cb9a9ed72b07f7d84f4cb7d85cb" rel="noopener noreferrer"><code>0x30d67bde…85cb</code></a></td></tr>
+<tr><th scope="row">Router's credential → API</th><td><a href="https://sepolia.basescan.org/tx/0xc174ed85fae23803a64a008302cb1cb5e3dbbe650651d00e19bab00820c5ebd8" rel="noopener noreferrer"><code>0xc174ed85…ebd8</code></a></td></tr>
+<tr><th scope="row">Proven response</th><td>326 bytes, sha256 <code>6dd2560f12aecee0d54a7514da2025a625a66f8118df8e7caa4740c1f4547b9d</code></td></tr>
+</table>
+</section>
+<section class="card bad">
+<p class="kicker">Call 2</p>
+<h3><span class="state">Not verified</span></h3>
+<p>The worker returned no proof bundle, so nothing shows that the API was called. <span class="dim">Recorded reason: <code>no_bundle</code></span></p><p>The payment to the Router was already made, so 0.002 test USDC <span class="dim">(2000 atomic)</span> stays counted against the budget.</p>
+<div class="cols">
+<div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks"><tr><td>The Router reports the purchase as delivered <span class="dim">status <code>awaiting_session</code></span></td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The request is the one the requester approved and paid for</td><td class="result"><span class="badge pass">PASS</span></td></tr><tr><td>Host, port and path are the API named in the mandate</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The request line is the expected <code>GET</code> of that path</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The API answered <code>200 OK</code></td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The Router recorded the Provider's payment receipt</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The delivery proof was accepted</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The TLS mode is one the mandate accepts <span class="dim">mode <code>proxy</code></span></td><td class="result"><span class="badge pass">PASS</span></td></tr></table></div>
+<div><h4>Checked by the requester itself</h4><table class="checks"><tr><td>The requester had no proven response to decrypt.</td><td class="result"><span class="badge fail">FAIL</span></td></tr><tr><td>The worker's report points at the proven response <span class="dim">informational</span></td><td class="result"><span class="badge fail">FAIL</span></td></tr></table></div>
+</div>
+<table class="facts">
+<tr><th scope="row">Counted against the budget</th><td>0.002 test USDC <span class="dim">(2000 atomic)</span>: 0.001 test USDC <span class="dim">(1000 atomic)</span> for the API, 0.001 test USDC <span class="dim">(1000 atomic)</span> Router fee</td></tr>
+<tr><th scope="row">Payment id</th><td><code>0808d343-1cd6-4001-868e-0b0edf6ff0cb</code></td></tr>
+<tr><th scope="row">Requester → Router</th><td><a href="https://sepolia.basescan.org/tx/0xf509c8aecdc5a9a6e059512e4f1137be835a74f1e0c89925b8184497843bee6d" rel="noopener noreferrer"><code>0xf509c8ae…ee6d</code></a></td></tr>
+<tr><th scope="row">Router's credential → API</th><td><span class="dim">none</span></td></tr>
+
+</table>
+</section>
+
+<h2>What this proves</h2>
+<div class="panel proof">
+<p><strong>Verified</strong> means: the API named in the mandate (host, path, method) was called with the payment credential issued for this purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
+<p>It is a statement about the call, made to a requester who trusts the Router. The full list of what a verdict does not say is saved with every verdict (<code>nonClaims</code>).</p>
+</div>
+
+<h2>Timeline</h2>
+<div class="panel">
+<table class="timeline">
+<tr><td class="time">04:08:17 <span class="dim">UTC</span></td><td></td><td>Mandate created</td><td></td></tr>
+<tr><td class="time">04:08:18 <span class="dim">UTC</span></td><td></td><td>Call refused before payment</td><td><code>api_not_allowed</code></td></tr>
+<tr><td class="time">04:08:20 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Budget reserved</td><td></td></tr>
+<tr><td class="time">04:08:20 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Requester signed the payment to the Router</td><td></td></tr>
+<tr><td class="time">04:08:22 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Router accepted the purchase</td><td><code>awaiting_session</code></td></tr>
+<tr><td class="time">04:08:22 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Call handed to the worker</td><td></td></tr>
+<tr><td class="time">04:08:37 <span class="dim">UTC</span></td><td><span class="call">Call 1</span></td><td>Verdict</td><td><span class="badge pass">VERIFIED</span></td></tr>
+<tr><td class="time">04:08:38 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Budget reserved</td><td></td></tr>
+<tr><td class="time">04:08:38 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Requester signed the payment to the Router</td><td></td></tr>
+<tr><td class="time">04:08:40 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Router accepted the purchase</td><td><code>awaiting_session</code></td></tr>
+<tr><td class="time">04:08:40 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Call handed to the worker</td><td></td></tr>
+<tr><td class="time">04:08:42 <span class="dim">UTC</span></td><td><span class="call">Call 2</span></td><td>Verdict</td><td><span class="badge fail">NOT VERIFIED</span></td></tr>
+</table>
+</div>
+
+<footer>SubEtha Proof of Call. Built from the requester's ledger and saved verdicts; settlement links are not checked for finality.</footer>
+</main>
+</body>
+</html>

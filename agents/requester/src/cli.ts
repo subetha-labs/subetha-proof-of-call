@@ -6,18 +6,20 @@
  *   plan-call  quote, check the mandate, pay the Router and hand one API call to the worker
  *   verify     attest, read the Router's verdict, decrypt locally and decide
  *   ledger     print the budget summary
+ *   report     write a human-readable HTML report (from this home, or from an evidence file with --evidence)
  *
  * Secrets come from the environment only and are never printed (see router.ts for the variable names).
  */
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { MANDATE_VERSION, parseMandate, TASK_VERSION, type Trust } from "../../../packages/protocol/src/index.js";
-import { privateDir, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
+import { privateDir, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import { labFromEnv } from "../../../packages/runtime/src/lab.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { loadMandate, planCall } from "./plan-call.js";
+import { renderReport, reportInputFromEvidence, reportInputFromHome } from "./report.js";
 import { routerFromEnv } from "./router.js";
 import { verifyCall } from "./verify.js";
 
@@ -109,6 +111,33 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "report") {
+    // Reads the mandate, the ledger and the saved verdicts (or one evidence file) and writes one static HTML page.
+    // No Router call, no key, no lab binary: it can be run by anyone who has the evidence file.
+    const evidenceFile = argOf(args, "evidence");
+    let input;
+    if (evidenceFile !== undefined) {
+      input = reportInputFromEvidence(readJson(path.resolve(evidenceFile), 4 * 1024 * 1024));
+      if (input === undefined) {
+        process.stderr.write("requester: --evidence is not an evidence file written by the demo launcher\n");
+        process.exit(1);
+      }
+    } else {
+      const mandate = loadMandate(home);
+      if (mandate === undefined) {
+        process.stderr.write("requester: no valid mandate in this home\n");
+        process.exit(1);
+      }
+      const lines = readLedger(path.join(home, "ledger.jsonl"));
+      const summary = summarize(lines);
+      input = reportInputFromHome(home, mandate, lines, { consumed: summary.consumed, calls: summary.calls, verifiedCalls: summary.verifiedOrderIds.size });
+    }
+    const target = path.resolve(need(args, "out"));
+    writeFileSync(target, renderReport(input), { mode: 0o644 });
+    out({ written: argOf(args, "out") });
+    return;
+  }
+
   if (command === "plan-call" || command === "verify") {
     const lab = labFromEnv(env);
     if (!lab.ok) {
@@ -145,7 +174,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  process.stderr.write("usage: requester <mandate|task|plan-call|verify|ledger> [--home DIR] [--handoff DIR] …\n");
+  process.stderr.write("usage: requester <mandate|task|plan-call|verify|ledger|report> [--home DIR] [--handoff DIR] …\n");
   process.exit(2);
 }
 
