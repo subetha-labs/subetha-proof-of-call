@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SubEtha Proof of Call — receipts for paid API calls</title>
+<meta name="description" content="Two workers can return the same answer. Inspect the requester's record of which paid API calls were verified and which quoted values matched their responses.">
+<link rel="stylesheet" href="showcase.css">
+</head>
+<!-- data-report-base: where the pinned records' report pages live, relative to this page. -->
+<body data-report-base="../../showcase/" data-fresh-run-href="./" data-mcp-origin="https://demo.subethalabs.com">
+
+<header class="masthead">
+  <div class="wrap masthead-row">
+    <p class="brand"><span class="brand-name">SubEtha Proof of Call</span><span class="brand-line">Receipts for paid API calls.</span></p>
+    <nav class="masthead-nav" aria-label="On this page">
+      <a href="#inspect">Inspect a value</a>
+      <a href="#record">Requester's record</a>
+      <a href="#try">Try it</a>
+      <a href="#boundaries">Boundaries</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<section class="hero wrap" aria-labelledby="hero-title">
+  <h1 id="hero-title">Your agent says it checked. <span class="h1-turn">Did it?</span></h1>
+  <p class="lede">Two workers can return the same answer. Inspect the requester's record of which paid API calls were verified and which quoted values matched their responses.</p>
+
+  <div class="pair" id="pair" data-revealed="false">
+    <article class="worker-card" id="card-a" aria-labelledby="card-a-title">
+      <header class="worker-head">
+        <h2 id="card-a-title">Worker A</h2>
+        <p class="worker-sub">Answer handed in <time id="pair-a-time"></time></p>
+      </header>
+      <blockquote class="answer" id="pair-a-answer"></blockquote>
+      <div class="evidence" id="pair-a-evidence" hidden></div>
+    </article>
+
+    <article class="worker-card" id="card-b" aria-labelledby="card-b-title">
+      <header class="worker-head">
+        <h2 id="card-b-title">Worker B</h2>
+        <p class="worker-sub">Answer handed in <time id="pair-b-time"></time></p>
+      </header>
+      <blockquote class="answer" id="pair-b-answer"></blockquote>
+      <div class="evidence" id="pair-b-evidence" hidden></div>
+    </article>
+  </div>
+
+  <div class="reveal-row">
+    <button type="button" class="primary" id="reveal" aria-controls="pair-a-evidence pair-b-evidence" aria-expanded="false">Reveal the evidence</button>
+    <p class="reveal-claim" id="reveal-claim" hidden>Same answer. Different evidence.</p>
+  </div>
+
+  <p class="fineprint">Controlled demonstration · recorded testnet runs · no wallet needed. The wording of the answer was fixed for the pair; Worker B handed in Worker A's text.<br>
+  <strong>Call verification trusts the Router as witness. Answer correctness is not checked.</strong></p>
+</section>
+
+<section class="legend-band" aria-label="What the marks mean">
+  <div class="wrap legend">
+    <div class="legend-item"><span class="mark mark-call">Call verified</span><p>The named API was called in a TLS session the Router's Verifier witnessed, with the payment credential issued for this purchase.</p></div>
+    <div class="legend-item"><span class="mark mark-quote">Quote matched</span><p>This exact value is a whole value of the response the requester decrypted itself.</p></div>
+    <div class="legend-item"><span class="mark mark-none">Not checked</span><p>Whether a sentence is true, and how the worker reasoned. No mark on this page says an answer is right.</p></div>
+  </div>
+</section>
+
+<section class="wrap block" id="inspect" aria-labelledby="inspect-title">
+  <p class="eyebrow">A task with two paid calls</p>
+  <h2 id="inspect-title">Inspect the source of a quoted value</h2>
+  <p class="block-lede">The worker was asked: <q id="inspect-task"></q> Select an underlined value in its answer to see where it came from.</p>
+
+  <div class="inspect">
+    <div class="inspect-answer">
+      <p class="label">The worker's answer (its own words)</p>
+      <p class="prose" id="inspect-prose"></p>
+      <p class="prose-key"><span class="key-swatch key-quote"></span>submitted quote, matched <span class="key-swatch key-plain"></span>sentence without a quote: not checked</p>
+    </div>
+    <aside class="detail" id="detail" aria-live="polite" aria-label="Source of the selected value">
+      <p class="detail-empty" id="detail-empty">Select a value on the left.</p>
+      <div id="detail-body" hidden></div>
+    </aside>
+  </div>
+</section>
+
+<section class="wrap block" id="record" aria-labelledby="record-title">
+  <p class="eyebrow">What the requester keeps</p>
+  <h2 id="record-title">The requester's record</h2>
+  <p class="block-lede">The list of paid calls comes from the requester's own ledger, not from the worker's account of what it did. A call that was paid for and not verified stays on the record.</p>
+
+  <div class="record-grid">
+    <div class="receipt" id="receipt"></div>
+    <div class="examples">
+      <p class="label">More recorded runs</p>
+      <ul class="example-list" id="examples"></ul>
+    </div>
+  </div>
+</section>
+
+<section class="wrap block" id="try" aria-labelledby="try-title">
+  <p class="eyebrow">Not a recording</p>
+  <h2 id="try-title">Run it yourself</h2>
+  <div class="actions">
+    <article class="action">
+      <h3>Run a fresh API call</h3>
+      <p>One paid call on the Base Sepolia testnet, started now with the team's test funds: the worker calls the named API, skips it, or asks to be paid for a different one. A single call without a language model. About half a minute.</p>
+      <a class="primary" id="fresh-link" href="./">Run a fresh API call</a>
+    </article>
+    <article class="action">
+      <h3>Connect your agent</h3>
+      <p>Your own agent plays the worker; this service plays the requester and pays from the test budget. Your agent gets no key. One line for Claude Code:</p>
+      <div class="copyrow"><code id="mcp-command"></code><button type="button" class="ghost" id="copy-mcp">Copy</button></div>
+      <p class="then">Then ask it:</p>
+      <div class="copyrow"><code id="mcp-prompt">Use the proof-of-call tools: start a task, first ask to be paid for an API that is not in the list, then do the task with the allowed APIs, and show me the report link.</code><button type="button" class="ghost" id="copy-prompt">Copy</button></div>
+    </article>
+  </div>
+</section>
+
+<section class="wrap block" id="boundaries" aria-labelledby="boundaries-title">
+  <p class="eyebrow">Know what it does not do</p>
+  <h2 id="boundaries-title">Test the boundaries</h2>
+  <p class="block-lede">Three experiments for your own agent as the worker. The third one succeeds on purpose.</p>
+  <ol class="experiments">
+    <li>
+      <h3>Submit a quote that is not in the verified response</h3>
+      <p class="expect"><span class="mark mark-fail">Quote not matched</span></p>
+      <p>A value the API did not return matches nothing, however plausible it looks.</p>
+    </li>
+    <li>
+      <h3>Ask to be paid for an API outside the mandate</h3>
+      <p class="expect"><span class="mark mark-refused">Refused before payment</span></p>
+      <p>The requester signs nothing. <a id="refused-link" href="#">A recorded refusal</a>.</p>
+    </li>
+    <li>
+      <h3>Put a real quoted value inside a misleading sentence</h3>
+      <p class="expect"><span class="mark mark-quote">Quote matched</span> <span class="mark mark-none">Meaning not checked</span></p>
+      <p>The value matches, and the sentence can still be false. The answer above contains one such sentence: select <em id="misleading-value"></em> to see it.</p>
+    </li>
+  </ol>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-trust">Call verification trusts the Router as witness: these records are statements to a requester who trusts it, not proofs a third party can check alone. Answer correctness is not checked. Testnet only.</p>
+    <p class="foot-links"><a href="https://github.com/subetha-labs/subetha-proof-of-call">Source and documentation</a> · <a href="llms.txt">Instructions for AI assistants</a></p>
+  </div>
+</footer>
+
+<noscript><p class="noscript">This page needs JavaScript to show the recorded runs. The same records are available as plain report pages under <code>showcase/</code> in the repository.</p></noscript>
+
+<script src="showcase-data.js"></script>
+<script src="showcase.js"></script>
+</body>
+</html>

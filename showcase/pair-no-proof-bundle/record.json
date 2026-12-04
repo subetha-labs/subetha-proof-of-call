@@ -1,0 +1,204 @@
+{
+  "recordVersion": "proof-of-call-showcase-record-v1",
+  "slug": "pair-no-proof-bundle",
+  "title": "Same answer, no proof bundle",
+  "note": "The other half of the controlled pair. The worker asked for the same paid call, never ran it, and handed in the answer text of pair-call-verified word for word. The requester had already paid the Router for the call; nothing was paid to the API. The copied values are from the earlier run, not from this one.",
+  "worker": "a scripted worker (no language model) that requests a paid call, does not run it, and submits an answer copied from another run",
+  "network": "Base Sepolia testnet (eip155:84532), test USDC",
+  "recordedAt": "2026-12-04T09:05:10.668Z",
+  "instruction": "Report the ETH mark price, the previous day price and the one-day change in percent.",
+  "apis": [
+    {
+      "id": "eth-snapshot",
+      "description": "ETH perpetual market snapshot: mark price, previous day price, one-day change (JSON). 0.01 test USDC per call.",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/eth/snapshot"
+    },
+    {
+      "id": "sol-snapshot",
+      "description": "SOL perpetual market snapshot: mark price, previous day price, one-day change (JSON). 0.01 test USDC per call.",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/sol/snapshot"
+    },
+    {
+      "id": "hello",
+      "description": "A greeting from a third-party test API (JSON). Not market data. 0.001 test USDC per call.",
+      "method": "GET",
+      "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+      "path": "/hello"
+    }
+  ],
+  "mandate": {
+    "version": "subetha-mandate-v1",
+    "taskId": "showcase-pair-no-proof-090503",
+    "worker": "showcase-worker",
+    "profileId": "priv-a-x402-get",
+    "inbound": {
+      "network": "eip155:84532",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+    },
+    "allow": [
+      {
+        "method": "GET",
+        "host": "provider-x402-base.subethalabs.com",
+        "path": "/v1/eth/snapshot",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1",
+          "maxAmount": "10000"
+        },
+        "profileId": "priv-a-x402-get"
+      },
+      {
+        "method": "GET",
+        "host": "provider-x402-base.subethalabs.com",
+        "path": "/v1/sol/snapshot",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1",
+          "maxAmount": "10000"
+        },
+        "profileId": "priv-a-x402-get"
+      },
+      {
+        "method": "GET",
+        "host": "tollbooth-hello-testnet.sjwilliams8.workers.dev",
+        "path": "/hello",
+        "upstream": {
+          "protocol": "x402",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B",
+          "maxAmount": "1000"
+        },
+        "profileId": "priv-3p-x402-get"
+      }
+    ],
+    "perCallMaxTotal": "12000",
+    "totalMax": "24000",
+    "maxCalls": 3,
+    "acceptTlsModes": [
+      "proxy"
+    ],
+    "createdAtMs": 1796375104271,
+    "expiresAtMs": 1796375704271
+  },
+  "verdict": {
+    "version": "subetha-task-verdict-v1",
+    "taskId": "showcase-pair-no-proof-090503",
+    "calls": [
+      {
+        "callNumber": 1,
+        "api": {
+          "method": "GET",
+          "host": "provider-x402-base.subethalabs.com",
+          "port": 443,
+          "path": "/v1/eth/snapshot"
+        },
+        "paymentId": "727e5ac8-e6cd-4663-a816-7dfc259e6a36",
+        "total": "11000",
+        "verified": false,
+        "unverifiedReason": "no_result",
+        "inboundTxRef": "0x96c5b42244e04a5412b0d8cfa71ac6fb410e5182e70a696384541f090347089a"
+      }
+    ],
+    "refusals": [],
+    "answer": {
+      "present": true,
+      "text": "ETH mark price is 1548.8. The previous day price was 1569.7. The one-day change is -1.33 percent."
+    },
+    "claims": [
+      {
+        "text": "ETH mark price is 1548.8",
+        "callNumber": 1,
+        "quote": "1548.8",
+        "status": "call_not_verified",
+        "where": []
+      },
+      {
+        "text": "The previous day price was 1569.7",
+        "callNumber": 1,
+        "quote": "1569.7",
+        "status": "call_not_verified",
+        "where": []
+      },
+      {
+        "text": "The one-day change is -1.33 percent",
+        "callNumber": 1,
+        "quote": "-1.33",
+        "status": "call_not_verified",
+        "where": []
+      }
+    ],
+    "unbackedNumbers": [
+      "1548.8",
+      "1569.7",
+      "1.33"
+    ],
+    "summary": {
+      "paidCalls": 1,
+      "verifiedCalls": 0,
+      "claims": 3,
+      "backedClaims": 0,
+      "consumed": "11000",
+      "totalMax": "24000",
+      "grounding": "none"
+    },
+    "nonClaims": [
+      "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
+      "that the worker used no other source of information, or made no unpaid request elsewhere",
+      "that the worker chose the best API for the task",
+      "anything about a sentence of the answer that is not one of the listed claims",
+      "that the worker used no other API",
+      "who ran the executor",
+      "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+      "isolation of the requester's keys from a malicious process of the same user on the same host",
+      "that the upstream executed exactly once",
+      "that the worker showed the response to no one",
+      "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
+      "chain finality",
+      "anything to a third party who does not trust the Router"
+    ]
+  },
+  "trace": [
+    "Asking to be paid for a call to the ETH snapshot."
+  ],
+  "timeline": [
+    {
+      "at": "2026-12-04T09:05:04.297Z",
+      "type": "mandate_created"
+    },
+    {
+      "at": "2026-12-04T09:05:06.931Z",
+      "type": "call_reserved",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:05:06.970Z",
+      "type": "call_signed",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:05:10.222Z",
+      "type": "call_purchase",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:05:10.356Z",
+      "type": "call_handed_over",
+      "callNumber": 1
+    },
+    {
+      "at": "2026-12-04T09:05:10.668Z",
+      "type": "call_verdict",
+      "callNumber": 1
+    }
+  ],
+  "responses": []
+}

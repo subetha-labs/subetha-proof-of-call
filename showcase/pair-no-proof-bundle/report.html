@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proof of Call task report · showcase-pair-no-proof-090503</title>
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:#f6f7f9;color:#14181f;font:18px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:40px 28px 72px}
+h1{font-size:40px;line-height:1.15;margin:0 0 8px;letter-spacing:-.01em}
+h2{font-size:26px;margin:48px 0 16px}
+h3{font-size:26px;line-height:1.25;margin:4px 0 12px}
+h4{font-size:16px;text-transform:uppercase;letter-spacing:.06em;color:#4a5361;margin:20px 0 8px}
+p{margin:0 0 12px}
+code{font:0.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#eceff3;padding:1px 6px;border-radius:4px;overflow-wrap:anywhere}
+a{color:#0b4fbf}
+.sub{font-size:20px;color:#3a4350;margin:0}
+.dim{color:#5b6472;font-size:.9em}
+.panel,.card{background:#fff;border:1px solid #d9dee6;border-radius:12px;padding:24px 28px;margin:0 0 20px}
+.card{border-left-width:8px}
+.card.ok{border-left-color:#1f7a3d}
+.card.bad{border-left-color:#b42318}
+.card.refused{border-left-color:#8a5a00}
+.card.pending{border-left-color:#5b6472}
+.kicker{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:#4a5361;margin:0}
+.ok .state{color:#1f7a3d}.bad .state{color:#b42318}.refused .state{color:#8a5a00}.pending .state{color:#3a4350}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:8px 32px}
+table{border-collapse:collapse;width:100%}
+.checks td{padding:8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.checks .result{text-align:right;width:92px}
+.facts{margin-top:20px}
+.facts th{text-align:left;font-weight:600;width:260px;padding:8px 16px 8px 0;vertical-align:top;border-top:1px solid #e6e9ee}
+.facts td{padding:8px 0;border-top:1px solid #e6e9ee}
+.badge{display:inline-block;font-size:14px;font-weight:700;letter-spacing:.05em;padding:2px 10px;border-radius:999px;border:2px solid}
+.badge.pass{color:#1f7a3d;border-color:#1f7a3d;background:#eaf6ee}
+.badge.fail{color:#b42318;border-color:#b42318;background:#fdecea}
+.meter{margin:0 0 18px}
+.meter-head{display:flex;justify-content:space-between;gap:16px;font-weight:600;margin-bottom:6px}
+.track{height:18px;background:#e6e9ee;border-radius:9px;overflow:hidden}
+.fill{height:100%}.fill.spend{background:#0b4fbf}.fill.good{background:#1f7a3d}
+.proof{border-left:8px solid #0b4fbf}
+.timeline td{padding:8px 12px 8px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.timeline .time{white-space:nowrap;font-variant-numeric:tabular-nums}
+.call{font-weight:600;white-space:nowrap}
+ul{margin:0;padding-left:22px}
+footer{margin-top:40px;color:#5b6472;font-size:15px}
+@media (max-width:760px){body{font-size:16px}h1{font-size:30px}h3{font-size:22px}.cols{grid-template-columns:1fr}.facts th{width:auto;display:block;border-top:1px solid #e6e9ee;padding-bottom:0}.facts td{display:block;border-top:0}}
+
+.answer{font-size:22px;line-height:1.45;margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.claims td{padding:12px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.claims .mark{width:150px;padding-right:16px}
+.badge.warn{color:#8a5a00;border-color:#8a5a00;background:#fdf3dc}
+.history th{text-align:left;font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:#4a5361;padding:0 12px 8px 0}
+.history td{padding:12px 12px 12px 0;border-top:1px solid #e6e9ee;vertical-align:top}
+.trace{font-size:16px;color:#3a4350;margin:0;padding-left:22px}
+.grade{font-size:26px;font-weight:700;margin:0 0 6px}
+.grade.full{color:#1f7a3d}.grade.partial{color:#8a5a00}.grade.none{color:#b42318}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Proof of Call task report</h1>
+<p class="sub">A requester agent gave a worker agent a task, a set of paid APIs it may use and a budget. This is the answer, and what the requester could prove about it. Task <code>showcase-pair-no-proof-090503</code>.</p>
+</header>
+
+<h2>The task</h2>
+<div class="panel">
+<p class="answer">Report the ETH mark price, the previous day price and the one-day change in percent.</p>
+<p>The worker (<code>a scripted worker (no language model) that requests a paid call, does not run it, and submits an answer copied from another run</code>) may be paid for calls to these APIs only:</p>
+<ul><li><code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code> <span class="dim">at most 0.01 test USDC to the API</span></li><li><code>GET https://provider-x402-base.subethalabs.com/v1/sol/snapshot</code> <span class="dim">at most 0.01 test USDC to the API</span></li><li><code>GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello</code> <span class="dim">at most 0.001 test USDC to the API</span></li></ul>
+<table class="facts">
+<tr><th>At most per call</th><td>0.012 test USDC</td></tr>
+<tr><th>At most in total</th><td>0.024 test USDC</td></tr>
+<tr><th>At most this many calls</th><td>3</td></tr>
+</table>
+</div>
+
+<h2>The answer, and what backs it</h2>
+<div class="card bad">
+<p class="grade none">Nothing in the answer is backed by a proven API response</p>
+<p class="dim">0 of 3 claims backed; 0 of 1 paid call verified.</p>
+<h4>The worker's answer (its own words)</h4>
+<p class="answer">ETH mark price is 1548.8. The previous day price was 1569.7. The one-day change is -1.33 percent.</p>
+<h4>Claims checked by the requester</h4>
+<table class="claims"><tr><td class="mark"><span class="badge fail">NOT BACKED</span></td><td>ETH mark price is 1548.8<br><span class="dim">Not backed: that call was not verified. Quoted value <code>1548.8</code>, call 1.</span></td></tr><tr><td class="mark"><span class="badge fail">NOT BACKED</span></td><td>The previous day price was 1569.7<br><span class="dim">Not backed: that call was not verified. Quoted value <code>1569.7</code>, call 1.</span></td></tr><tr><td class="mark"><span class="badge fail">NOT BACKED</span></td><td>The one-day change is -1.33 percent<br><span class="dim">Not backed: that call was not verified. Quoted value <code>-1.33</code>, call 1.</span></td></tr></table>
+<p><span class="badge warn">CHECK</span> Numbers written in the answer that appear in no proven response: <code>1548.8</code>, <code>1569.7</code>, <code>1.33</code>.</p>
+</div>
+
+<h2>API calls the requester paid for</h2>
+<div class="panel">
+<table class="history"><tr><th>Call</th><th>API</th><th>zkTLS verdict</th><th>Paid</th><th>Requester → Router</th><th>Router's credential → API</th></tr><tr><td class="call">1</td><td><code>GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot</code></td><td><span class="badge fail">NOT VERIFIED</span><br><span class="dim">The worker returned no result for this call. <span class="dim">Recorded reason: <code>no_result</code></span></span></td><td>0.011 test USDC</td><td><a href="https://sepolia.basescan.org/tx/0x96c5b42244e04a5412b0d8cfa71ac6fb410e5182e70a696384541f090347089a"><code>0x96c5b422…089a</code></a></td><td><span class="dim">none</span></td></tr></table>
+<p class="dim">This list comes from the requester's own ledger, not from the worker. Each verdict is the Router's zkTLS check of that call plus the requester's own decryption of the proven response.</p>
+</div>
+
+
+
+<h2>Budget</h2>
+<div class="panel">
+<div class="meter"><div class="meter-head"><span>Spent against the total cap</span><span>0.011 test USDC of 0.024 test USDC</span></div><div class="track"><div class="fill spend" style="width:45.8%"></div></div></div>
+<div class="meter"><div class="meter-head"><span>Paid calls that were verified</span><span>0 of 1</span></div><div class="track"><div class="fill good" style="width:0%"></div></div></div>
+</div>
+
+<h2>What this proves</h2>
+<div class="panel proof">
+<p><strong>Verified call</strong>: the API was called with the payment credential issued for that purchase, in a TLS session the Router's Verifier witnessed; it answered 200; and the requester decrypted the proven response with its own key.</p>
+<p><strong>Backed claim</strong>: the value the claim quotes is a whole value of the response the requester decrypted for a verified call, and the claim contains it. It shows where the value came from. It does not show that the worker's reasoning or wording is right.</p>
+<p><strong>Complete history</strong>: every call paid through this mandate is listed, whatever the worker says. Requests the worker may have made elsewhere on its own are outside this record.</p>
+<p>These are statements to a requester who trusts the Router. The full list of what a task verdict does not say is saved with it (<code>nonClaims</code>).</p>
+</div>
+
+<h2>The worker's own account of its steps</h2><div class="panel"><p class="dim">Written by the worker. Not checked, and not used for any verdict above.</p><ol class="trace"><li>Asking to be paid for a call to the ETH snapshot.</li></ol></div>
+
+<footer>SubEtha Proof of Call, agent mode. Built from the requester's ledger, its saved verdicts and the responses it decrypted; settlement links are not checked for finality.</footer>
+</main>
+</body>
+</html>
