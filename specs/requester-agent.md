@@ -76,9 +76,11 @@ no call, for the contrast).
 - A mandate above the per-call or total ceiling is refused.
 - **The ceiling is durable.** Each hire's total cap is written to `hire-budget.json` in the data directory (temp
   file, fsync, rename, fsync of the directory) before its worker starts. The sum never goes down. A restart reads
-  it back. One process owns a data directory (`owner.lock`); a second server on the same directory refuses to
-  start, and the lock of a process that no longer exists is taken over. A record that is missing where hires exist,
-  or that is not a valid record, turns hiring off and is left as it is.
+  it back. One process owns a data directory (`owner.lock`, taken by exclusive creation: of several servers
+  starting at once exactly one gets it). An existing lock is never taken over, also not when the process it names
+  is gone: the server refuses to start, says which process the lock names and whether it is running, and the
+  operator removes the file by hand while no server is running. Closing removes only the server's own lock. A
+  record that is missing where hires exist, or that is not a valid record, turns hiring off and is left as it is.
 - **Ceilings from the environment** default only when the variable is absent. `0` turns hiring off. A value that
   is set and not a whole number refuses to start.
 - One hire runs at a time; at most four are queued or running; quotes are paced to the Router's limit. A hire whose
@@ -164,6 +166,14 @@ Codex CLI (`gpt-6-astra`), one round on commit `ba52f01`: REVISE.
 | should: worker start and exit failures were ignored | `worker_gone` seam in `serveTask`; prompt end with accounting kept (3.3) |
 | should: `--import tsx` resolved from the child's directory | Absolute loader URL from the server (3.3) |
 | should: boundary tests missing | Added: restart, dual instance, broken and missing record, malformed ceilings, real child start outside the repository, descendant cleanup, credential echo, fifth hire, queued expiry, Router and API failure |
+
+Second round on `541fa71`: REVISE, six of eight fixed, one must and two should left; all three applied.
+
+| Finding | Applied |
+|---|---|
+| must: taking over a dead owner's lock could give two servers the directory | No automatic takeover; exclusive creation only; closing removes only the own lock (3.1) |
+| should: `create_mandate` still said the worker never sees the amounts | Reworded: the task names the allowed APIs, not the mandate amounts |
+| should: no test with a payment header of the real shape | Test with a base64 JSON header whose signature and nonce the worker echoes separately |
 
 Found clean by the review: spending policy per task, argv construction without a shell, exclusion of requester
 credentials from the worker's environment, and the stated limits of a verdict.

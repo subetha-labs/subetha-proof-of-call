@@ -5,9 +5,11 @@
  * of the directory: `writePrivateJson`) BEFORE its worker starts, so a restart, a crash or a second server cannot
  * hand the same room out again. What was committed never comes back: to start over, use a new data directory.
  *
- * One process owns a data directory at a time (`owner.lock`). A file that is missing where hires already exist, or
+ * One process owns a data directory at a time (`owner.lock`, taken by exclusive creation and never taken over
+ * automatically: a lock left behind by a server that died is removed by hand). A file that is missing where hires already exist, or
  * that is not exactly a budget, is never replaced: hiring is refused and the file is left for the operator.
  */
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 
@@ -22,7 +24,11 @@ const TASK_ID = /^task-[a-z0-9-]{1,64}$/;
 /** `missing`: no budget file although the directory holds earlier hires. `unreadable`: not a valid budget. `unwritable`: a write failed. */
 export type BudgetTrouble = "missing" | "unreadable" | "unwritable";
 
-export type OpenResult = { readonly ok: true; readonly budget: HireBudget } | { readonly ok: false; readonly reason: "data_directory_in_use" | "data_directory_unusable" };
+export type OpenResult =
+  | { readonly ok: true; readonly budget: HireBudget }
+  | { readonly ok: false; readonly reason: "data_directory_unusable" }
+  /** A lock file exists. `ownerPid`: the pid recorded in it, if readable; `ownerAlive`: whether such a process exists now. */
+  | { readonly ok: false; readonly reason: "data_directory_in_use"; readonly lockFile: string; readonly ownerPid?: number; readonly ownerAlive?: boolean };
 
 function alive(pid: number): boolean {
   try {
@@ -42,6 +48,8 @@ export class HireBudget {
   #committed = 0n;
   #trouble: BudgetTrouble | undefined;
   #closed = false;
+  /** Written into the lock next to the pid: `close` removes the lock only while it still carries this value. */
+  readonly #token = randomBytes(12).toString("hex");
 
   private constructor(dir: string, write: (file: string, value: unknown) => void) {
     this.#file = path.join(dir, BUDGET_FILE);
@@ -50,8 +58,11 @@ export class HireBudget {
   }
 
   /**
-   * Takes ownership of the data directory and reads its budget. `pid` and `isAlive` are for tests: the lock of a
-   * process that no longer exists is taken over; the lock of a living one refuses.
+   * Takes ownership of the data directory and reads its budget. The lock is taken by exclusive creation only: of
+   * any number of processes starting at once, exactly one gets it. A lock that already exists is NEVER taken over,
+   * whether its owner is alive or not: the caller is told the recorded pid and whether that process exists, and a
+   * person removes the file by hand while no server is running. (Taking a dead owner's lock over automatically
+   * cannot be made safe with unlink-and-retry: two starters can each remove the other's fresh lock.)
    */
   static open(dir: string, options: { readonly write?: (file: string, value: unknown) => void; readonly pid?: number; readonly isAlive?: (pid: number) => boolean } = {}): OpenResult {
     try {
@@ -60,33 +71,26 @@ export class HireBudget {
       return { ok: false, reason: "data_directory_unusable" };
     }
     const budget = new HireBudget(dir, options.write ?? writePrivateJson);
-    const pid = options.pid ?? process.pid;
-    const isAlive = options.isAlive ?? alive;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(budget.#lockFile, "wx", 0o600);
       try {
-        const fd = openSync(budget.#lockFile, "wx", 0o600);
-        writeSync(fd, `${pid}\n`);
+        writeSync(fd, `${options.pid ?? process.pid} ${budget.#token}\n`);
+      } finally {
         closeSync(fd);
-        budget.#load(dir);
-        return { ok: true, budget };
-      } catch (error) {
-        if ((error as { code?: string }).code !== "EEXIST") return { ok: false, reason: "data_directory_unusable" };
-        let owner = Number.NaN;
-        try {
-          owner = Number(readFileSync(budget.#lockFile, "utf8").trim());
-        } catch {
-          // Unreadable lock: treated as held.
-        }
-        // A lock that names a living process (or cannot be read) is someone's: refuse. A dead owner's lock is stale.
-        if (!Number.isSafeInteger(owner) || owner <= 0 || isAlive(owner)) return { ok: false, reason: "data_directory_in_use" };
-        try {
-          unlinkSync(budget.#lockFile);
-        } catch {
-          return { ok: false, reason: "data_directory_in_use" };
-        }
       }
+    } catch (error) {
+      if ((error as { code?: string }).code !== "EEXIST") return { ok: false, reason: "data_directory_unusable" };
+      let ownerPid: number | undefined;
+      try {
+        const recorded = Number(readFileSync(budget.#lockFile, "utf8").trim().split(/\s+/)[0]);
+        if (Number.isSafeInteger(recorded) && recorded > 0) ownerPid = recorded;
+      } catch {
+        // An unreadable lock is still a lock.
+      }
+      return { ok: false, reason: "data_directory_in_use", lockFile: budget.#lockFile, ...(ownerPid === undefined ? {} : { ownerPid, ownerAlive: (options.isAlive ?? alive)(ownerPid) }) };
     }
-    return { ok: false, reason: "data_directory_in_use" };
+    budget.#load(dir);
+    return { ok: true, budget };
   }
 
   #load(dir: string): void {
@@ -162,7 +166,9 @@ export class HireBudget {
     if (this.#closed) return;
     this.#closed = true;
     try {
-      unlinkSync(this.#lockFile);
+      // Only our own lock: if the file was removed by hand and another server has since taken the directory, the
+      // lock there now is theirs and stays.
+      if (readFileSync(this.#lockFile, "utf8").trim().split(/\s+/)[1] === this.#token) unlinkSync(this.#lockFile);
     } catch {
       // Already gone.
     }

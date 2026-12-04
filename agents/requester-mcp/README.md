@@ -20,7 +20,10 @@ exec npm run --silent requester-mcp
   `SUBETHA_PAYER_PRIVATE_KEY`, `SUBETHA_ZKTLS_SRS_DAT`, and `SUBETHA_ZKTLS_LAB_DIR` or `SUBETHA_ZKTLS_DELIVERY_BIN`.
 - `REQUESTER_PROVIDERS_FILE`: the paid APIs your Router can reach (copy `providers.example.json`).
 - `REQUESTER_DATA_DIR`: where tasks and the record of committed hires are kept (default
-  `runtime/requester-agent`). One server owns it at a time; a second one on the same directory refuses to start.
+  `runtime/requester-agent`). One server owns it at a time (`owner.lock`); a second one on the same directory
+  refuses to start. A lock left behind by a server that died is not taken over: the next start tells you which
+  process the lock names and whether it is running. Remove the lock file by hand, and only while no server is
+  running on that directory.
 - `REQUESTER_MAX_TOTAL_ATOMIC`: the most all hires of that data directory may ever be allowed to spend together.
   Default 60000 (0.06) when the variable is absent. `0` turns hiring off. A value that is set and is not a whole
   number (empty, negative, malformed) refuses to start; it never falls back to the default.

@@ -26,7 +26,7 @@ import * as z from "zod/v4";
 import { labFromEnv } from "../../../packages/runtime/src/lab.js";
 import { partiesFromEnv } from "../../requester/src/report.js";
 import { payerAddressFromEnv, routerFromEnv } from "../../requester/src/router.js";
-import { ceilingFromEnv, HireBudget } from "./budget.js";
+import { ceilingFromEnv, HireBudget, type OpenResult } from "./budget.js";
 import { RequesterCore, WORKER_KINDS, type Result } from "./core.js";
 import { startWorkerProcess, tsxLoaderUrl, workerSpecOf } from "./workers.js";
 
@@ -47,7 +47,7 @@ export function serverFor(core: RequesterCore): McpServer {
     {
       title: "Write the terms of a hire",
       description:
-        "Write a mandate: which providers a worker may be paid for, the most per call and in total, how many calls, and for how long. Nothing is spent by creating it. The requester refuses terms above its ceilings. The worker never sees the amounts.",
+        "Write a mandate: which providers a worker may be paid for, the most per call and in total, how many calls, and for how long. Nothing is spent by creating it. The requester refuses terms above its ceilings. The task given to the worker names the allowed APIs, not the mandate amounts.",
       inputSchema: {
         allowedApis: z.array(z.string().max(64)).min(1).max(8).describe("Provider ids from list_providers."),
         perCallMax: z.string().max(18).describe("Most the requester pays for one call (API price plus Router fee), smallest unit, e.g. \"12000\" for 0.012."),
@@ -87,6 +87,13 @@ export function serverFor(core: RequesterCore): McpServer {
   return server;
 }
 
+/** What the operator is told when the data directory cannot be owned. A lock is never removed for them. */
+export function lockMessage(refused: Exclude<OpenResult, { ok: true }>): string {
+  if (refused.reason !== "data_directory_in_use") return "the data directory (REQUESTER_DATA_DIR) cannot be used";
+  const owner = refused.ownerPid === undefined ? "its owner is not readable from the lock" : `the lock names process ${refused.ownerPid}, which ${refused.ownerAlive === true ? "is running" : "is not running now"}`;
+  return `the data directory (REQUESTER_DATA_DIR) has a lock file: ${owner}. If a requester server is running on it, use that one or stop it. If none is running, remove the lock file by hand and start again: ${refused.lockFile}`;
+}
+
 async function main(): Promise<void> {
   const env = process.env;
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -114,7 +121,7 @@ async function main(): Promise<void> {
   const baseDir = path.resolve(env["REQUESTER_DATA_DIR"] ?? "runtime/requester-agent");
   // One server owns a data directory; its record of committed hires is read before anything can be hired.
   const opened = HireBudget.open(baseDir);
-  if (!opened.ok) return die(opened.reason === "data_directory_in_use" ? "another requester server is using this data directory (REQUESTER_DATA_DIR)" : "the data directory (REQUESTER_DATA_DIR) cannot be used");
+  if (!opened.ok) return die(lockMessage(opened));
   const loader = tsxLoaderUrl();
   const core = new RequesterCore({
     router: router.router,

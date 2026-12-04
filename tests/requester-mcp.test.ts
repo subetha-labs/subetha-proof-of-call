@@ -4,9 +4,11 @@
  * Most tests run the worker in-process; the process boundary (environment, start, stopping a whole process group)
  * is tested with real child processes at the end.
  */
+import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -16,7 +18,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { BUDGET_FILE, ceilingFromEnv, HireBudget, LOCK_FILE } from "../agents/requester-mcp/src/budget.js";
 import { fabricatedAnswer } from "../agents/requester-mcp/src/cheating-worker.js";
 import { callSecretsOf, containsSecret, RequesterCore, units6, WITHHELD_TEXT, type CoreDeps, type Provider, type WorkerExit, type WorkerHandle, type WorkerKind } from "../agents/requester-mcp/src/core.js";
-import { serverFor } from "../agents/requester-mcp/src/server.js";
+import { lockMessage, serverFor } from "../agents/requester-mcp/src/server.js";
 import { startWorkerProcess, tsxLoaderUrl, workerSpecOf } from "../agents/requester-mcp/src/workers.js";
 import { quoteFirstValues, runAgent, scriptedBrain, type Brain } from "../agents/worker/src/agent.js";
 import { parseAgentTask } from "../packages/protocol/src/index.js";
@@ -257,22 +259,71 @@ describe("the ceiling is kept on disk", () => {
     return core.idle().then(() => expect(JSON.parse(seen[0]!)).toMatchObject({ committed: "30000" }));
   });
 
-  it("a second server on the same data directory is refused; a dead owner's lock is taken over", () => {
+  it("an existing lock is never taken over, whether its owner is alive or dead; the operator is told who holds it", () => {
+    const lockFile = path.join(dataDir, LOCK_FILE);
     const first = openBudget();
-    expect(HireBudget.open(dataDir)).toEqual({ ok: false, reason: "data_directory_in_use" });
-    expect(HireBudget.open(dataDir, { pid: 424242, isAlive: () => true })).toEqual({ ok: false, reason: "data_directory_in_use" });
-    // The owner died without giving the directory back: the lock names a process that no longer exists.
-    writeFileSync(path.join(dataDir, LOCK_FILE), "424242\n");
-    const taken = HireBudget.open(dataDir, { isAlive: () => false });
-    expect(taken.ok).toBe(true);
-    if (taken.ok) budgets.push(taken.budget);
+    expect(HireBudget.open(dataDir)).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: process.pid, ownerAlive: true });
     first.close();
-    // An unreadable lock is treated as held.
-    const other = path.join(root, "other");
-    privateDir(other);
-    writeFileSync(path.join(other, LOCK_FILE), "not a pid\n");
-    expect(HireBudget.open(other, { isAlive: () => false })).toEqual({ ok: false, reason: "data_directory_in_use" });
+    expect(existsSync(lockFile)).toBe(false);
+
+    // A server died without giving the directory back: the lock names a process that no longer exists. Still refused.
+    writeFileSync(lockFile, "424242 sometoken\n");
+    const dead = HireBudget.open(dataDir, { isAlive: () => false });
+    expect(dead).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: 424242, ownerAlive: false });
+    expect(readFileSync(lockFile, "utf8")).toBe("424242 sometoken\n");
+    if (!dead.ok) {
+      const told = lockMessage(dead);
+      expect(told).toContain("process 424242, which is not running now");
+      expect(told).toContain("remove the lock file by hand");
+      expect(told).toContain(lockFile);
+    }
+    expect(lockMessage({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: 7, ownerAlive: true })).toContain("process 7, which is running");
+    // An unreadable lock is a lock too.
+    writeFileSync(lockFile, "not a pid\n");
+    expect(HireBudget.open(dataDir, { isAlive: () => false })).toEqual({ ok: false, reason: "data_directory_in_use", lockFile });
+    // Removed by hand: the directory can be owned again.
+    rmSync(lockFile);
+    openBudget();
   });
+
+  it("closing gives back only our own lock: one that someone else has taken since stays", () => {
+    const lockFile = path.join(dataDir, LOCK_FILE);
+    const mine = openBudget();
+    // The operator removed our lock by hand and another server took the directory.
+    rmSync(lockFile);
+    const theirs = openBudget();
+    const before = readFileSync(lockFile, "utf8");
+    mine.close();
+    expect(readFileSync(lockFile, "utf8")).toBe(before);
+    theirs.close();
+    expect(existsSync(lockFile)).toBe(false);
+  });
+
+  it("of several servers starting at once on one data directory, exactly one gets it", async () => {
+    privateDir(dataDir);
+    const script = `
+      import(${JSON.stringify(pathToFileURL(path.resolve("agents/requester-mcp/src/budget.ts")).href)}).then((module) => {
+        const opened = module.HireBudget.open(${JSON.stringify(dataDir)});
+        process.stdout.write(opened.ok ? "owner" : opened.reason);
+        // Hold the directory until every starter has tried.
+        setTimeout(() => process.exit(0), 2500);
+      });
+    `;
+    const outcomes = await Promise.all(
+      Array.from(
+        { length: 6 },
+        () =>
+          new Promise<string>((resolve) => {
+            execFile(process.execPath, ["--import", tsxLoaderUrl(), "--input-type=module", "-e", script], { timeout: 30_000 }, (_error, stdout) => resolve(String(stdout)));
+          }),
+      ),
+    );
+    expect(outcomes.filter((outcome) => outcome === "owner").length).toBe(1);
+    expect(outcomes.filter((outcome) => outcome === "data_directory_in_use").length).toBe(5);
+    // The one owner's record is intact, and its lock (it exited without closing) is still refused, not taken over.
+    expect(JSON.parse(readFileSync(path.join(dataDir, BUDGET_FILE), "utf8"))).toMatchObject({ committed: "0", hires: {} });
+    expect(HireBudget.open(dataDir)).toMatchObject({ ok: false, reason: "data_directory_in_use", ownerAlive: false });
+  }, 60_000);
 
   it("a budget file that is not exactly a budget is left as it is and hiring is off", () => {
     privateDir(dataDir);
@@ -634,6 +685,70 @@ describe("what never leaves the requester", () => {
     // Nothing the requester wrote for showing carries it.
     const shown = [path.join(dataDir, taskId, "report.html")].filter((file) => existsSync(file));
     for (const file of shown) expect(readFileSync(file).includes(CANARY.bearer)).toBe(false);
+  });
+
+  it("a real-shaped payment header (base64 JSON): its signature and its nonce, echoed separately by the worker, are both replaced; everything public stays", async () => {
+    const signature = `0x${"ab".repeat(65)}`;
+    const nonce = `0x${"cd".repeat(32)}`;
+    const header = Buffer.from(
+      JSON.stringify({ x402Version: 2, payload: { authorization: { from: "0x5d78CBD6fFA81a5dBe435ccfC79271a0F6a42274", to: PAY_TO, value: "10000", validAfter: "0", validBefore: "1796380000", nonce }, signature }, accepted: { scheme: "exact", network: "eip155:84532", amount: "10000", asset: USDC, payTo: PAY_TO } }),
+    ).toString("base64");
+    // The Router hands over a header of the real shape instead of the doubles' opaque one.
+    const purchase = world.router.privatePurchase.bind(world.router);
+    world.router.privatePurchase = async (input) => {
+      const result = await purchase(input);
+      if (result.outcome !== "awaiting_session" || !("handover" in result)) return result;
+      return { outcome: "awaiting_session", handover: { ...result.handover, headerFile: { ...result.handover.headerFile, value: header } } };
+    };
+    const core = coreOf({
+      startWorker: (kind, dirs) => {
+        started.push(kind);
+        // A worker that decoded its credential and repeats the two secret parts on their own, in different places and letter case.
+        const brain = scriptedBrain([{ call: "eth-snapshot" }], () => ({
+          answer: `ETH mark price is 1548.2. Signature seen: ${signature.toUpperCase()}.`,
+          claims: [
+            { text: "ETH mark price is 1548.2", callNumber: 1, quote: "1548.2" },
+            { text: `the nonce was ${nonce}`, callNumber: 1, quote: nonce },
+          ],
+        }));
+        return agentWith(brain, dirs);
+      },
+    });
+    const taskId = hireOf(core, mandateOf(core, { ...TERMS, allowedApis: ["eth-snapshot"] }), "scripted");
+    await core.idle();
+
+    const secrets = callSecretsOf(path.join(dataDir, taskId, "requester-home"));
+    expect(secrets).toEqual(expect.arrayContaining([header, signature, nonce]));
+    // Public parts of the same header are not secrets.
+    for (const open of [PAY_TO, USDC, "0x5d78CBD6fFA81a5dBe435ccfC79271a0F6a42274", "10000", "eip155:84532"]) expect(secrets).not.toContain(open);
+
+    const raw = core.getResult(taskId);
+    const text = JSON.stringify(raw).toLowerCase();
+    expect(text).not.toContain(signature.toLowerCase());
+    expect(text).not.toContain(nonce.toLowerCase());
+    expect(text).not.toContain(header.toLowerCase());
+    const result = value(raw);
+    expect((result["answerFromWorker"] as Record<string, unknown>)["text"]).toBe(WITHHELD_TEXT);
+    const quotes = result["quotes"] as Record<string, unknown>[];
+    expect(quotes[0]).toMatchObject({ claim: "ETH mark price is 1548.2", quote: "1548.2", status: "backed" });
+    expect(quotes[1]).toMatchObject({ claim: WITHHELD_TEXT, quote: WITHHELD_TEXT });
+    // The answer, the claim, its quote, and the answer's sentence listed as unchecked.
+    expect(result["withheldTexts"]).toBe(4);
+    expect(JSON.stringify(result["uncheckedSentences"]).toLowerCase()).not.toContain("abab");
+    // The books and the public facts of the call are exactly as without the echo.
+    const calls = result["paidCalls"] as Record<string, unknown>[];
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toMatchObject({ callNumber: 1, api: "GET https://api.example.com/v1/eth/snapshot", zkTlsVerdict: "verified", totalAtomic: "11000" });
+    expect(String(calls[0]!["paymentId"]).length).toBeGreaterThan(0);
+    for (const field of ["requesterToRouterTx", "routerToApiTx"]) if (calls[0]![field] !== undefined) expect(String(calls[0]![field])).toMatch(/^https:\/\/sepolia\.basescan\.org\/tx\/0x[0-9a-fA-F]{64}$/);
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "11000", totalMaxAtomic: "30000", perCallMaxAtomic: "12000", paidCalls: 1 });
+    expect(result["summary"]).toMatchObject({ paidCalls: 1, verifiedCalls: 1, consumed: "11000" });
+    if (result["reportFileAbsolute"] !== undefined) {
+      const page = readFileSync(String(result["reportFileAbsolute"]), "utf8").toLowerCase();
+      expect(page).not.toContain(signature.toLowerCase());
+      expect(page).not.toContain(nonce.toLowerCase());
+      expect(page).toContain("api.example.com/v1/eth/snapshot");
+    }
   });
 
   it("the task the worker reads names the APIs, not the amounts, and the worker's files hold no requester key or token", async () => {
