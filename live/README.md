@@ -14,7 +14,7 @@ Pick one of three scenarios and one of two APIs, press Run, and watch the steps:
 | Scenario | What the worker does | Expected result |
 |---|---|---|
 | `verified` | calls the API named in the mandate, under the Router's zkTLS Verifier | `verified`, two transactions |
-| `skipped-api` | returns a report without calling the API | `not_verified` (`no_bundle`); the requester paid the Router, the API was never paid |
+| `skipped-api` | returns a report without calling the API | `not_verified` (`no_bundle`); the requester's payment went to the Router, and the Router records no payment to the API |
 | `refused` | asks to be paid for a different API (the default one, or any host and path the visitor types) | `refused_before_payment`; nothing signed, no transaction |
 
 Every run executes the **same command-line tools** as the demo launcher (`agents/requester/src/cli.ts`,
@@ -30,8 +30,7 @@ address (`/runs/<id>`).
 | `/` | the page |
 | `/llms.txt` | plain-text guide for an AI assistant or a person with `curl`: what this is, exact commands, how to read a result, how to check it on chain |
 | `/api` | the same facts as JSON |
-| `POST /api/runs` | start a run: `{"scenario":"verified","api":"eth-snapshot"}` (`askHost`, `askPath` for `refused`) |
-| `GET /api/start?scenario=…&api=…&confirm=yes` | the same, for tools that can only fetch a URL |
+| `POST /api/runs` | start a run, JSON body only: `{"scenario":"verified","api":"eth-snapshot"}` (`askHost`, `askPath` for `refused`). **The only request that changes anything**: every `GET` and `HEAD` only reads, so a crawler, a link preview or a prefetcher cannot start or pay for a run |
 | `GET /api/runs/<id>` | the run: state, steps, result, queue position and estimate |
 | `GET /api/runs/<id>/events` | server-sent events: the run after every change |
 | `GET /api/runs` | recent runs |
@@ -46,10 +45,17 @@ address (`/runs/<id>`).
   mandate and stops; that step is started with no funding key, placeholder Router credentials and an unreachable
   Router address, so it could not pay or reach anything even if the mandate check were wrong. A typed API equal to
   the allowed one is rejected before a run is created.
-- **Spend without a bound.** One run at a time. A paid run reserves its mandate cap before it is queued and is
-  settled to what the requester's own ledger says was spent. Paid runs stop when the day's cap or the lifetime cap
-  is reached (the `refused` scenario still runs). Runs per address per hour and per day, and runs per hour overall,
-  are limited. `LIVE_DISABLED=1` refuses every new run.
+- **Spend without a bound.** One run at a time. A paid run reserves its mandate cap **on disk** before it is
+  accepted, and the reservation is settled to what the requester's own ledger says was spent — read from the ledger
+  whatever the tools printed or failed to print. If the process dies in between, the next start finds the
+  reservation and keeps it counted unless the stored record shows the paid step had not begun. If the ledger cannot
+  be read after a paid step was started, the whole cap stays counted and the run says `payment: unknown`. If the
+  budget file cannot be written, paid runs stop. Paid runs also stop when the day's cap or the lifetime cap is
+  reached (the `refused` scenario still runs). Runs per address per hour and per day, and runs per hour overall, are
+  limited. `LIVE_DISABLED=1` refuses every new run; stopping the service refuses new runs, cancels the queued ones
+  and lets only a run that may already have paid finish.
+- **Leave a prover behind.** Each tool runs in its own process group. On a timeout the whole group (the tool and the
+  native prover it started) gets SIGTERM, then SIGKILL, and the next step waits until it is gone.
 - **Run into the Router's limits.** A Router allows a few quotes per minute and a few zkTLS sessions at a time, and
   a paid call that is never proven holds a session until its deadline. The service notes its own quotes and
   sessions (same file format as the launcher) and waits, telling the visitor why and until when.
@@ -57,8 +63,11 @@ address (`/runs/<id>`).
   the tools' raw output is never forwarded. The worker's report is cut to one line of printable ASCII and shown as
   text. Each run's private working files (the requester's call keys, the hand-off with the payment credential) are
   deleted when the run ends; only the public record and the report page are kept (the newest `LIVE_RETAIN_RUNS`).
-  As a last check, every response is scanned for the configured secret values and local path prefixes and is
-  withheld if one is found.
+  As a **supplementary** check, every record (before it is stored), every report page and every response is
+  scanned for the configured secret values, local path prefixes and the values the tools printed under
+  sensitive-looking field names during a run, and is withheld if one is found. This catches a whole value appearing
+  as it is (also JSON- or HTML-escaped); it cannot notice a value that was split or re-encoded, so it is a detector,
+  not the guarantee. The guarantee is the construction described above.
 
 ## What a result proves
 
@@ -80,8 +89,9 @@ See [DEPLOY.md](DEPLOY.md) for what the host needs and for every variable.
 
 `tests/live-service.test.ts` and `tests/live-server.test.ts` run the service with the repository's test doubles
 behind its steps (the real `planCall`, `work`, `verifyCall`, ledger and report code against the fake Router and
-the fake lab binary): the three scenarios, the queue, pacing, the caps, the rate limits, storage, the request
-limits, the headers, the output guard and what each child process is given. They reach no network.
+the fake lab binary): the three scenarios, the queue, pacing, the caps and their recovery after a crash, payment status when a tool gives
+no answer, stopping with a queue, the rate limits, storage, the request limits, the headers, the output guard, what
+each child process is given, and that a timed-out tool takes its child processes with it. They reach no network.
 
 ## Status
 
