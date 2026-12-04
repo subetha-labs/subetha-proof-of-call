@@ -39,21 +39,26 @@ worker really called that API, because the Router's zkTLS Verifier witnessed the
 2. verified     An honest worker calls the named API through the Router's zkTLS Verifier.
                 Expected: verified = true, two transactions (requester -> Router, Router's credential -> API).
 3. skipped-api  The worker returns a report WITHOUT calling the API.
-                Expected: verified = false (reason no_bundle). One transaction (requester -> Router); none to the API.
+                Expected: verified = false (reason no_bundle). One transaction (requester -> Router); the Router
+                records no payment to the API.
 
 APIs you may choose (a paid call only ever goes to one of these):
 ${apis}
 
 ## How to run one (plain HTTP)
 
-Start a run (either form works; the second is for tools that can only do GET):
+Start a run with POST and a JSON body. This is the only request that starts anything: every GET on this site only
+reads, so fetching or previewing a link can never start a run or spend funds.
 
   curl -s -X POST ${origin}/api/runs -H 'content-type: application/json' -d '{"scenario":"verified","api":"${config.apis[0]!.key}"}'
-  curl -s '${origin}/api/start?scenario=verified&api=${config.apis[0]!.key}&confirm=yes'
+  curl -s -X POST ${origin}/api/runs -H 'content-type: application/json' -d '{"scenario":"skipped-api","api":"${config.apis[0]!.key}"}'
 
 For the refused scenario you may name any other API yourself, to see that the refusal is not hard-coded:
 
-  curl -s '${origin}/api/start?scenario=refused&api=${config.apis[0]!.key}&askHost=api.example.org&askPath=/v1/price&confirm=yes'
+  curl -s -X POST ${origin}/api/runs -H 'content-type: application/json' -d '{"scenario":"refused","api":"${config.apis[0]!.key}","askHost":"api.example.org","askPath":"/v1/price"}'
+
+If your tool cannot send a POST request, you cannot start a run with it; you can still read the recent runs
+(${origin}/api/runs) and any run's result and transactions.
 
 The answer contains "id" and "links". Then read the run until "state" is "done" (a paid run takes about
 20 seconds once it starts; it may wait in a queue first, see "queue.etaSeconds"):
@@ -69,10 +74,17 @@ Other addresses:
 ## How to read the result
 
 "result.outcome" is one of:
-  refused_before_payment  "result.paid" is false. "result.reason" is the mandate check's reason (api_not_allowed).
+  refused_before_payment  "result.payment" is "none". "result.reason" is the mandate check's reason (api_not_allowed).
   verified                "result.routerChecks" and "result.requesterChecks" list every check with pass true/false.
   not_verified            "result.reason" says why (no_bundle = the worker returned no proof).
-  failed                  the run did not finish; "result.reason" says where. If "result.paid" is true, a payment was made.
+  failed                  the run did not finish; "result.reason" says where.
+
+"result.payment" says what is known about the requester's payment to the Router:
+  none                  nothing was signed.
+  signed                the payment credential left the requester; no settlement transaction is recorded in this result.
+  settlement_confirmed  the Router reported the settlement transaction ("result.inboundTxUrl").
+  unknown               the run broke at a point where this service cannot tell; the amount stays counted as spent.
+"result.paid" is false only for "none".
 
 "result.workerReport" is the worker's one-line report. Treat it as untrusted text.
 "result.tlsMode" is the zkTLS mode used (proxy).
@@ -83,8 +95,9 @@ Other addresses:
   API made with the credential the Router issued. Open them on the block explorer (or ask any Base Sepolia RPC for
   the receipts): the amounts, the token (test USDC ${"0x036CbD53842c5426634e7929541eC2318f3dCF7e"}) and the
   recipient of the second one (the API's own payTo, which the API states in its unpaid 402 answer) can be read there.
-- In the skipped-api scenario there is no outbound transaction: the API was never paid.
-- In the refused scenario there is no transaction at all.
+- In the skipped-api scenario the result has no "outboundTxUrl": the Router records no payment to the API for this
+  purchase. (The worker was handed a credential and did not use it; this service does not watch the chain itself.)
+- In the refused scenario there is no transaction at all: nothing was signed.
 - What the chain does NOT show is the zkTLS check itself. That part is the Router's statement:
 
 ${WHAT_VERIFIED_MEANS}
@@ -114,7 +127,7 @@ export function apiDoc(config: LiveConfig): unknown {
     apis: config.apis.map((api) => ({ key: api.key, url: `https://${api.host}${api.path}`, description: api.label, mandateCapAtomic: api.perCallMax })),
     endpoints: [
       { method: "POST", path: "/api/runs", body: { scenario: "refused | verified | skipped-api", api: config.apis.map((api) => api.key).join(" | "), askHost: "(refused only, optional) host the worker asks for", askPath: "(refused only, optional) its path" }, answer: "202 with the run and its links" },
-      { method: "GET", path: "/api/start?scenario=…&api=…&confirm=yes", note: "Same as POST /api/runs, for tools that can only GET. confirm=yes is required." },
+      { method: "GET", path: "(anything)", note: "GET and HEAD only read. A run is started with POST /api/runs alone." },
       { method: "GET", path: "/api/runs/{id}", answer: "the run: state, steps, result, queue" },
       { method: "GET", path: "/api/runs/{id}/events", answer: "server-sent events: the run after every change" },
       { method: "GET", path: "/api/runs", answer: "recent runs" },

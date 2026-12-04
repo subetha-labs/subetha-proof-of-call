@@ -4,6 +4,7 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import path from "node:path";
 
 import type { LiveConfig } from "./config.js";
@@ -15,7 +16,31 @@ import { isRunId, type CreateInput, type LiveService } from "./service.js";
 const MAX_URL = 2048;
 const MAX_BODY = 2048;
 const MAX_STREAMS = 200;
+/** Event streams one address may hold open at a time. */
+export const MAX_STREAMS_PER_ADDRESS = 4;
 const STREAM_LIMIT_MS = 10 * 60_000;
+/** Open connections the service accepts at a time; further ones are closed at once. */
+export const MAX_CONNECTIONS = 256;
+
+function isLoopback(address: string): boolean {
+  return address === "::1" || address.startsWith("127.") || address.startsWith("::ffff:127.");
+}
+
+/**
+ * The address a request is counted under.
+ *
+ * `X-Forwarded-For` is believed only when the operator said a reverse proxy is in front (`trustProxy`) AND the
+ * connection itself comes from this host (loopback), i.e. from that proxy. Then the LAST entry is used: it is the one
+ * the proxy wrote from the connection it accepted (the documented Caddy configuration replaces the header with exactly
+ * that address). Anything the visitor put in the header is to the left of it, or gone, and cannot change the result.
+ * In every other case the connection's own address is used.
+ */
+export function clientAddressOf(peer: string | undefined, forwarded: string | readonly string[] | undefined, trustProxy: boolean): string {
+  const own = peer ?? "unknown";
+  if (!trustProxy || peer === undefined || !isLoopback(peer)) return own;
+  const last = (Array.isArray(forwarded) ? forwarded.join(",") : (forwarded as string | undefined) ?? "").split(",").map((part) => part.trim()).filter((part) => part !== "").pop();
+  return last !== undefined && isIP(last) !== 0 ? last : own;
+}
 
 const PAGE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /** The report is a static page with one inline style sheet and no script. */
@@ -48,7 +73,7 @@ export function runView(record: RunRecord, queue: QueueView): unknown {
           checkItYourself:
             record.result?.outcome === "refused_before_payment"
               ? "No transaction exists for this run: the mandate check refused the call before the Router was asked for anything."
-              : "Open result.inboundTxUrl (requester -> Router) and, if present, result.outboundTxUrl (the Router's credential -> the API) on the block explorer. The zkTLS checks themselves are the Router's statement; see whatVerifiedMeans.",
+              : "result.payment says what is known about the requester's payment. Open result.inboundTxUrl (requester -> Router) and, if present, result.outboundTxUrl (the Router's credential -> the API) on the block explorer; when outboundTxUrl is absent, the Router recorded no payment to the API. The zkTLS checks themselves are the Router's statement; see whatVerifiedMeans.",
           whatVerifiedMeans: WHAT_VERIFIED_MEANS,
           whoIsTrusted: WHO_IS_TRUSTED,
         }
@@ -72,6 +97,7 @@ export function createLiveServer(deps: ServerDeps): Server {
     statics.set(route, { type, body: readFileSync(path.join(deps.publicDir, file), "utf8") });
   }
   let streams = 0;
+  const streamsBy = new Map<string, number>();
 
   const send = (response: ServerResponse, status: number, type: string, body: string, extra: Record<string, string> = {}): void => {
     let out = body;
@@ -100,14 +126,7 @@ export function createLiveServer(deps: ServerDeps): Server {
   const json = (response: ServerResponse, status: number, value: unknown, extra: Record<string, string> = {}): void => send(response, status, "application/json; charset=utf-8", `${JSON.stringify(value, null, 2)}\n`, extra);
   const fail = (response: ServerResponse, status: number, error: string, detail: string, extra: Record<string, string> = {}): void => json(response, status, { error, detail }, extra);
 
-  const addressOf = (request: IncomingMessage): string => {
-    if (config.trustProxy) {
-      const forwarded = request.headers["x-forwarded-for"];
-      const last = (Array.isArray(forwarded) ? forwarded.join(",") : forwarded ?? "").split(",").map((part) => part.trim()).filter((part) => part !== "").pop();
-      if (last !== undefined && last.length <= 64) return last;
-    }
-    return request.socket.remoteAddress ?? "unknown";
-  };
+  const addressOf = (request: IncomingMessage): string => clientAddressOf(request.socket.remoteAddress, request.headers["x-forwarded-for"], config.trustProxy);
 
   const readBody = (request: IncomingMessage): Promise<string | undefined> =>
     new Promise((resolve) => {
@@ -147,8 +166,11 @@ export function createLiveServer(deps: ServerDeps): Server {
   const stream = (request: IncomingMessage, response: ServerResponse, id: string): void => {
     const found = service.get(id);
     if (found === undefined) return fail(response, 404, "not_found", "No such run.");
-    if (streams >= MAX_STREAMS) return fail(response, 503, "too_many_streams", "Too many open event streams; read /api/runs/{id} instead.");
+    const address = addressOf(request);
+    const mine = streamsBy.get(address) ?? 0;
+    if (streams >= MAX_STREAMS || mine >= MAX_STREAMS_PER_ADDRESS) return fail(response, 503, "too_many_streams", "Too many open event streams; read /api/runs/{id} instead.", { "retry-after": "10" });
     streams += 1;
+    streamsBy.set(address, mine + 1);
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-accel-buffering": "no", connection: "keep-alive" });
     let open = true;
     const write = (record: RunRecord): void => {
@@ -166,6 +188,9 @@ export function createLiveServer(deps: ServerDeps): Server {
       if (!open) return;
       open = false;
       streams -= 1;
+      const left = (streamsBy.get(address) ?? 1) - 1;
+      if (left <= 0) streamsBy.delete(address);
+      else streamsBy.set(address, left);
       clearInterval(beat);
       clearTimeout(limit);
       unsubscribe();
@@ -175,7 +200,7 @@ export function createLiveServer(deps: ServerDeps): Server {
     write(found.record);
   };
 
-  return createServer((request, response) => {
+  const server = createServer((request, response) => {
     void (async () => {
       const method = request.method ?? "GET";
       const raw = request.url ?? "/";
@@ -202,12 +227,14 @@ export function createLiveServer(deps: ServerDeps): Server {
         return start(response, input as CreateInput, addressOf(request));
       }
 
-      if (method !== "GET" && method !== "HEAD") return fail(response, 405, "method_not_allowed", "Use GET, or POST /api/runs.", { allow: "GET, HEAD, POST" });
+      if (method !== "GET" && method !== "HEAD") return fail(response, 405, "method_not_allowed", "Use GET to read, or POST /api/runs (JSON) to start a run.", { allow: "GET, HEAD, POST" });
+      // From here on nothing changes anything: GET and HEAD only read. A run is started with POST /api/runs alone,
+      // so a link scanner, a prefetcher or a crawler that fetches an address can never start (or pay for) a run.
 
       const page = statics.get(route);
       if (page !== undefined) return send(response, 200, page.type, page.body);
       if (route === "/healthz") return json(response, 200, { ok: true });
-      if (route === "/robots.txt") return send(response, 200, "text/plain; charset=utf-8", "User-agent: *\nDisallow: /api/start\n");
+      if (route === "/robots.txt") return send(response, 200, "text/plain; charset=utf-8", "User-agent: *\nDisallow: /api/\n");
       if (route === "/llms.txt") {
         // Without a configured public origin, the commands in the guide use the host the reader asked for (shape-checked).
         const host = request.headers.host ?? "";
@@ -217,19 +244,12 @@ export function createLiveServer(deps: ServerDeps): Server {
       if (route === "/api/status") return json(response, 200, service.status());
       if (route === "/api/runs") return json(response, 200, { runs: service.list(30).map(summaryOf) });
 
-      if (route === "/api/start") {
-        // GET with an effect, for assistants that can only fetch a URL. Not for other web pages: a browser says
-        // where a request comes from, and a request another site caused is refused.
-        if ((request.headers["sec-fetch-site"] ?? "same-origin") === "cross-site") return fail(response, 403, "cross_site", "Start runs from this site or from your own tool, not from another web page.");
-        if (url.searchParams.get("confirm") !== "yes") return fail(response, 400, "confirm_missing", "Add confirm=yes to start a run with GET. See /llms.txt.");
-        const param = (name: string): string | undefined => url.searchParams.get(name) ?? undefined;
-        return start(response, { scenario: param("scenario"), api: param("api"), ...(param("askHost") === undefined ? {} : { askHost: param("askHost") }), ...(param("askPath") === undefined ? {} : { askPath: param("askPath") }) }, addressOf(request));
-      }
+      if (route === "/api/start") return fail(response, 405, "post_only", "Runs are started with POST /api/runs and a JSON body, never with GET. See /llms.txt.", { allow: "POST" });
 
       const apiRun = /^\/api\/runs\/([0-9a-f]{12})(\/events)?$/.exec(route);
       if (apiRun !== null) {
         const id = apiRun[1]!;
-        if (apiRun[2] !== undefined) return stream(request, response, id);
+        if (apiRun[2] !== undefined) return method === "GET" ? stream(request, response, id) : fail(response, 405, "method_not_allowed", "The event stream is read with GET.", { allow: "GET" });
         const found = service.get(id);
         return found === undefined ? fail(response, 404, "not_found", "No such run.") : json(response, 200, runView(found.record, found.queue));
       }
@@ -249,4 +269,6 @@ export function createLiveServer(deps: ServerDeps): Server {
       else response.end();
     });
   });
+  server.maxConnections = MAX_CONNECTIONS;
+  return server;
 }

@@ -42,7 +42,7 @@ function main(): void {
 
   const localPaths = [config.dataDir, repoRoot, os.homedir(), env["SUBETHA_ROUTER_DIR"] ?? "", env["SUBETHA_ZKTLS_LAB_DIR"] ?? "", env["SUBETHA_ZKTLS_DELIVERY_BIN"] ?? "", env["SUBETHA_ZKTLS_SRS_DAT"] ?? ""];
   const guard = outputGuard(forbiddenValuesOf(env, SECRET_ENV_NAMES, localPaths));
-  const service = new LiveService({ config, steps: cliSteps({ repoRoot, env, timeoutMs: config.stepTimeoutMs }), log });
+  const service = new LiveService({ config, steps: cliSteps({ repoRoot, env, timeoutMs: config.stepTimeoutMs }), log, guard });
   const server = createLiveServer({ config, service, guard, publicDir: path.join(here, "..", "public"), log });
   server.requestTimeout = 30_000;
   server.headersTimeout = 15_000;
@@ -52,10 +52,13 @@ function main(): void {
   });
 
   const stop = (): void => {
-    log("live: stopping (waiting for the current run)");
+    log("live: stopping (no new runs; queued runs are cancelled; a run that may have paid is left to finish)");
+    // Refuse and cancel first, then stop listening: nothing new is started from here on.
+    service.stop();
     server.close();
+    server.closeIdleConnections();
     void service.idle().then(() => process.exit(0));
-    // A run is bounded by the step timeouts; do not hang forever on a stuck child.
+    // The run in flight is bounded by the step timeouts; do not hang forever on a stuck child.
     setTimeout(() => process.exit(0), 5 * 60_000).unref();
   };
   process.once("SIGINT", stop);

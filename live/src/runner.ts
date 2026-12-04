@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { EXPLORER_TX, NETWORK, USDC, type ApiChoice } from "./config.js";
-import type { Outcome, PublicCheck, PublicResult, PublicStep, RunRecord, Scenario } from "./model.js";
+import type { Outcome, PaymentStatus, PublicCheck, PublicResult, PublicStep, RunRecord, Scenario } from "./model.js";
 import type { ApiTargetText, RunDirs, StepResult, Steps } from "./steps.js";
 
 export const DEFAULT_ASKED_API: ApiTargetText = { method: "GET", host: "not-allowed.example.com", path: "/v1/anything" };
@@ -66,8 +66,13 @@ function checksOf(source: unknown, names: readonly (readonly [string, string])[]
 }
 
 export interface RunOutcome {
-  /** What the requester's own record says was spent (0 when nothing was signed). */
+  /**
+   * What counts against the service's budget: the requester's ledger figure when it can be read; the whole mandate
+   * cap when a payment may have been signed and the ledger cannot be read; 0 only when nothing was reserved.
+   */
   readonly spent: bigint;
+  /** What is known about the requester's payment (never "none" unless that is established). */
+  readonly payment: PaymentStatus;
   /** What happened to the Router's zkTLS session of this run. */
   readonly session: "none" | "closed" | "held";
 }
@@ -80,6 +85,32 @@ export interface RunnerDeps {
   readonly onChange: (record: RunRecord) => void;
   /** Called right before the Router is asked for a quote (the pacing note). */
   readonly onQuote?: () => void;
+  /** Called with values of the tools' output that must never be emitted (credentials, keys, order values). */
+  readonly sensitive?: (value: string) => void;
+}
+
+/** Field names of the tools' JSON whose values are never public. The values are registered with the output guard. */
+const SENSITIVE_FIELD = /(token|secret|bearer|owner_?key|private_?key|signature|payment_?header|authorization|order_?(final|value|key))/i;
+
+/**
+ * Walks a tool's JSON and reports the strings stored directly under a sensitive-looking field name (or in an array
+ * under one). Bounded in depth and count. Objects under such a name are walked but not flagged as a whole, so a
+ * public value nested in them is not registered by accident.
+ */
+export function sensitiveValuesOf(value: unknown): string[] {
+  const out: string[] = [];
+  const walk = (node: unknown, depth: number, flagged: boolean): void => {
+    if (out.length >= 64 || depth > 6) return;
+    if (typeof node === "string") {
+      if (flagged && node.length >= 16) out.push(node);
+    } else if (Array.isArray(node)) {
+      for (const item of node.slice(0, 32)) walk(item, depth + 1, flagged && typeof item === "string");
+    } else if (isRecord(node)) {
+      for (const [key, child] of Object.entries(node).slice(0, 64)) walk(child, depth + 1, SENSITIVE_FIELD.test(key));
+    }
+  };
+  walk(value, 0, false);
+  return out;
 }
 
 const HEADLINES: Record<Outcome, string> = {
@@ -117,13 +148,18 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
   let session: RunOutcome["session"] = "none";
   let outcome: Outcome = "failed";
   let reason: string | undefined;
-  let paid = false;
+  let payment: PaymentStatus = "none";
+  /** True once the paid plan-call was started: from then on only the ledger can say that nothing was paid. */
+  let planAttempted = false;
+  const cap = BigInt(api.perCallMax);
   const extra: { -readonly [K in keyof PublicResult]?: PublicResult[K] } = {};
 
   const attempt = async (key: string, action: () => Promise<StepResult>): Promise<StepResult> => {
     begin(key);
     try {
-      return await action();
+      const result = await action();
+      for (const value of sensitiveValuesOf(result.json)) deps.sensitive?.(value);
+      return result;
     } catch {
       return { ok: false };
     }
@@ -158,20 +194,32 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
       }
     } else {
       deps.onQuote?.();
+      planAttempted = true;
+      // Until the tool or the ledger says otherwise, a started plan-call may have paid: keep the whole cap counted.
+      payment = "unknown";
+      spent = cap;
+      session = "held";
       const plan = await attempt("plan", () => deps.steps.planCall(dirs, deps.trust));
       const json = isRecord(plan.json) ? plan.json : {};
       if (!plan.ok || json["handedOver"] !== true) {
         const why = match(json["reason"], REASON) ?? "plan_call_failed";
-        // `signed: true` means the payment credential left the requester: count the cap as spent, as its ledger does.
         if (json["signed"] === true) {
-          paid = true;
-          spent = BigInt(api.perCallMax);
-          session = "held";
+          // The payment credential left the requester: the amount counts as spent, as its ledger does.
+          payment = "signed";
+          end("plan", false, `${why} (after signing: the amount counts as spent)`);
+        } else if (json["signed"] === false && typeof json["stage"] === "string") {
+          // The tool states that it stopped before signing. The ledger below still decides what stays counted.
+          payment = "none";
+          session = "none";
+          spent = 0n;
+          end("plan", false, `${why} (before signing: nothing was paid)`);
+        } else {
+          // No answer, a cut-off answer, a timeout or a crash: this is NOT evidence that nothing was paid.
+          end("plan", false, `${why} (the tool gave no usable answer: whether a payment was signed is decided from the requester's ledger)`);
         }
-        end("plan", false, json["signed"] === true ? `${why} (after signing: the amount counts as spent)` : `${why} (before signing: nothing was paid)`);
         throw new Halt(why);
       }
-      paid = true;
+      payment = "signed";
       session = "held";
       const amounts = isRecord(json["amounts"]) ? json["amounts"] : {};
       const total = match(amounts["total"], DIGITS);
@@ -183,7 +231,7 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
       if (total !== undefined && upstream !== undefined && routerFee !== undefined) extra.amounts = { total, upstream, routerFee, asset: USDC, network: NETWORK };
       const tls = isRecord(json["tls"]) ? match(json["tls"]["mode"], /^(proxy|mpc)$/) : undefined;
       if (tls !== undefined) extra.tlsMode = tls;
-      end("plan", true, total === undefined ? undefined : `Paid ${total} (smallest unit) to the Router; one credential handed to the worker`);
+      end("plan", true, total === undefined ? undefined : `The Router accepted the requester's payment of ${total} (smallest unit); one credential handed to the worker`);
 
       const skip = record.scenario === "skipped-api";
       const workKey = skip ? "skip" : "work";
@@ -218,6 +266,7 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
       if (inbound !== undefined) {
         extra.inboundTx = inbound;
         extra.inboundTxUrl = `${EXPLORER_TX}${inbound}`;
+        payment = "settlement_confirmed";
       }
       if (outbound !== undefined) {
         extra.outboundTx = outbound;
@@ -240,15 +289,29 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
     summary.state = "pending";
     begin("summary");
     let ok = false;
+    let ledgerRead = false;
     try {
       const ledger = await deps.steps.ledger(dirs);
       const json = isRecord(ledger.json) ? ledger.json : {};
       const consumed = match(json["consumed"], DIGITS);
       const totalMax = match(json["totalMax"], DIGITS);
-      if (consumed !== undefined && totalMax !== undefined && typeof json["calls"] === "number" && typeof json["verifiedCalls"] === "number") {
+      if (ledger.ok && consumed !== undefined && totalMax !== undefined && typeof json["calls"] === "number" && typeof json["verifiedCalls"] === "number") {
+        ledgerRead = true;
         extra.budget = { consumed, totalMax, paidCalls: json["calls"], verifiedCalls: json["verifiedCalls"] };
-        // The requester's ledger is the authority on what was spent.
-        if (paid) spent = BigInt(consumed);
+        // The requester's ledger is the authority on what was spent, whatever the tools printed or did not print.
+        // It reserves before signing, so "nothing reserved" proves "nothing signed"; a reservation whose plan-call
+        // gave no answer may have been signed.
+        const reservedInLedger = BigInt(consumed);
+        if (planAttempted) {
+          const toolSaysSigned = payment === "signed" || payment === "settlement_confirmed";
+          if (reservedInLedger > 0n || !toolSaysSigned) spent = reservedInLedger;
+          if (reservedInLedger === 0n && !toolSaysSigned) {
+            payment = "none";
+            session = "none";
+          }
+          // Reserved while the tool said "not signed": nothing was paid, and the reservation still counts (payment stays "none").
+          // Reserved while the tool gave no answer: payment stays "unknown".
+        }
       }
       const report = await deps.steps.report(dirs, reportFile);
       if (report.ok && existsSync(reportFile)) extra.reportPath = `/runs/${record.id}/report`;
@@ -256,14 +319,23 @@ export async function runScenario(deps: RunnerDeps, record: RunRecord, api: ApiC
     } catch {
       ok = false;
     }
+    // A paid plan-call was started and the ledger cannot be read: the payment status cannot be established.
+    if (planAttempted && !ledgerRead) {
+      if (payment === "none") payment = "unknown";
+      if (spent < cap) spent = cap;
+      if (session === "none") session = "held";
+    }
     end("summary", ok, ok ? undefined : "summary_incomplete");
+  } else if (planAttempted) {
+    payment = payment === "none" ? "unknown" : payment;
+    spent = cap;
   }
 
-  record.result = { outcome, headline: HEADLINES[outcome], ...(reason === undefined ? {} : { reason }), paid, ...extra };
+  record.result = { outcome, headline: HEADLINES[outcome], ...(reason === undefined ? {} : { reason }), paid: payment !== "none", payment, ...extra };
   record.state = "done";
   record.finishedAt = iso();
   deps.onChange(record);
-  return { spent, session };
+  return { spent, session, payment };
 }
 
 class Halt extends Error {

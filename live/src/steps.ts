@@ -4,7 +4,7 @@
  * the requester process gets the Router credentials and the funding key, the worker process gets only the lab
  * variables. The service itself never calls the Router and never signs.
  */
-import { execFile } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 
 export interface RunDirs {
@@ -88,14 +88,98 @@ export function workerEnvOf(env: Env, dirs: RunDirs): Record<string, string> {
   return { PATH: env["PATH"] ?? "/usr/bin:/bin", HOME: dirs.root, ...pick(env, WORKER_ENV), AGENT_WORKER_HOME: dirs.workerHome, AGENT_HANDOFF_DIR: dirs.handoffDir };
 }
 
-export type Exec = (file: string, args: readonly string[], options: { readonly cwd: string; readonly env: Record<string, string>; readonly timeoutMs: number }) => Promise<{ readonly code: number; readonly stdout: string }>;
+export type Exec = (file: string, args: readonly string[], options: { readonly cwd: string; readonly env: Record<string, string>; readonly timeoutMs: number; readonly killGraceMs?: number }) => Promise<{ readonly code: number; readonly stdout: string }>;
 
-/** Runs one tool. stderr is dropped: it is for a person at a terminal and may name local paths. */
+const MAX_STDOUT = 4 * 1024 * 1024;
+/** After SIGTERM, how long the process group gets before SIGKILL. */
+export const KILL_GRACE_MS = 3000;
+/** After the tool itself exited, how long its output pipe may stay open (held by something it started). */
+const DRAIN_MS = 1000;
+
+/** True while any process of the group exists (EPERM = it exists and is not ours to signal). */
+function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+function signalGroup(pgid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pgid, signal);
+  } catch {
+    // The group is already gone.
+  }
+}
+
+/** Stops a whole process group: SIGTERM, SIGKILL after `graceMs`, and resolves only when nothing of it is left. */
+export function stopGroup(pgid: number, graceMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (!groupAlive(pgid)) return resolve();
+    signalGroup(pgid, "SIGTERM");
+    const kill = setTimeout(() => signalGroup(pgid, "SIGKILL"), graceMs);
+    const poll = setInterval(() => {
+      if (groupAlive(pgid)) return;
+      clearTimeout(kill);
+      clearInterval(poll);
+      resolve();
+    }, 25);
+  });
+}
+
+/**
+ * Runs one tool in its own process group. stderr is dropped: it is for a person at a terminal and may name local
+ * paths. On timeout (or too much output) the WHOLE group is stopped — the tool and anything it started, such as the
+ * native prover — and the promise resolves only when the group is gone, so the next step or run never overlaps an
+ * orphan. The same sweep runs after a normal exit if the tool left something behind.
+ */
 export const nodeExec: Exec = (file, args, options) =>
   new Promise((resolve) => {
-    execFile(file, [...args], { cwd: options.cwd, env: options.env, timeout: options.timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-      const code = error === null ? 0 : typeof (error as { code?: unknown }).code === "number" ? (error as unknown as { code: number }).code : 1;
-      resolve({ code, stdout: String(stdout) });
+    const grace = options.killGraceMs ?? KILL_GRACE_MS;
+    let child: ChildProcess;
+    try {
+      child = spawn(file, [...args], { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "ignore"], detached: true });
+    } catch {
+      resolve({ code: 1, stdout: "" });
+      return;
+    }
+    const pgid = child.pid;
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let aborted = false;
+    let settled = false;
+    let drain: NodeJS.Timeout | undefined;
+
+    const finish = (code: number): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (drain !== undefined) clearTimeout(drain);
+      const stdout = aborted ? "" : Buffer.concat(chunks).toString("utf8");
+      // Whatever the tool started must be gone before the caller goes on.
+      void (pgid === undefined ? Promise.resolve() : stopGroup(pgid, grace)).then(() => resolve({ code, stdout }));
+    };
+    const abort = (): void => {
+      if (aborted || settled) return;
+      aborted = true;
+      chunks.length = 0;
+      // 124: the conventional "timed out" status.
+      finish(124);
+    };
+    const timer = setTimeout(abort, options.timeoutMs);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (aborted) return;
+      size += chunk.length;
+      if (size > MAX_STDOUT) return abort();
+      chunks.push(chunk);
+    });
+    child.on("error", () => finish(1));
+    child.on("exit", (code) => {
+      // Normally `close` follows at once. If something the tool started still holds the pipe, do not wait for it.
+      drain = setTimeout(() => finish(code ?? 1), DRAIN_MS);
+      child.once("close", () => finish(code ?? 1));
     });
   });
 

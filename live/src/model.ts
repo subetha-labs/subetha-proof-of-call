@@ -21,15 +21,24 @@ export interface PublicCheck {
   readonly pass: boolean;
 }
 
-export type Outcome = "refused_before_payment" | "verified" | "not_verified" | "failed";
+export type PaymentStatus = "none" | "signed" | "settlement_confirmed" | "unknown";
+
+export type Outcome ="refused_before_payment" | "verified" | "not_verified" | "failed";
 
 export interface PublicResult {
   readonly outcome: Outcome;
   readonly headline: string;
   /** A reason code of the tools (`api_not_allowed`, `no_bundle`, …) or of the service. */
   readonly reason?: string;
-  /** Whether the requester signed a payment in this run. */
+  /** False only when it is established that the requester signed no payment in this run (true also when that is unknown). */
   readonly paid: boolean;
+  /**
+   * What is known about the requester's payment to the Router:
+   * `none` = nothing was signed; `signed` = the payment credential left the requester, no settlement transaction is
+   * recorded here; `settlement_confirmed` = the Router reported the settlement transaction (`inboundTx`);
+   * `unknown` = the run broke at a point where the service cannot tell (the amount stays counted against the budget).
+   */
+  readonly payment: PaymentStatus;
   readonly paymentId?: string;
   readonly amounts?: { readonly total: string; readonly upstream: string; readonly routerFee: string; readonly asset: string; readonly network: string };
   readonly inboundTx?: string;

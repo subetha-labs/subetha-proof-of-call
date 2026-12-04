@@ -82,8 +82,19 @@
     var lines = {
       refused_before_payment: "The requester compared the API the worker asked for with the mandate and refused. It signed nothing, asked the Router for nothing, and no funds moved.",
       verified: "The Router's zkTLS Verifier witnessed the call, and the requester decrypted the proven response with its own key. Nothing the worker said was used to reach this verdict.",
-      not_verified: "The requester paid the Router, but nothing shows that the API was called, so the call is not accepted. The amount still counts against the budget.",
-      failed: result.paid ? "The run stopped after the requester had paid the Router. The amount counts as spent." : "The run stopped before any payment."
+      not_verified: "The requester's payment went to the Router, but nothing shows that the API was called, so the call is not accepted. The amount still counts against the budget.",
+      failed: {
+        none: "The run stopped before the requester signed any payment. Nothing was paid.",
+        signed: "The run stopped after the requester had signed a payment for the Router. No settlement transaction is recorded here; the amount counts as spent.",
+        settlement_confirmed: "The run stopped after the requester's payment to the Router was settled. The amount counts as spent.",
+        unknown: "The run stopped at a point where this service cannot tell whether a payment was signed. The amount stays counted as spent."
+      }[result.payment || (result.paid ? "unknown" : "none")]
+    };
+    var PAYMENT = {
+      none: "none: the requester signed nothing",
+      signed: "signed by the requester; no settlement transaction is recorded in this result",
+      settlement_confirmed: "settled (the Router reported the transaction below)",
+      unknown: "unknown: the run broke before this could be established; the amount stays counted as spent"
     };
     box.appendChild(el("p", null, lines[result.outcome] || ""));
     if (result.reason) { var reason = el("p", "meta", "Recorded reason: "); reason.appendChild(el("code", null, result.reason)); box.appendChild(reason); }
@@ -97,9 +108,11 @@
     if (result.workerReport) fact(facts, "Worker's report (untrusted text)", result.workerReport);
     if (result.amounts) fact(facts, result.outcome === "verified" ? "Paid for this call" : "Counted against the budget", units(result.amounts.total) + ": " + units(result.amounts.upstream) + " for the API, " + units(result.amounts.routerFee) + " Router fee");
     if (result.paymentId) fact(facts, "Payment id", el("code", null, result.paymentId));
+    var payment = result.payment || (result.paid ? "unknown" : "none");
+    fact(facts, "Requester's payment", PAYMENT[payment] || payment);
     if (result.inboundTxUrl) fact(facts, "Requester → Router", link(result.inboundTxUrl, result.inboundTx));
-    if (result.paid) fact(facts, "Router's credential → API", result.outboundTxUrl ? link(result.outboundTxUrl, result.outboundTx) : "none: the API was not paid");
-    if (!result.paid) fact(facts, "Transactions", "none: nothing was paid");
+    if (payment !== "none") fact(facts, "Router's credential → API", result.outboundTxUrl ? link(result.outboundTxUrl, result.outboundTx) : "not recorded: the Router reports no payment to the API for this purchase");
+    if (payment === "none") fact(facts, "Transactions", "none: nothing was signed");
     if (result.tlsMode) fact(facts, "zkTLS mode", result.tlsMode);
     if (result.responseSha256) fact(facts, "Proven response", (result.responseBytes || "?") + " bytes, sha256 " + result.responseSha256);
     if (result.budget) fact(facts, "Budget of this mandate", units(result.budget.consumed) + " spent of " + units(result.budget.totalMax) + "; " + result.budget.verifiedCalls + " verified of " + result.budget.paidCalls + " paid call(s)");

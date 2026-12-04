@@ -41,7 +41,7 @@ export interface LiveConfig {
   readonly perIpPerDay: number;
   readonly globalPerHour: number;
   readonly maxQueue: number;
-  /** Take the client address from the last `X-Forwarded-For` hop (set only behind a trusted reverse proxy). */
+  /** A reverse proxy on this host is in front: on loopback connections the last `X-Forwarded-For` hop is the client address. */
   readonly trustProxy: boolean;
   readonly retainRuns: number;
   readonly apis: readonly ApiChoice[];
@@ -104,8 +104,13 @@ export function configOf(env: Env, repoRoot: string): LiveConfig {
   if (origin !== "" && !/^https?:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?$/.test(origin)) throw new ConfigError("LIVE_PUBLIC_ORIGIN must be an origin like https://demo.example.org");
   const trust = text(env, "LIVE_TRUST") ?? "mozilla";
   if (trust !== "mozilla" && trust !== "lab-fixture-ca") throw new ConfigError("LIVE_TRUST must be mozilla or lab-fixture-ca");
+  const host = text(env, "LIVE_HOST") ?? "127.0.0.1";
+  const trustProxy = text(env, "LIVE_TRUST_PROXY") === "1";
+  // Behind a proxy the service must not also be reachable directly: a direct caller could then present itself as
+  // the proxy. The server additionally believes the forwarded address only on connections from this host.
+  if (trustProxy && !(host === "127.0.0.1" || host === "::1" || host === "localhost")) throw new ConfigError("LIVE_TRUST_PROXY=1 needs LIVE_HOST to be a loopback address (the reverse proxy runs on the same host)");
   return {
-    host: text(env, "LIVE_HOST") ?? "127.0.0.1",
+    host,
     port: int(env, "LIVE_PORT", 8600, 65535),
     dataDir,
     publicOrigin: origin,
@@ -116,7 +121,7 @@ export function configOf(env: Env, repoRoot: string): LiveConfig {
     perIpPerDay: int(env, "LIVE_RUNS_PER_IP_PER_DAY", 20, 100_000),
     globalPerHour: int(env, "LIVE_RUNS_PER_HOUR", 40, 100_000),
     maxQueue: int(env, "LIVE_MAX_QUEUE", 8, 1000),
-    trustProxy: text(env, "LIVE_TRUST_PROXY") === "1",
+    trustProxy,
     retainRuns: int(env, "LIVE_RETAIN_RUNS", 200, 100_000),
     apis: apisOf(env),
     trust,

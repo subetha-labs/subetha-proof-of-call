@@ -47,31 +47,48 @@ export interface BudgetState {
   readonly day: string;
   readonly spentToday: string;
   readonly spentLifetime: string;
+  /** Amounts held for runs that are queued or running, by run id. Written before a run is accepted. */
+  readonly reservations?: Readonly<Record<string, string>>;
 }
 
-export type BudgetVerdict = { readonly ok: true } | { readonly ok: false; readonly reason: "budget_exhausted_today" | "budget_exhausted" };
+export type BudgetVerdict = { readonly ok: true } | { readonly ok: false; readonly reason: "budget_exhausted_today" | "budget_exhausted" | "budget_unavailable" };
 
 const dayOf = (nowMs: number): string => new Date(nowMs).toISOString().slice(0, 10);
+const AMOUNT = /^[0-9]{1,30}$/;
+const RESERVATION_ID = /^[0-9a-f]{12}$/;
 
 /**
- * The spending caps. A paid run reserves its mandate cap before anything is signed and is settled to what the
- * requester's own record says was spent afterwards. The file survives restarts; an unreadable file stops paid runs.
+ * The spending caps. A paid run reserves its mandate cap before it is accepted, and the reservation is WRITTEN TO
+ * DISK first: a crash between signing and settling leaves it in the file, and the next process must resolve it
+ * (`unresolved()` / `settle`) before anything else. It is settled to what the requester's own ledger says was spent.
+ * If the file cannot be read or written, paid runs stop: an unknown state never turns into "nothing spent yet".
  */
 export class Budget {
   #day: string;
   #today: bigint;
   #lifetime: bigint;
-  #reserved = 0n;
+  readonly #reservations = new Map<string, bigint>();
+  readonly #inherited = new Set<string>();
   #broken = false;
+  readonly #write: (file: string, state: BudgetState) => void;
 
-  constructor(private readonly file: string, private readonly caps: { readonly daily: bigint; readonly lifetime: bigint }, nowMs: number) {
+  constructor(private readonly file: string, private readonly caps: { readonly daily: bigint; readonly lifetime: bigint }, nowMs: number, write: (file: string, state: BudgetState) => void = writePrivateJson) {
+    this.#write = write;
     this.#day = dayOf(nowMs);
     this.#today = 0n;
     this.#lifetime = 0n;
     if (existsSync(file)) {
       try {
         const saved = JSON.parse(readFileSync(file, "utf8")) as Partial<BudgetState>;
-        if (typeof saved.day !== "string" || typeof saved.spentToday !== "string" || typeof saved.spentLifetime !== "string" || !/^[0-9]{1,30}$/.test(saved.spentToday) || !/^[0-9]{1,30}$/.test(saved.spentLifetime)) throw new Error("shape");
+        if (typeof saved.day !== "string" || typeof saved.spentToday !== "string" || typeof saved.spentLifetime !== "string" || !AMOUNT.test(saved.spentToday) || !AMOUNT.test(saved.spentLifetime)) throw new Error("shape");
+        const reservations = saved.reservations ?? {};
+        if (typeof reservations !== "object" || reservations === null || Array.isArray(reservations)) throw new Error("shape");
+        for (const [id, value] of Object.entries(reservations)) {
+          if (!RESERVATION_ID.test(id) || typeof value !== "string" || !AMOUNT.test(value)) throw new Error("shape");
+          // Left by a process that stopped before settling: counted until the owner of this object resolves it.
+          this.#reservations.set(id, BigInt(value));
+          this.#inherited.add(id);
+        }
         this.#lifetime = BigInt(saved.spentLifetime);
         this.#today = saved.day === this.#day ? BigInt(saved.spentToday) : 0n;
       } catch {
@@ -89,41 +106,76 @@ export class Budget {
     }
   }
 
-  check(amount: bigint, nowMs: number): BudgetVerdict {
-    this.#roll(nowMs);
-    if (this.#broken) return { ok: false, reason: "budget_exhausted" };
-    if (this.#lifetime + this.#reserved + amount > this.caps.lifetime) return { ok: false, reason: "budget_exhausted" };
-    if (this.#today + this.#reserved + amount > this.caps.daily) return { ok: false, reason: "budget_exhausted_today" };
-    return { ok: true };
+  #held(): bigint {
+    let sum = 0n;
+    for (const value of this.#reservations.values()) sum += value;
+    return sum;
   }
 
-  /** Holds `amount` for a run that is queued or running. */
-  reserve(amount: bigint, nowMs: number): BudgetVerdict {
-    const verdict = this.check(amount, nowMs);
-    if (verdict.ok) this.#reserved += amount;
-    return verdict;
-  }
-
-  /** Ends a reservation: `spent` (0 when nothing was signed) is added to the day and the lifetime figures. */
-  settle(reserved: bigint, spent: bigint, nowMs: number): void {
-    this.#roll(nowMs);
-    this.#reserved = this.#reserved >= reserved ? this.#reserved - reserved : 0n;
-    if (spent > 0n) {
-      this.#today += spent;
-      this.#lifetime += spent;
-      writePrivateJson(this.file, this.state());
+  #persist(): boolean {
+    try {
+      this.#write(this.file, this.state());
+      return true;
+    } catch {
+      // What is on disk no longer matches: stop paid runs until an operator looks.
+      this.#broken = true;
+      return false;
     }
   }
 
+  check(amount: bigint, nowMs: number): BudgetVerdict {
+    this.#roll(nowMs);
+    if (this.#broken) return { ok: false, reason: "budget_unavailable" };
+    const held = this.#held();
+    if (this.#lifetime + held + amount > this.caps.lifetime) return { ok: false, reason: "budget_exhausted" };
+    if (this.#today + held + amount > this.caps.daily) return { ok: false, reason: "budget_exhausted_today" };
+    return { ok: true };
+  }
+
+  /** Holds `amount` for run `id`, durably. The run may only be accepted when this answers ok. */
+  reserve(id: string, amount: bigint, nowMs: number): BudgetVerdict {
+    const verdict = this.check(amount, nowMs);
+    if (!verdict.ok) return verdict;
+    if (!RESERVATION_ID.test(id) || this.#reservations.has(id)) return { ok: false, reason: "budget_unavailable" };
+    this.#reservations.set(id, amount);
+    if (!this.#persist()) {
+      this.#reservations.delete(id);
+      return { ok: false, reason: "budget_unavailable" };
+    }
+    return verdict;
+  }
+
+  /** Reservations a previous process left unsettled (run id and amount). */
+  unresolved(): { readonly id: string; readonly amount: bigint }[] {
+    return [...this.#inherited].map((id) => ({ id, amount: this.#reservations.get(id) ?? 0n }));
+  }
+
+  /** Ends the reservation of run `id`: `spent` (0 when nothing was reserved or signed) is added to the day and lifetime figures. */
+  settle(id: string, spent: bigint, nowMs: number): void {
+    this.#roll(nowMs);
+    const had = this.#reservations.delete(id);
+    this.#inherited.delete(id);
+    // Nothing held and nothing spent (the free scenario): there is nothing to write.
+    if (!had && spent <= 0n) return;
+    if (spent > 0n) {
+      this.#today += spent;
+      this.#lifetime += spent;
+    }
+    this.#persist();
+  }
+
   state(): BudgetState {
-    return { day: this.#day, spentToday: this.#today.toString(), spentLifetime: this.#lifetime.toString() };
+    const reservations: Record<string, string> = {};
+    for (const [id, value] of this.#reservations) reservations[id] = value.toString();
+    return { day: this.#day, spentToday: this.#today.toString(), spentLifetime: this.#lifetime.toString(), reservations };
   }
 
   /** What a visitor may know: whether paid runs are possible, and the day's remaining amount. */
   view(nowMs: number): { readonly paidRunsPossible: boolean; readonly remainingToday: string; readonly dailyCap: string } {
     this.#roll(nowMs);
-    const leftToday = this.caps.daily - this.#today - this.#reserved;
-    const leftLifetime = this.caps.lifetime - this.#lifetime - this.#reserved;
+    const held = this.#held();
+    const leftToday = this.caps.daily - this.#today - held;
+    const leftLifetime = this.caps.lifetime - this.#lifetime - held;
     const left = this.#broken ? 0n : leftToday < leftLifetime ? leftToday : leftLifetime;
     return { paidRunsPossible: left > 0n, remainingToday: (left > 0n ? left : 0n).toString(), dailyCap: this.caps.daily.toString() };
   }
