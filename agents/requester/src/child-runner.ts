@@ -27,6 +27,7 @@ import {
   MANDATE_VERSION,
   parseChildMandate,
   parseChildResult,
+  parseDelegatedSupplyInput,
   sha256Hex,
   suppliedTextOf,
   type AllowedApi,
@@ -84,6 +85,8 @@ export interface HireSeqsContext {
   /** The task's own home (where `hire-seqs.json` lives). */
   readonly home: string;
   readonly taskId: string;
+  /** The task secret R sent this task's worker (every persisted payload must carry exactly it). */
+  readonly taskSecret?: string;
   readonly tree: BudgetTree;
   /** Configured child names (DH-5): `checkHire`'s `allowedNames`. */
   readonly allowedNames: readonly string[];
@@ -227,6 +230,115 @@ export function childCallsOf(home: string, record: HireRecord | undefined): Chil
   return rows.sort((a, b) => a.callNumber - b.callNumber);
 }
 
+/** Allowed successor states of a hire seq (spec 3.4). */
+const NEXT: Readonly<Record<HireSeqHistoryState["state"], readonly HireSeqHistoryState["state"][]>> = {
+  received: ["refused", "bound"],
+  refused: ["supplying"],
+  bound: ["child_started", "child_ended"],
+  child_started: ["child_ended"],
+  child_ended: ["supplying"],
+  supplying: ["supplied"],
+  supplied: [],
+};
+
+/**
+ * Strict check of a task's hire-seq records against themselves and the journal, before anything is resumed or sent
+ * (DB-1: a record R could not have written stops R): unique seqs in order, the history starts `received` with the
+ * action's digest and follows the allowed transitions with exactly the frozen fields, `bound` / `refused` / `child_ended`
+ * agree with the journal's decision of that seq, and a persisted payload is exactly what R would rebuild from them.
+ */
+export function validateHireSeqs(records: HireSeqRecords, taskId: string, tree: BudgetTree, taskSecret?: string): void {
+  const bad = (code: string): never => {
+    throw new TreeCorruptError(code);
+  };
+  let last = 0;
+  const keys: Record<string, readonly string[]> = {
+    received: ["state", "actionSha256", "at"],
+    refused: ["state", "reason", "at"],
+    bound: ["state", "childTaskId", "childMandateSha256", "at"],
+    child_started: ["state", "resolved", "at"],
+    child_ended: ["state", "childResultSha256", "at"],
+    supplying: ["state", "payload", "at"],
+    supplied: ["state", "outcome", "textSha256", "at"],
+  };
+  for (const entry of records.seqs) {
+    if (!Number.isSafeInteger(entry.seq) || entry.seq <= last) bad("hire_seqs_order");
+    last = entry.seq;
+    const actionSha256 = hireActionSha256(entry.action);
+    const decided = tree.state.hireSeqs.get(`${taskId}\n${entry.seq}`);
+    let previous: HireSeqHistoryState["state"] | undefined;
+    let refusedReason: string | undefined;
+    let boundChild: string | undefined;
+    let endedDigest: string | undefined;
+    for (const state of entry.history as readonly Stamped[]) {
+      if (!isRecord(state) || typeof state.at !== "string" || !(state.state in keys)) bad("hire_seqs_state");
+      const allowed = keys[state.state]!;
+      if (!Object.keys(state).every((key) => allowed.includes(key)) || !allowed.filter((key) => key !== "textSha256").every((key) => Object.hasOwn(state, key))) bad("hire_seqs_state");
+      if (previous === undefined ? state.state !== "received" : !NEXT[previous].includes(state.state)) bad("hire_seqs_transition");
+      switch (state.state) {
+        case "received":
+          if (state.actionSha256 !== actionSha256) bad("hire_seqs_action");
+          break;
+        case "refused":
+          if (decided === undefined || decided.state !== "refused" || decided.actionSha256 !== actionSha256 || decided.reason !== state.reason) bad("hire_seqs_journal");
+          refusedReason = state.reason;
+          break;
+        case "bound": {
+          if (decided === undefined || decided.state !== "bound" || decided.actionSha256 !== actionSha256 || decided.childTaskId !== state.childTaskId) bad("hire_seqs_journal");
+          const node = tree.nodeOf(taskId);
+          const mandate = childMandateOf(entry.action, { rootTaskId: tree.state.rootTaskId, taskId, depth: node.depth });
+          if (mandate.childTaskId !== state.childTaskId || childMandateSha256(mandate) !== state.childMandateSha256) bad("hire_seqs_mandate");
+          boundChild = state.childTaskId;
+          break;
+        }
+        case "child_started":
+          if (typeof state.resolved !== "boolean") bad("hire_seqs_state");
+          break;
+        case "child_ended": {
+          const journaled = tree.events.find((event) => event.type === "child_ended" && event.childTaskId === boundChild);
+          if (journaled === undefined || journaled.type !== "child_ended" || journaled.childResultSha256 !== state.childResultSha256) bad("hire_seqs_journal");
+          endedDigest = state.childResultSha256;
+          break;
+        }
+        case "supplying": {
+          const payload = state.payload as DelegatedSupplyInput;
+          const parsed = parseDelegatedSupplyInput(payload);
+          if (!parsed.ok || canonicalJson(parsed.value) !== canonicalJson(payload) || payload.taskId !== taskId || payload.seq !== entry.seq) bad("hire_seqs_payload");
+          if (taskSecret !== undefined && payload.taskSecret !== taskSecret) bad("hire_seqs_payload");
+          if (payload.outcome === "child_result") {
+            if (endedDigest === undefined || payload.childSha256 !== endedDigest || payload.child.childTaskId !== boundChild) bad("hire_seqs_payload");
+          } else {
+            // A refusal payload is rebuilt exactly as R writes it.
+            if (payload.outcome !== "refused" || refusedReason === undefined) bad("hire_seqs_payload");
+            const text = hireRefusedText(refusedReason!);
+            const expected = { taskId, taskSecret: payload.taskSecret, seq: entry.seq, outcome: "refused", text, textSha256: sha256Hex(text), reason: refusedReason };
+            if (canonicalJson(expected) !== canonicalJson(payload)) bad("hire_seqs_payload");
+          }
+          break;
+        }
+        case "supplied": {
+          const supplying = [...entry.history].reverse().find((candidate) => candidate.state === "supplying") as Extract<Stamped, { state: "supplying" }>;
+          const payload = supplying.payload;
+          const expected = payload.outcome === "child_result" ? payload.childSha256 : payload.textSha256;
+          if (state.outcome !== payload.outcome || state.textSha256 !== expected) bad("hire_seqs_supplied");
+          break;
+        }
+      }
+      previous = state.state;
+    }
+    if (previous === undefined) bad("hire_seqs_state");
+    // The journal must not hold a decision the record lost (a record rolled back): only `received` may lag it.
+    if (decided !== undefined && previous === "received" && decided.actionSha256 !== actionSha256) bad("hire_seqs_journal");
+  }
+  // Every journaled decision of this task belongs to a recorded hire seq (the record is written first).
+  for (const [key, decided] of tree.state.hireSeqs) {
+    const [parent, seq] = key.split("\n");
+    if (parent !== taskId) continue;
+    const entry = records.seqs.find((candidate) => candidate.seq === Number(seq));
+    if (entry === undefined || hireActionSha256(entry.action) !== decided.actionSha256) bad("hire_seqs_missing");
+  }
+}
+
 export class HireSeqs {
   readonly #ctx: HireSeqsContext;
   #records: HireSeqRecords;
@@ -234,6 +346,7 @@ export class HireSeqs {
   constructor(ctx: HireSeqsContext) {
     this.#ctx = ctx;
     this.#records = readHireSeqs(ctx.home, ctx.taskId);
+    validateHireSeqs(this.#records, ctx.taskId, ctx.tree, ctx.taskSecret);
   }
 
   get records(): HireSeqRecords {
@@ -480,6 +593,9 @@ export class HireSeqs {
           });
         }
         if (!ran.ok && ran.reason === "requester_stopping") return "stopping";
+        // A lock left in the child's home by a process that died: never a child outcome; R stops for this tree and
+        // the operator removes the lock by hand (it is never removed automatically).
+        if (!ran.ok && ran.reason === "hire_in_progress") throw new TreeCorruptError("child_hire_lock_held");
         entry = this.#pushStarted(entry, true);
         result = answeredOrNot(base, home, worker, ran);
       }

@@ -159,6 +159,34 @@ interface TaskState {
   /** The task's per-call secrets as last read from the requester's home (final once the task has ended). */
   secrets?: readonly string[];
   reportWritten?: boolean;
+  /** Registered at a restart (DS-2) rather than hired by this process. */
+  resumed?: boolean;
+  /** Lock files a dead process left in the task's homes (DS-5: reported, never removed automatically). */
+  staleLocks?: readonly string[];
+}
+
+/** Per-home lock files (hire, planner, verification) under a task's requester home and its children's homes. */
+export function homeLocksOf(home: string): string[] {
+  const out: string[] = [];
+  const scan = (dir: string): void => {
+    for (const name of ["hire.lock", "plan.lock"]) if (existsSync(path.join(dir, name))) out.push(path.join(dir, name));
+    let calls: string[] = [];
+    try {
+      calls = readdirSync(path.join(dir, "calls"));
+    } catch {
+      calls = [];
+    }
+    for (const call of calls.slice(0, 64)) if (existsSync(path.join(dir, "calls", call, "verify.lock"))) out.push(path.join(dir, "calls", call, "verify.lock"));
+  };
+  scan(home);
+  let children: string[] = [];
+  try {
+    children = readdirSync(path.join(home, "children")).filter((name) => /^c-[0-9a-f]{32}$/.test(name));
+  } catch {
+    children = [];
+  }
+  for (const child of children.slice(0, 16)) scan(path.join(home, "children", child));
+  return out;
 }
 
 const DIGITS = /^[1-9][0-9]{0,17}$/;
@@ -585,7 +613,9 @@ export class RequesterCore {
 
   async #runEns(task: TaskState, seam: EnsHireSeam): Promise<void> {
     const ens = task.ens!;
-    if (this.#stopping || this.#halted || this.#now() >= task.mandate.expiresAtMs) {
+    // A resumed task is reconciled even after its mandate expired (paid calls are finished and verified, results
+    // supplied); the hire itself refuses every new spending after expiry.
+    if (this.#stopping || this.#halted || (task.resumed !== true && this.#now() >= task.mandate.expiresAtMs)) {
       task.state = "failed";
       task.failure = this.#stopping ? "requester_stopping" : this.#halted ? "worker_cleanup_failed" : "mandate_expired_before_start";
       return;
@@ -654,9 +684,19 @@ export class RequesterCore {
       if (!mandate.ok || snapshot === undefined || !isRecord(snapshot) || typeof record["instruction"] !== "string" || !Array.isArray(record["apis"])) continue;
       const delegatedRaw = record["delegated"];
       const delegated = isRecord(delegatedRaw) && typeof delegatedRaw["maxChildren"] === "number" && Array.isArray(delegatedRaw["childNames"]) ? { maxChildren: delegatedRaw["maxChildren"], childNames: delegatedRaw["childNames"] as string[] } : undefined;
-      const task: TaskState = { id: name, mandateId: "resumed", worker: "ens", ens: { snapshot, apis: record["apis"] as HireApi[], ...(delegated === undefined ? {} : { delegated }) }, instruction: record["instruction"], dirs, mandate: mandate.value, state: "queued", events: [] };
+      const task: TaskState = { id: name, mandateId: "resumed", worker: "ens", ens: { snapshot, apis: record["apis"] as HireApi[], ...(delegated === undefined ? {} : { delegated }) }, instruction: record["instruction"], dirs, mandate: mandate.value, state: "queued", events: [], resumed: true };
       this.#tasks.set(name, task);
-      if (unfinishedHire(dirs.home) || hire === undefined) {
+      const verdictMissing = hire?.result !== undefined && !existsSync(path.join(dirs.home, "task-verdict.json"));
+      if (unfinishedHire(dirs.home) || hire === undefined || verdictMissing) {
+        // Only the owner of the data directory gets here, so a per-home lock is left by a process that is gone:
+        // reported, never removed automatically (DS-5); the task waits for the operator.
+        const locks = homeLocksOf(dirs.home);
+        if (locks.length > 0) {
+          task.state = "failed";
+          task.failure = "stale_lock";
+          task.staleLocks = locks;
+          continue;
+        }
         if (seam === undefined) {
           task.state = "failed";
           task.failure = "ens_worker_not_available";
@@ -680,6 +720,11 @@ export class RequesterCore {
       if (task.state === "failed") task.failure = ended ?? "no_verdict";
     }
     return queued;
+  }
+
+  /** Stale per-home locks found at the last `resumeTasks`, by task (DS-5). */
+  staleLocks(): { readonly taskId: string; readonly locks: readonly string[] }[] {
+    return [...this.#tasks.values()].filter((task) => task.staleLocks !== undefined).map((task) => ({ taskId: task.id, locks: task.staleLocks! }));
   }
 
   /** The delegated part of an ENS task's view: its children (from R's own records). */
@@ -915,6 +960,7 @@ export class RequesterCore {
           return { type: "ended", why: event.why };
         }),
         ...(task.failure === undefined ? {} : { failure: task.failure }),
+        ...(task.staleLocks === undefined ? {} : { staleLocks: task.staleLocks, staleLockNote: "A requester process that is gone left these lock files. Make sure no requester runs on this data directory, remove them by hand, and restart: the task then resumes from its records." }),
         ...(task.state === "done" || task.state === "failed" ? { next: "Call get_result." } : { next: "Wait again with waitSeconds." }),
       },
     });

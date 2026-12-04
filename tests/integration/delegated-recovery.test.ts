@@ -225,6 +225,73 @@ describe("acceptance test 4: crash and restart", () => {
     expect(root.supplied).toHaveLength(1);
   });
 
+  it("DB-7 (b) repair interrupted after its call_reserved line: the next restart completes it as failed/reservation_interrupted", async () => {
+    await crashedRun(crashAfter("reserve"));
+    const home = childHomeOf(d.world.home, childTaskId);
+    // The state a crash inside the repair leaves: the marker and the reconstructed reservation, nothing more.
+    const call = JSON.parse(readFileSync(path.join(home, "calls", "1", "call.json"), "utf8")) as Record<string, any>;
+    writeFileSync(path.join(home, "calls", "1", "reservation-interrupted.json"), JSON.stringify({ version: "subetha-reservation-interrupted-v1", seq: 1, callNumber: 1, orderId: call["orderId"] }));
+    const ledgerFile = path.join(home, "ledger.jsonl");
+    writeFileSync(ledgerFile, `${readFileSync(ledgerFile, "utf8")}${JSON.stringify({ type: "call_reserved", callNumber: 1, orderId: call["orderId"], intentSha256: call["intentSha256"], quoteId: call["quoteId"], paymentId: call["paymentId"], total: call["amounts"]["total"], upstream: call["amounts"]["upstream"], routerFee: call["amounts"]["routerFee"], at: "2026-12-05T00:00:00.000Z" })}\n`);
+    const counts = { ...d.world.router.counts };
+    const { result } = await restart();
+    expect(result.ok && result.ended).toBe("done");
+    expect(d.world.router.counts).toEqual(counts);
+    expect(child.supplied).toMatchObject([{ seq: 1, outcome: "failed", reason: "reservation_interrupted" }]);
+    const ledger = readLedger(ledgerFile);
+    expect(ledger.filter((line) => line.type === "call_reserved")).toHaveLength(1);
+    expect(ledger.filter((line) => line.type === "call_purchase")).toMatchObject([{ outcome: "not_signed", reason: "reservation_interrupted" }]);
+  });
+
+  it("a hire-seq record that R could not have written (supplied without its payload's digest) stops R", async () => {
+    root.script = [{ hire: hireActionOf({ seq: 1, apiIds: ["btc-price"] }) }, { raw: { kind: "waiting", retryAfterMs: 1000 } }];
+    root.waitingActions = 0;
+    const first = await runRoot(d, root, ports, { idleTimeoutMs: 1 });
+    expect(first.result.ok).toBe(true);
+    const file = path.join(d.world.home, "hire-seqs.json");
+    const records = JSON.parse(readFileSync(file, "utf8")) as { seqs: { history: Record<string, unknown>[] }[] };
+    const last = records.seqs[0]!.history.at(-1)!;
+    expect(last["state"]).toBe("supplied");
+    last["textSha256"] = "0".repeat(64);
+    writeFileSync(file, JSON.stringify(records));
+    await expect(restart()).rejects.toBeInstanceOf(TreeCorruptError);
+  });
+
+  it("a lock left in the child's home by a dead process stops R for the tree; the child is not ended", async () => {
+    await crashedRun(crashAfter("bind"));
+    const home = childHomeOf(d.world.home, childTaskId);
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(path.join(home, "hire.lock"), "");
+    await expect(restart()).rejects.toBeInstanceOf(TreeCorruptError);
+    expect(types()).toEqual(["tree_root", "child_bound"]);
+  });
+
+  it("a child's answer that cites a sub-child is not authenticated (a child may not hire)", async () => {
+    child.claims = [{ text: "ETH is 3120.55 USDC", callNumber: 1, quote: "3120.55", childTaskId: `c-${"0".repeat(32)}` }];
+    const { result } = await restart();
+    expect(result.ok && result.ended).toBe("done");
+    expect((root.supplied[0] as ChildSupplyInput).child).toMatchObject({ status: "answered", answerSignatureValid: false, reason: "claim_child_unknown" });
+  });
+
+  it("a finished child's per-home reservation without its tree line stops the root's restart before anything is sent", async () => {
+    root.throwAt = undefined;
+    const next = root.nextAction.bind(root);
+    let calls = 0;
+    root.nextAction = async () => {
+      calls += 1;
+      if (calls === 2) throw new Error("gone");
+      return next();
+    };
+    await runRoot(d, root, ports);
+    root.nextAction = next;
+    const file = treeFile(d.world.home);
+    writeFileSync(file, readFileSync(file, "utf8").split("\n").filter((line) => !line.includes('"tree_reserved"')).join("\n"));
+    const before = root.calls.length;
+    await expect(restart()).rejects.toBeInstanceOf(TreeCorruptError);
+    expect(root.calls.length).toBe(before);
+  });
+
   it("a journal line that is not exactly an event stops R before anything is sent", async () => {
     writeFileSync(treeFile(d.world.home), `${JSON.stringify({ type: "tree_root", v: "subetha-tree-v1", node: { taskId: "task-1" }, at: "x" })}\n`);
     await expect(restart()).rejects.toBeInstanceOf(TreeCorruptError);

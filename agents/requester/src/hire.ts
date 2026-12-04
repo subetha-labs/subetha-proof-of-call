@@ -46,7 +46,7 @@ import {
 } from "../../../packages/protocol/src/index.js";
 import { privateDir, readBounded, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
-import { TreeCorruptError, type BudgetTree } from "./budget-tree.js";
+import { childHomeOf, TreeCorruptError, type BudgetTree } from "./budget-tree.js";
 import { delegatedSuppliedOf, HireSeqs, type ChildPorts, type HireSeqEnd } from "./child-runner.js";
 import { appendLedger, readLedger } from "./ledger.js";
 import { callDirOf, loadMandate, planCall, resumeCall, type CallRecord } from "./plan-call.js";
@@ -187,6 +187,8 @@ interface HireInput {
 const STOPPING: HireResult = { ok: false, reason: "requester_stopping" };
 
 const HIRE_FILE = "hire.json";
+/** DB-7 (b) marker in a call directory: the journaled call was never reserved in the home and is never signed. */
+const INTERRUPTED_FILE = "reservation-interrupted.json";
 const HIRE_INPUT_FILE = "hire-input.json";
 const REASON_SAFE = /[^A-Za-z0-9_:.-]/g;
 
@@ -304,6 +306,7 @@ export class Hire {
     this.#hireSeqs = new HireSeqs({
       home: this.#options.home,
       taskId: mandate.taskId,
+      taskSecret: this.#input.taskSecret,
       tree,
       allowedNames: delegation.allowedNames,
       apis: this.#input.apis,
@@ -314,6 +317,16 @@ export class Hire {
       ...(this.#deps.shouldStop === undefined ? {} : { shouldStop: this.#deps.shouldStop }),
       ...(this.#deps.beforeCall === undefined ? {} : { beforeCall: this.#deps.beforeCall }),
     });
+    // A root reconciles its own home and EVERY child home (finished children included, whose hires never run again)
+    // before anything is resumed or sent: no per-home reservation may be missing from the ancestors' accounting.
+    reconcileNode(tree, mandate.taskId, this.#options.home, this.#record);
+    if (terms.depth === 0) {
+      for (const node of tree.state.nodes.values()) {
+        if (node.parentTaskId === null) continue;
+        const home = childHomeOf(tree.rootHome, node.taskId);
+        reconcileNode(tree, node.taskId, home, readHire(home));
+      }
+    }
   }
 
   /**
@@ -351,9 +364,14 @@ export class Hire {
       throw new TreeCorruptError("tree_reservation_without_call_record");
     }
     const ledgerFile = path.join(home, "ledger.jsonl");
-    appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId: call.orderId, intentSha256: call.intentSha256, quoteId: call.quoteId, paymentId: call.paymentId, total: call.amounts.total, upstream: call.amounts.upstream, routerFee: call.amounts.routerFee }, this.#now);
-    appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "not_signed", reason: "reservation_interrupted" }, this.#now);
-    recordUnverified({ home, callNumber }, "reservation_interrupted", this.#now);
+    // The marker first: a crash anywhere in this repair is completed the same way on the next resume (idempotent).
+    const marker = path.join(callDirOf(home, callNumber), INTERRUPTED_FILE);
+    if (!existsSync(marker)) writePrivateJson(marker, { version: "subetha-reservation-interrupted-v1", seq: entry.seq, callNumber, orderId: call.orderId });
+    const lines = readLedger(ledgerFile).filter((line) => "callNumber" in line && line.callNumber === callNumber);
+    if (!lines.some((line) => line.type === "call_reserved")) appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId: call.orderId, intentSha256: call.intentSha256, quoteId: call.quoteId, paymentId: call.paymentId, total: call.amounts.total, upstream: call.amounts.upstream, routerFee: call.amounts.routerFee }, this.#now);
+    if (lines.some((line) => line.type === "call_signed")) throw new TreeCorruptError("interrupted_call_was_signed");
+    if (!lines.some((line) => line.type === "call_purchase")) appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "not_signed", reason: "reservation_interrupted" }, this.#now);
+    if (!lines.some((line) => line.type === "call_verdict")) recordUnverified({ home, callNumber }, "reservation_interrupted", this.#now);
     this.#log(`requester: call ${callNumber} was journaled but never reserved: not signed, stays charged (reservation_interrupted)`);
     return this.#push(entry.seq, { state: "refused", reason: "failed:reservation_interrupted" });
   }
@@ -614,9 +632,8 @@ export class Hire {
     const delegation = this.#options.delegation;
     if (delegation !== undefined) {
       const reconciled = this.#reconcileTree(entry.seq, callNumber, reservedLine);
-      if (reconciled === "interrupted") return this.#interrupted(entry, callNumber);
-      const interruptedBefore = ledger.some((line) => line.type === "call_purchase" && line.callNumber === callNumber && line.reason === "reservation_interrupted");
-      if (reconciled === "resume" && interruptedBefore) return this.#push(entry.seq, { state: "refused", reason: "failed:reservation_interrupted" });
+      // DB-7 (b), or a resume of an interrupted repair (its marker is written before the repair's first line).
+      if (reconciled === "interrupted" || existsSync(path.join(callDirOf(home, callNumber), INTERRUPTED_FILE))) return this.#interrupted(entry, callNumber);
     }
     const treeReserve =
       delegation === undefined
@@ -771,6 +788,9 @@ export class Hire {
       reason = "answer_signature_invalid";
     }
     if (reason === undefined && result.taskId !== this.#input.task.taskId) reason = "answer_signature_invalid";
+    // A claim may cite only a child of THIS task (a child, which may not hire, cites none).
+    const ownChildren = new Set(this.#hireSeqs!.records.seqs.flatMap((entry) => entry.history.flatMap((state) => (state.state === "bound" ? [state.childTaskId] : []))));
+    if (reason === undefined && result.claims.some((claim) => claim.childTaskId !== undefined && !ownChildren.has(claim.childTaskId))) reason = "claim_child_unknown";
     if (reason === undefined) {
       try {
         const supplied = delegatedSuppliedOf(this.#record, this.#hireSeqs!.records);
@@ -825,6 +845,32 @@ export class Hire {
     const verdict = { ...base, worker };
     writePrivateJson(path.join(home, "task-verdict.json"), verdict);
     return { ok: true, ended: why, record, verdict };
+  }
+}
+
+/**
+ * DB-1 / DB-7 at open, before anything is resumed or sent: every per-home reservation of a node has its tree line with
+ * the same identity (and a seq that planned that call number), and every tree reservation of the node has its
+ * per-home line, except one whose seq is still `planning` that call number (DB-7 b, decided when that seq is resumed).
+ * Anything else stops R.
+ */
+export function reconcileNode(tree: BudgetTree, taskId: string, home: string, record: HireRecord | undefined): void {
+  const ledger = readLedger(path.join(home, "ledger.jsonl"));
+  const mine = [...tree.state.reservations.values()].filter((reservation) => reservation.path[reservation.path.length - 1] === taskId);
+  const seqs = record?.seqs ?? [];
+  for (const line of ledger) {
+    if (line.type !== "call_reserved") continue;
+    const journaled = mine.find((reservation) => reservation.callNumber === line.callNumber);
+    if (journaled === undefined) throw new TreeCorruptError("call_reserved_without_tree_line");
+    if (journaled.orderId !== line.orderId || journaled.quoteId !== line.quoteId || journaled.paymentId !== line.paymentId || journaled.intentSha256 !== line.intentSha256 || journaled.total !== line.total) throw new TreeCorruptError("tree_reservation_differs");
+    const seq = seqs.find((entry) => entry.seq === journaled.seq);
+    if (seq === undefined || !seq.history.some((state) => state.state === "planning" && state.callNumber === line.callNumber)) throw new TreeCorruptError("tree_reservation_seq_differs");
+  }
+  for (const journaled of mine) {
+    if (ledger.some((line) => line.type === "call_reserved" && line.callNumber === journaled.callNumber)) continue;
+    const seq = seqs.find((entry) => entry.seq === journaled.seq);
+    const state = seq === undefined ? undefined : seq.history[seq.history.length - 1]!;
+    if (state === undefined || state.state !== "planning" || state.callNumber !== journaled.callNumber) throw new TreeCorruptError("tree_reservation_without_call_reserved");
   }
 }
 

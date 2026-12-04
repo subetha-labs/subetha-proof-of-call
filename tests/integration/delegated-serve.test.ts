@@ -273,6 +273,46 @@ describe("poc serve: stop and restart (DS-1, DS-2, acceptance test 4)", () => {
     expect(child.calls.filter((tool) => tool === "accept_task")).toHaveLength(1);
   });
 
+  it("at restart, a task whose home holds a lock left by a dead process is reported and not resumed; after the mandate expired an unfinished task is still reconciled", async () => {
+    const { core } = await serve(newCore());
+    scriptNested();
+    const child = workers.get(CHILD_NAME)!;
+    const accept = child.acceptTask.bind(child);
+    let stopping: Promise<void> | undefined;
+    child.acceptTask = async (input) => {
+      const out = await accept(input);
+      stopping = handle!.stop();
+      return out;
+    };
+    const hired = await ask("submit", { ...MANDATE, name: ROOT_NAME, task: "Report the ETH price, using a sub-worker.", delegated: { maxChildren: 1, childNames: [CHILD_NAME] } });
+    const taskId = String(hired["taskId"]);
+    await core.idle();
+    await stopping;
+    handle = undefined;
+    client?.close();
+    child.acceptTask = accept;
+    const lock = path.join(baseDir, taskId, "requester-home", "hire.lock");
+    writeFileSync(lock, "");
+    const second = newCore();
+    await serve(second);
+    expect(handle!.resumed).toEqual([]);
+    expect(second.staleLocks()).toEqual([{ taskId, locks: [lock] }]);
+    expect(existsSync(lock)).toBe(true);
+    await handle!.stop();
+    handle = undefined;
+    client?.close();
+    // The operator removed the lock; meanwhile the mandate expired. The task is reconciled anyway: the bound child
+    // is finished without any new spending (its call is refused for expiry before anything is signed).
+    rmSync(lock);
+    world.clock = 5_000_000;
+    const third = newCore();
+    await serve(third);
+    expect(handle!.resumed).toEqual([taskId]);
+    await third.idle();
+    expect(world.router.counts.sign).toBe(0);
+    expect((workers.get(ROOT_NAME)!.supplied[0] as ChildSupplyInput | undefined)?.outcome).toBe("child_result");
+  });
+
   it("a second owner is refused while the service runs; the message names the pid and the age; the lock stays", async () => {
     await serve(newCore());
     const second = HireBudget.open(baseDir);

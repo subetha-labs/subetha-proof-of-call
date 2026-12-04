@@ -46,15 +46,17 @@ export class ServeLog {
   }
 
   write(lineIn: string): void {
-    let line = lineIn.replace(/[\r\n]+/g, " ").slice(0, 2_000);
+    // The whole line is checked before it is cut, so a secret across the cut cannot leak in part.
+    let line = lineIn.replace(/[\r\n]+/g, " ");
     try {
       if (containsSecret(line, this.#secrets())) line = "[withheld: this log line contained a secret]";
     } catch {
       line = "[withheld: the secret check failed]";
     }
+    line = line.slice(0, 2_000);
     const stamped = `${new Date().toISOString()} ${line}\n`;
     try {
-      if (existsSync(this.file) && statSync(this.file).size + stamped.length > MAX_LOG_BYTES) renameSync(this.file, `${this.file}.1`);
+      if (existsSync(this.file) && statSync(this.file).size + Buffer.byteLength(stamped, "utf8") > MAX_LOG_BYTES) renameSync(this.file, `${this.file}.1`);
       appendFileSync(this.file, stamped, { mode: 0o600 });
     } catch {
       // Logging never stops the service.
@@ -197,6 +199,7 @@ export async function startServe(options: ServeOptions): Promise<ServeHandle> {
   chmodSync(socketPath, 0o600);
   const resumed = core.resumeTasks();
   log.write(`serving on ${socketPath}${resumed.length === 0 ? "" : `; resuming ${resumed.length} unfinished task(s): ${resumed.join(", ")}`}`);
+  for (const stale of core.staleLocks()) log.write(`task ${stale.taskId} NOT resumed: lock file(s) left by a process that is gone (remove by hand after checking, then restart): ${stale.locks.join(" ")}`);
   return {
     socketPath,
     resumed,
