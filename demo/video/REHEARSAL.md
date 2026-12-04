@@ -91,6 +91,21 @@ The two commands of scene H1, in `examples/handover-client`:
 
 The three output lines are long: the receipt line and the body line wrap in a terminal narrower than about 200 columns. Use the full screen width for this scene.
 
+## Requester agent — scope note (written before the take)
+
+The owner chose the requester-agent scenes as the main part of the video (2026-12-04). One rehearsal take on the local demo Router (`127.0.0.1:8510`) with the requester agent tools of `agents/requester-mcp/`: Claude Code (headless, only these tools) as the requester hires one model subagent and then one cheating subagent with the same mandate. At most 2 paid calls of at most 0.012 test USDC each, at most 0.03 test USDC in total (the data directory's ceiling is set to 30000 atomic), paid by the requester's test wallet to the Router; the Router pays the own provider's recipient `0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1`. The cheating subagent makes no paid call. A second take only if the first fails before any payment.
+
+Take 1 (13:09:47–13:10:57 UTC) paid 2 calls (0.022 test USDC) for the model subagent, then the cheating hire was refused with `over_ceiling`: the ceiling of the data directory counts what each hire's mandate allows (0.03 each), so 30000 left no room for a second hire. That was an error in the rehearsal's start script, not in the tools.
+
+What the model subagent's part of take 1 showed (69 s for the whole session, the prompt of `video/RECORDING.ja.md` section "第 3 稿" without its last change about the report path):
+
+- Claude Code called, in this order: `list_providers`, `create_mandate` (ETH and SOL snapshots, 12000 per call, 30000 in total, 3 calls, 15 minutes), `hire_subagent` (`claude-subagent`), `task_status` (waitSeconds 50), `get_result`, then `hire_subagent` (`cheating`), refused `over_ceiling`. Headless mode loaded the tools with one `ToolSearch` call first.
+- The result: two paid calls (ETH, SOL), both verified; all 6 quotes matched (`data.markPx`, `data.change24h.percent`, `data.prevDayPx` of each); 0.022 of 0.03 spent; two sentences named as not checked (the conclusion "ETH moved more than SOL" and a sentence about the data source). The agent showed the answer as untrusted text and listed what the record does and does not establish.
+- It printed the report path as an absolute path, which would put the home directory on screen. The recording prompt now asks for the relative `reportFile`.
+- Transactions (Base Sepolia; finality not checked): call 1 [`0xbbdd3cbb…4963`](https://sepolia.basescan.org/tx/0xbbdd3cbb255dd154eddc384e014234bba0471fe7b0d4e89ec020fba1a6a54963) and [`0xdd7e7581…691de`](https://sepolia.basescan.org/tx/0xdd7e7581cd36a8b403fab93ab1a595888769862d8831b2e3487712d6e4e591de); call 2 [`0x0d4486de…dc51`](https://sepolia.basescan.org/tx/0x0d4486deb3869d5f432e2c84a88df54212da420c523b075c13b91995ead7dc51) and [`0x870b373a…a458`](https://sepolia.basescan.org/tx/0x870b373ac057b1c7cc15595217566b2b3eb8d685bdc82e0ba156ee4792eba458).
+
+Take 2 is not run yet. It needs the data directory's ceiling at 60000 atomic (room for the two mandates of 0.03; the cheating subagent spends nothing, so the payments would stay at most 2 calls and at most 0.022 test USDC). Raising that ceiling waits for the owner's approval.
+
 ## Not rehearsed yet
 
 - A paid take with the video commands after the demo Router changed its facilitator (see above).

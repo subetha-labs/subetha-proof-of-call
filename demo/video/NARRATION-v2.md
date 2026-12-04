@@ -1,10 +1,10 @@
-# Narration, second version — the lines to read
+# Narration, third draft — the lines to read
 
 The lines of [../VIDEO-SCRIPT-agent-mode.draft.md](../VIDEO-SCRIPT-agent-mode.draft.md), one scene per block, each with a Japanese gloss for the reader. Read the English lines only. Leave about two seconds of silence between scenes.
 
-Status: the direction is approved by the owner; the screens are not final yet, so a line may still change with them. Do not record the voice before the script is marked final.
+Status: the direction is approved by the owner. Lines R1–R4 describe the requester-agent session and are checked against the recorded take before the voice is recorded; R4 is not rehearsed yet. Do not record the voice before the script is marked final.
 
-259 words. At about 1.95 words per second this is close to 2 minutes 15 seconds of speech.
+323 words. At about 1.95 words per second this is close to 2 minutes 45 seconds of speech.
 
 ---
 
@@ -20,41 +20,35 @@ Status: the direction is approved by the owner; the screens are not final yet, s
 
 *Proof of Call を使うと、requester は worker の報告に頼らずに、有料 API の呼び出しを確かめられます。証明が無ければ、支払いはすでに済んでいても、その呼び出しは未検証のままです。*
 
-## S3 — connect your agent
+## R1 — my agent writes the mandate
 
-> Your own agent can be the worker. One MCP connection, a test budget on our side, and it never gets the requester's keys.
+> Now the main part. My own agent is the requester. It reads the list of paid APIs and writes a mandate: only the ETH and SOL APIs, at most 0.03 test USDC, at most three calls.
 
-*あなた自身の Agent が worker になれます。MCP の接続が 1 つ、テスト用の予算はこちら持ちで、requester の鍵が Agent に渡ることはありません。*
+*ここからが本題です。私自身の Agent が requester です。有料 API の一覧を読み、mandate を書きます。使ってよいのは ETH と SOL の API だけ、上限は 0.03 test USDC、呼び出しは 3 回まで。*
 
-## S4 — the task and the mandate
+## R2 — it hires a subagent
 
-> The requester names the APIs and the budget. The agent chooses its calls; the requester approves and pays for each one.
+> Then it hires a subagent. The subagent is a separate process with no key and no Router login. It can only ask for paid calls inside the mandate, and each call runs under the Router's zkTLS Verifier.
 
-*requester が API と予算を指定します。どれを呼ぶかは Agent が選び、requester が 1 回ごとに承認して支払います。*
+*次に、サブエージェントを hire します。サブエージェントは別のプロセスで、鍵も Router のログインも持ちません。できるのは mandate の範囲で有料の呼び出しを頼むことだけで、呼び出しはどれも Router の zkTLS Verifier の下で実行されます。*
 
-## S5 — the calls
+## R3 — the result and the record
 
-> Each approved call runs under the Router's zkTLS Verifier, and the requester decrypts the proven response itself.
+> Back come two things: the subagent's answer, which my agent treats as untrusted, and the requester's own record. Two paid calls, both verified. Every quoted value matched. 0.022 spent of 0.03.
 
-*承認された呼び出しは、どれも Router の zkTLS Verifier の下で実行され、証明された応答は requester が自分で復号します。*
+*返ってくるのは 2 つです。サブエージェントの答え（私の Agent はこれを信頼できないものとして扱います）と、requester 自身の記録です。有料の呼び出しは 2 回、どちらも検証済み。引用された値はすべて一致。0.03 のうち 0.022 を使いました。*
+
+## R4 — a subagent that does not call
+
+> Now the same mandate and the same task, for a subagent that answers without calling anything. It still says it checked the APIs, and it gives prices. The record shows no paid call, no matched quote, and nothing spent.
+
+*今度は、同じ mandate と同じタスクを、何も呼ばずに答えるサブエージェントに渡します。それでも「API を確かめた」と言い、価格も挙げます。記録には、有料の呼び出しも、一致した引用も、使った額もありません。*
 
 ## S6 — a quoted value
 
 > This quoted value is a whole value of that verified response. The comparison the agent makes with it is still its own reasoning.
 
 *この引用された値は、検証済みの応答にある値そのものです。その値を使って Agent が行う比較は、あくまで Agent 自身の推論です。*
-
-## S7 — the requester's record
-
-> The list of paid calls comes from the requester's ledger, including a call the worker leaves out of its answer.
-
-*支払った呼び出しの一覧は requester の台帳から出ます。worker が答えの中で触れなかった呼び出しも、そこに載ります。*
-
-## S8 — outside the mandate
-
-> Now I ask it for an API outside the mandate. The requester refuses before signing anything.
-
-*今度は、mandate に無い API を頼みます。requester は、何も署名しないうちに断ります。*
 
 ## S9 — what is checked, and what is not
 
@@ -70,6 +64,6 @@ Status: the direction is approved by the owner; the screens are not final yet, s
 
 ## S11 — try it
 
-> Inspect a recorded run, run a fresh testnet call, or connect your own agent. Hire out the work and keep your own record of what you paid for.
+> Try it yourself at demo dot subethalabs dot com. Run a fresh call, like this request for an API outside the mandate: refused before anything is signed. Or connect your own agent. Hire out the work, and keep your own record of what you paid for.
 
-*記録済みの実行を調べる、testnet で新しい呼び出しを流す、自分の Agent をつなぐ。どれでも試せます。仕事は hire して任せ、何に支払ったかの記録は自分の手元に持つ。*
+*demo.subethalabs.com で、ご自身で試せます。新しい呼び出しを流せます。たとえば、mandate に無い API を求めるこの要求は、何も署名しないうちに断られます。あるいは、自分の Agent をつなげます。仕事は hire して任せ、何に支払ったかの記録は自分の手元に持つ。*

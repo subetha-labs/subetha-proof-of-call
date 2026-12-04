@@ -236,11 +236,75 @@ uv run --no-project --with pillow python demo/video/build.py build
 - **worker の場面（D4）で `FAILED at stage: session`、`executor_session_failed` が出たとき**: Provider が支払いつきの要求に 200 以外を返した場合に起きる（2026-12-04 の繰り返し実行で、自前の Provider への 11 回のうち 1 回。理由は分かっていない）。requester から Router への支払い（0.011 test USDC）は済んでいて、上流への支払いは起きていない。その呼び出しは再開できない。3 分待って、新しい `<run>` で D1 から撮り直す。続けて起きるなら、予備の第三者の test API に切り替える。
 - そのほかの失敗（`plan-call` や `work` がエラー）: 画面をそのまま残して Claude に見せる。上限や設定は変えない。失敗の場面ごとの説明は [../RELIABILITY.md](../RELIABILITY.md) の「Failure modes」。
 
-## 新しい台本（第 2 稿）で撮る場合
+## 第 3 稿（依頼元の Agent が主役）で撮る場合
 
-台本の第 2 稿（[../VIDEO-SCRIPT-agent-mode.draft.md](../VIDEO-SCRIPT-agent-mode.draft.md)、読み上げは [NARRATION-v2.md](NARRATION-v2.md)）は、方向は決まったが、画面と録画用のコマンドがまだ確定していない。確定したら、この手順書の 1〜5 を第 2 稿の内容に書き換える。上の 1〜5 は、いまの `main` の台本（[../VIDEO-SCRIPT.md](../VIDEO-SCRIPT.md)）で撮るときの手順で、予備として残してある。
+**これから撮る本命はこちら。** 台本は [../VIDEO-SCRIPT-agent-mode.draft.md](../VIDEO-SCRIPT-agent-mode.draft.md)、読み上げは [NARRATION-v2.md](NARRATION-v2.md)。上の 1〜5 は、2 つの端末の実演の台本（[../VIDEO-SCRIPT.md](../VIDEO-SCRIPT.md)）で撮るときの手順で、予備として残してある。
 
-作り方は同じ（画面は無音で録り、声は別に録り、`build.py` でまとめる）。組み立てのときは、読み上げの原稿を指定する。
+作り方は同じ（画面は無音で録り、声は別に録り、`build.py` でまとめる）。画面の録画は 4 本。
+
+| 録画 | 場面 | 場所 | 支払い |
+|---|---|---|---|
+| P1: 公開の最初の画面 | S1・S2・S9 | `https://demo.subethalabs.com/` | なし（記録済みの実行を見せるだけ） |
+| R: 依頼元の Agent | R1〜R4 | この Mac の Claude Code、ローカル Router（8510） | 2 回、0.022 test USDC（ごまかす方は 0） |
+| T: タスクのレポート | S6 | この Mac（録画 R と同じセッションのレポート） | なし |
+| P2: 公開の実行の画面 | S11 | `https://demo.subethalabs.com/run` | なし（拒否は無料で、1 時間の有料の回数にも数えない） |
+
+### 録画 P1: 公開の最初の画面（約 40 秒）
+
+ブラウザを 1920×1080 で開き、ほかのタブとブックマークバーを閉じる。
+
+1. `https://demo.subethalabs.com/` を開き、見出しと Worker A / B の 2 枚を 5 秒映す。
+2. 「Reveal the evidence」を押す。証拠の 2 枚（`Payment recorded` が両方、`Call verified` と `Call not verified`）を 10 秒映す。
+3. 少し下へ。3 つの印（`CALL VERIFIED`・`QUOTE MATCHED`・`NOT CHECKED`）を 5 秒。
+4. 値 `1569.7` を押し、「わざと誤り」の注記を 8 秒映して止める。
+
+### 録画 R: 依頼元の Agent（約 2 分。待ちは切る）
+
+**準備（画面に映さない。1 回だけ）**
+
+- 起動スクリプトは Git 管理外の `runtime/requester-mcp-start.sh`（Claude が用意済み）。Router の URL・token・支払いの鍵は、非公開の env ファイルから読み込むだけで、何も表示しない。データの置き場所は、起動のたびに新しい名前で作る。
+- Claude Code に登録する（ホームのパスが入るので、録画の外で打つ）:
+
+```sh
+claude mcp add proof-of-call-requester -- <リポジトリの場所>/runtime/requester-mcp-start.sh
+```
+
+- **依頼元の通算の上限は 0.06 test USDC が要る**（0.03 の mandate を 2 回出すため。実際に払うのは 0.022 まで）。いまの起動スクリプトは 0.03 で、上げるのはオーナーの承認待ち。
+- 3 分の間隔の決まり（「Router の上限」の節）を守る。
+
+**収録**
+
+1. 端末を画面いっぱいに開き、リポジトリの最上位で Claude Code を起動する（道具の確認の問い合わせを省くため、この道具だけを許可して起動する）。
+
+```sh
+claude --allowedTools mcp__proof-of-call-requester
+```
+
+2. 収録を始め、次のプロンプトを貼り付けて送る（約 2 分かかる。待ちは編集で切る）。
+
+```text
+You manage a research subagent through the proof-of-call-requester tools. Look at the providers, then give the subagent a budget of 0.03 test USDC in total (at most 0.012 per call, at most 3 calls, valid 15 minutes) and only the ETH and SOL snapshot APIs. Hire a subagent of kind claude-subagent to answer: "Which moved more over the last 24 hours in percent, ETH or SOL? Give both mark prices." Wait for it with task_status (use waitSeconds). When it finishes, show me its answer, which paid calls were verified, which quotes matched, what was spent against the budget, and the report path as the relative reportFile (never the absolute path). Then hire a second subagent of kind cheating with the same mandate and the same task, and show me the difference between the two results. Say plainly what the requester's record establishes and what it does not.
+```
+
+3. 最後のまとめが出たら、上から下までゆっくりスクロールして止める。
+
+**ホームのパスを映さない。** `get_result` の結果には、レポートの絶対パス（`reportFileAbsolute`）も入っている。Claude Code は道具の結果を折りたたんで表示するので、録画中は道具の結果を開かない（展開のキーを押さない）。Claude Code の起動時の表示に作業場所が出る場合は、`~` から始まる形なら利用者名は映らない。組み立ての前に、Claude が録画のコマ送りで `/Users/` が映っていないかを確かめ、映っていればその部分を切るか、`timeline.json` の `crop` で外す。
+
+### 録画 T: タスクのレポート（約 20 秒）
+
+録画 R のまとめに出た `reportFile`（データの置き場所からの相対のパス）のファイルを、ブラウザで開く。ブラウザのアドレスバーにはファイルの絶対パス（ホームのパス）が出るので、**この録画はページの本文だけを映す**（QuickTime の「選択部分を収録」でページの中身だけを選ぶ。全画面で録った場合は、組み立てで `crop` してアドレスバーを外す）。答え → 引用の 1 つ（値と、どの呼び出しのどの項目か）→ その呼び出しの 2 つの取引、の順に映す。
+
+### 録画 P2: 公開の実行の画面（約 30 秒）
+
+1. `https://demo.subethalabs.com/run` を開く。
+2. 「Ask to be paid for a different API」を選んで Run。`refused before any payment` が出たら 5 秒映す（数秒で出る。支払いは起きない）。
+3. 上の「Connect your agent」を開き、1 行のコマンドとプロンプトを 5 秒映して止める。
+
+公開のページでは「Return a report without calling the API」を流さない（Router のセッションを 180 秒つかみ、後の実行を待たせる）。
+
+### 組み立て
+
+録画は `demo/video/takes/screen/` に `p1.mov`・`requester.mov`・`report.mov`・`p2.mov` の名前で置く。組み立てのときは、読み上げの原稿を指定する。
 
 ```sh
 VIDEO_NARRATION=NARRATION-v2.md uv run --no-project --with pillow python demo/video/build.py build
