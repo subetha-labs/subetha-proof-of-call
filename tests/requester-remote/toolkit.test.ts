@@ -8,7 +8,16 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Only a file named ACCEPTED_SRS passes the SRS check without the real (134 MB, sha256-pinned) file; every other path
+// goes through the real check.
+// (vi.mock is hoisted above every declaration, so its factory repeats the literal.)
+const ACCEPTED_SRS = "accepted-srs-stub.dat";
+vi.mock("../../packages/toolkit/src/delivery.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../packages/toolkit/src/delivery.js")>();
+  return { ...real, checkSrs: async (file: string) => (file.endsWith("/accepted-srs-stub.dat") ? { ok: true as const } : real.checkSrs(file)) };
+});
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -162,6 +171,19 @@ describe("witness description and catalogue (Q-8)", () => {
     expect(providersOfCatalogue({ ...parsed.value, catalogue: { version: "x", profiles: [{ id: "broken" }] } }, 20_000n)).toEqual({ ok: false, reason: "witness_catalogue_unreadable" });
   });
 
+  it("the deployed catalogue example is usable by poc mcp (T7: a profile-only catalogue stopped poc mcp at start)", () => {
+    const example = JSON.parse(readFileSync(path.join(__dirname, "../../live/deploy/witness-catalogue.example.json"), "utf8")) as unknown;
+    const parsed = parseWitnessDescription({ ...DESCRIPTION, catalogue: example }, ORIGIN);
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const catalogue = providersOfCatalogue(parsed.value, 20_000n);
+    expect(catalogue.ok && catalogue.providers.map((provider) => [provider.id, provider.profileId])).toEqual([
+      ["eth-snapshot", "priv-a-x402-get"],
+      ["hello", "priv-3p-x402-get"],
+    ]);
+    // The shape that was deployed first (profile ids only) is refused.
+    expect(providersOfCatalogue({ ...parsed.value, catalogue: { version: "v", profiles: [{ profileId: "priv-a-x402-get", tlsMode: "proxy", method: "GET" }] } }, 20_000n)).toEqual({ ok: false, reason: "witness_catalogue_unreadable" });
+  });
+
   it("stops reading a description past its limit, without a length header", async () => {
     let pulled = 0;
     const stream = new ReadableStream<Uint8Array>({
@@ -238,6 +260,25 @@ describe("poc setup", () => {
     expect(output).not.toContain(KEY.slice(2));
     expect(output).not.toContain(TOKEN);
     expect(existsSync(configFile(path.join(dir, "data")))).toBe(false);
+  });
+
+  it("refuses a witness whose catalogue poc mcp could not use, and writes no configuration (else complete: it writes one)", async () => {
+    // The SRS check is stubbed for this one path only (the real file is 134 MB and pinned by sha256).
+    const srsFile = privateFile(ACCEPTED_SRS, "srs");
+    const run = async (description: unknown, data: string) => {
+      const lines: string[] = [];
+      const done = await setup({ ...base(), dataDir: path.join(dir, data), witnessOrigin: ORIGIN, fundingKeyFile: privateFile("key", KEY), routerAccessFile: privateFile("access", JSON.stringify({ principalId: "witness", token: TOKEN })), deliveryBin: fakeDelivery(["proxy"]), srsFile, fetch: fetchDescription(description), print: (line) => void lines.push(line) });
+      return { done, output: lines.join("\n"), written: existsSync(configFile(path.join(dir, data))) };
+    };
+    // Positive control: the same inputs with a usable catalogue complete and write the configuration, also when the
+    // only profile's price is the largest amount a provider entry may state (setup applies no ceiling).
+    expect(await run(DESCRIPTION, "good")).toMatchObject({ done: true, written: true });
+    const largest = { ...DESCRIPTION, catalogue: { version: "v", profiles: [{ ...PROFILE, upstream: { ...PROFILE.upstream, maxAmount: "999999999999999999" } }] } };
+    expect(await run(largest, "largest")).toMatchObject({ done: true, written: true });
+    const profileOnly = { ...DESCRIPTION, catalogue: { version: "v", profiles: [{ profileId: "priv-a-x402-get", tlsMode: "proxy", method: "GET" }] } };
+    const refused = await run(profileOnly, "bad");
+    expect(refused).toMatchObject({ done: false, written: false });
+    expect(refused.output).toMatch(/✗ the witness catalogue cannot be used \(witness_catalogue_unreadable\)/);
   });
 
   it("prints the build-from-source steps when no delivery binary is given", async () => {

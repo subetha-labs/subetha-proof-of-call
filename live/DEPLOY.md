@@ -413,7 +413,10 @@ current binary; nothing else depends on it.
    `/srv/poc/poc` and `npm ci`. Do 2–4 below while it is stopped and start it at the end of 4 (the public demo was
    down about 6 s on 2026-12-04).
 2. `sudo install -d -o proofofcall -g proofofcall -m 0700 /var/lib/proof-of-call-witness`; install the catalogue
-   file (`/srv/poc/witness-catalogue.json`, readable by `proofofcall`).
+   file (`/srv/poc/witness-catalogue.json`, readable by `proofofcall`). Each profile must be a full paid-API entry
+   (`id`, `host`, `path`, `profileId`, `upstream` terms, as in the example): the gateway serves the file as is, and
+   `poc mcp` (and, from 2026-12-05, `poc setup`) refuses a catalogue of bare profile ids
+   (`witness_catalogue_unreadable`; found in T7). The catalogue is read at start: restart the service after changing it.
 3. Append the witness lines of `live/deploy/proof-of-call-live.witness.env.example` to `/etc/proof-of-call-live.env`
    with **`WITNESS_ENABLED=0`** and the real `WITNESS_ROUTER_RECIPIENT`, `WITNESS_EXECUTOR_VERSION` (the bare 64-hex
    sha256, no prefix: see the example's comment) and `WITNESS_SLOT_PRINCIPALS` (the witness principal's token hash;
@@ -544,6 +547,13 @@ reads (`GET`) and completes normally.
   documents to name the witness origin instead is checked in step 5 (T7) before step 8.
 - **Steps 0–5 were run on the demo host on 2026-12-04** (Router 9f111c3, this repository 21d30bf, current lab binary
   kept); steps 6–8 and the Caddy file have not been run. `caddy validate` (step 7) is still that file's first check.
+- **Steps 6–8 were run on 2026-12-04 17:38–17:47 UTC** (this repository 1534150): worker service as `pocworker`
+  (it reads the checkout through an ACL, `setfacl -R -m u:pocworker:rX /srv/poc/poc` plus `u:pocworker:x` on
+  `/srv/poc`, and default ACLs on the checkout's directories; no group membership, so the Router checkouts and
+  `/srv/poc/secrets` stay closed to it); the Caddy site validated and every check of step 7 passed from outside;
+  admission on for the `witness-public` slot principal. T7 (a remote requester on the owner's laptop, ENS hire) ended
+  with 2 of 2 calls verified through the public origin (`evidence/witness-t7-20261204T174746Z.md`), so the Router's
+  loopback canonical base URL did not stop an outside requester.
   T2c timings on c7g.xlarge: one execution admitted → `bundle_ready` in about 9 s (session about 1 s, proof about
   7–8 s); with a SIGKILL of the main process during `proving`, recovery re-proved from the saved session output
   (`owner_lock_taken_over`, `reprove:1`) and the execution ended `bundle_ready` about 16 s after admission.

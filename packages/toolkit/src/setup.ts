@@ -7,7 +7,7 @@ import { privateDir, writePrivateJson } from "../../runtime/src/fsutil.js";
 import { CONFIG_VERSION, configFile, fundingKeyAddress, readConfig, readRouterAccess, type PocConfig } from "./config.js";
 import { buildSteps, checkDeliveryBinary, checkSrs } from "./delivery.js";
 import { INBOUND, PLATFORMS, ROUTER_SOURCE, TOOLKIT_VERSION } from "./pins.js";
-import { fetchWitnessDescription } from "./witness-client.js";
+import { fetchWitnessDescription, providersOfCatalogue } from "./witness-client.js";
 
 /**
  * `poc setup` (requirements P-1, P-3): checks the prerequisites, records where the funding key, the Router access
@@ -96,7 +96,12 @@ export async function setup(input: SetupInput): Promise<boolean> {
       print(`  catalogue:           ${d.catalogue.version}, ${d.catalogue.profiles.length} profile(s)`);
       for (const [name, text] of Object.entries(d.disclosures)) print(`  disclosure (${name}): ${text}`);
       print("  Trust: this witness sees each paid call's request and response in plaintext. Your keys and your record stay on this machine.");
-      witness = { routerRecipient: d.routerRecipient, executorVersion: d.executorVersion, catalogueVersion: d.catalogue.version, seenAtMs: input.now() };
+      // `poc mcp` refuses to serve a catalogue it cannot turn into paid APIs; say so here instead of writing a
+      // configuration that cannot start (ceilings are applied by `poc mcp`, not here: 10^18 is above every amount a
+      // provider entry may state, at most 18 digits).
+      const usable = providersOfCatalogue(d, 10n ** 18n);
+      if (!usable.ok) fail(`the witness catalogue cannot be used (${usable.reason}): its profiles are not paid-API entries (id, host, path, profileId, upstream terms)`);
+      else witness = { routerRecipient: d.routerRecipient, executorVersion: d.executorVersion, catalogueVersion: d.catalogue.version, seenAtMs: input.now() };
     }
   }
   if (routerAccessFile === undefined) fail('give --router-access-file <path>: a file (chmod 600) with {"principalId": "…", "token": "…"}, the witness\'s published shared Router principal');
