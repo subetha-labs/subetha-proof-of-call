@@ -158,8 +158,9 @@ Run for real on 2026-12-04 (UTC); evidence:
   total, call count, expiry) and appends the reservation durably before every signature.
 - Non-custodial, no delegated spending: nothing a worker holds can spend; the requester signs every payment with its
   own key; SubEtha holds no prepaid balance. One child level.
-- `/hire` has a nested option (`HIRE_DELEGATED_ENABLED=1`, off by default) that shows the tree from the requester's
-  delegated task verdict.
+- `/hire` has a nested option. It is a deployment switch (`HIRE_DELEGATED_ENABLED=1`; a service started without it
+  does not offer it) and it is on on the public demo. It shows the tree from the requester's delegated task verdict,
+  and the hire's totals count the sub-worker's calls the requester verified itself (`hire.summary.tree`).
 - Future, not built: worker-generated per-order keys with a sealed envelope (spec section 9). ERC-7710 delegation of
   spending authority. **[planned]**
 

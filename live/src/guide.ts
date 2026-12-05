@@ -76,6 +76,40 @@ export interface HireGuide {
   /** `cast` and viem one-liners that read the default name's address record through the Universal Resolver. */
   readonly ensAddressCommand: string;
   readonly ensViemCommand: string;
+  /** The nested option, when it is enabled on this service (absent: the guides say nothing about it). */
+  readonly nested?: { readonly rootNames: readonly string[]; readonly childNames: readonly string[] };
+}
+
+/** What the guide says about the nested option of `/hire` (only on a service that has it enabled). */
+function nestedGuideText(origin: string, nested: NonNullable<HireGuide["nested"]>): string {
+  return `
+Nested hire (enabled on this service). The hired worker may ask the requester to hire ONE sub-worker
+(${nested.childNames.join(", ")}). The requester resolves the sub-worker by its ENS name, runs and pays its calls
+with its own key, and checks every payment against the sub-worker's budget and the root's before signing.
+Nested hires start with: ${nested.rootNames.join(", ")}.
+
+  curl -s -X POST ${origin}/api/hire -H 'content-type: application/json' -d '{"name":"${nested.rootNames[0] ?? ""}","apis":["<api id from /api/hire>"],"delegated":true}'
+      "delegated": true asks for a nested hire (default false; any other value answers 400 bad_delegated). The
+      202 answer carries "mode": "nested". The terms are under "delegated" of GET /api/hire.
+
+In /api/hire/<id> of a nested hire:
+  "mode": "nested"
+  "hire.calls"                    the hired worker's OWN calls. It may make none: its sub-worker makes them.
+  "hire.summary.tree"             the whole hire: reservedCalls, paidCalls, verifiedCalls, committedAtomic over
+                                  the worker's own calls ("own") plus its sub-workers' ("subWorkers"), from the
+                                  requester's own records. Read this for "how many calls were paid and verified".
+  "delegated.tree.nodes[]"        the budget tree: per node (role root or sub_worker) the caps and what was used.
+  "delegated.children[]"          each sub-worker: ensName, its ENS snapshot ("worker", "snapshot"), "calls"
+                                  (policy / paid / witnessed / verified, as for "hire.calls"), its answer and
+                                  claims (untrusted text), "summary", "budget", "attribution".
+  "delegated.children[].signedTexts"   the exact texts the sub-worker signed (acceptance, answer), the
+                                  signatures and its expected signer: check them as below, with that signer.
+  "delegated.refusedHires[]"      hire requests of the worker that the requester refused, with a reason code.
+  "delegated.citedSubWorkerCalls" how many of the worker's claims cite a sub-worker's call, and how many matched.
+  "contrast"                      kind "none": a nested hire runs no no-call contrast.
+A sub-worker's signed answer is attribution, not verification: only calls the requester paid for and verified
+itself back a claim. In /api/hires a nested hire has "nested": true and "result.tree" (the whole hire).
+`;
 }
 
 export function hireGuideText(origin: string, hire: HireGuide): string {
@@ -98,9 +132,28 @@ every paid call executed and witnessed by SubEtha's witness. You need no wallet.
   curl -s ${origin}/api/hire/<id>
       read it again every few seconds until "state" is "done". "hire.steps": resolve, challenge_signed (the worker
       signed a fresh challenge with the name's address record before anything was paid). "hire.calls": per request
-      of the worker, policy / paid (inboundTx, outboundTx) / witnessed / verified (proofCheckedBy). "hire.answer":
-      the worker's text (untrusted) and whether its signature is by the address record. "hire.claims": each quote
-      matched or not. "hire.spending": from the requester's own ledger.
+      of the worker, policy / paid (inboundTx, outboundTx) / witnessed / verified (proofCheckedBy), and for a
+      verified call "responseSha256": the SHA-256 of the response the requester decrypted itself (the body is
+      not published for a hire). "paid.state" is the answer to "was it paid"; "paid.routerPurchaseOutcome" is
+      the Router's raw answer to the purchase at payment time ("awaiting_session" = payment accepted, TLS session
+      handed over: the normal value for a paid call, not an unfinished state; see routerPurchaseOutcomeMeaning).
+      "hire.answer": the worker's text (untrusted) and whether its signature is by the address record.
+      "hire.claims": each quote matched or not. "hire.spending": from the requester's own ledger.
+      "verification" (finished hires; "result.badge" / "result.allCallsVerified" in /api/hires): "badge" is
+      VERIFIED only when (1) the hire is finished, was not interrupted or refused, and "hire.ended" is "done"
+      (any other ending, such as worker_gone, idle_timeout or mandate_expired, is not enough); (2) the
+      requester's records are complete: the ledger was read and shows the same number of reserved calls as the
+      task verdict, and in a nested hire the delegated verdict and the budget journal were read, no record
+      problem is reported, each sub-worker's count agrees with its own ledger, and the budget journal's
+      figures (calls and amount charged to the root and to each sub-worker) equal the sums of the ledgers; a
+      hire whose requester home is no longer on disk, or is there without its ledger, with a missing or
+      damaged record, or whose per-call records (each reserved call's own verdict and decrypted response, as
+      they are when the view is served) do not give the same reserved and verified counts as the stored
+      verdicts, is not complete; (3) at least one call was
+      reserved; (4) EVERY reserved call (a sub-worker's included) was verified by the requester, and every
+      sub-worker that reserved a call answered and, where an ending is recorded for it, ended "done".
+      Otherwise FINISHED. "verifiedCalls" / "reservedCalls" are the counts themselves; "verification.rule"
+      carries this rule with every finished hire.
       "contrast": the same task given to ${hire.noCallName === undefined ? "a local labelled no-call worker (no ENS name, no signature; it hands in the hired worker's answer and claims without any paid call)" : `the labelled no-call worker ${hire.noCallName}, which answers from memory and never asks for a paid call`}.
   curl -s ${origin}/api/hires
       the latest hires (newest first, at most 10; public fields only) with their pages. Nothing to start: open
@@ -113,7 +166,7 @@ ${
       and its LabelRegistered events), each resolved: whether it has ENSIP-26 agent records and whether it is
       sponsored here (only sponsored names can be hired; the others are shown as not sponsored).
 `
-}
+}${hire.nested === undefined ? "" : nestedGuideText(origin, hire.nested)}
 Check a hire's signatures without trusting this service. "hire.signedTexts" has the exact EIP-191 texts the
 worker signed (acceptance, answer), the raw signatures and the expected signer (the ENS address record):
 
@@ -370,6 +423,24 @@ export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number, agentTas
             readEnsYourself: { cast: hire.ensAddressCommand, viem: hire.ensViemCommand },
             caps: { maxApis: hire.maxApis, maxCalls: hire.maxCalls, totalMaxAtomic: hire.totalMaxAtomic },
             noCallContrast: hire.noCallName === undefined ? "a local labelled no-call worker (no ENS name, no signature) handing in the hired worker's answer without any paid call" : `the labelled no-call worker ${hire.noCallName}`,
+            ...(hire.nested === undefined
+              ? {}
+              : {
+                  nestedHire: {
+                    enabled: true,
+                    request: { method: "POST", path: "/api/hire", body: { name: `<one of: ${hire.nested.rootNames.join(", ")}>`, apis: "[api ids]", delegated: true }, answer: '202 with "mode": "nested"' },
+                    subWorkerNames: hire.nested.childNames,
+                    answerFields: {
+                      mode: '"nested"',
+                      "hire.calls": "the hired worker's own calls (it may make none: its sub-worker makes them)",
+                      "hire.summary.tree": "the whole hire: reservedCalls, paidCalls, verifiedCalls, committedAtomic over the worker's own calls (own) plus its sub-workers' (subWorkers), from the requester's own records",
+                      "delegated.tree": "the budget tree: per node the caps and what was used",
+                      "delegated.children[]": "each sub-worker: ensName, ENS snapshot, calls (policy, paid, witnessed, verified), answer and claims (untrusted text), summary, budget, attribution",
+                      "delegated.children[].signedTexts": "the exact texts the sub-worker signed, the signatures and its expected signer",
+                    },
+                    note: "A sub-worker's signed answer is attribution, not verification: only calls the requester paid for and verified itself back a claim.",
+                  },
+                }),
           },
         };
   if (agentTasksOn) return doc;

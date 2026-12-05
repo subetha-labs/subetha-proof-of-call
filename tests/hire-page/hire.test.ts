@@ -5,7 +5,7 @@
  * (`ensHireSeam` → `hireEns`), and the live service's real gate (budget file, rate limits, pause).
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { EnsResolutionPort } from "../../agents/requester/src/hire-ens.js";
 import { appendLedger } from "../../agents/requester/src/ledger.js";
 import { signPersonalWithKey } from "../../agents/requester/src/router.js";
+import { callDirFor } from "../../agents/requester/src/transport-local.js";
 import { WitnessTransport } from "../../agents/requester/src/transport-witness.js";
 import { quoteFirstValues, scriptedBrain } from "../../agents/worker/src/agent.js";
 import { memoryOnlyBrain } from "../../agents/worker/src/brains.js";
@@ -293,7 +294,21 @@ describe("/hire end to end (doubles behind the sponsored requester)", () => {
     expect(done.hire.worker).toMatchObject({ ensName: NAME, records: { address: worker.signer.address }, block: { number: "7000000" }, pinnedAddress: "127.0.0.1", operatedBySubEtha: true });
     expect(done.hire.steps).toEqual([expect.objectContaining({ step: "resolve", state: "done" }), expect.objectContaining({ step: "challenge_signed", state: "pass", expectedSigner: worker.signer.address })]);
     expect(done.hire.calls).toHaveLength(1);
-    expect(done.hire.calls[0]).toMatchObject({ seq: 1, apiId: "eth-price", url: "https://api.example.com/v1/price", callNumber: 1, policy: { state: "pass", totalAtomic: "11000" }, paid: { state: "paid", routerOutcome: "awaiting_session" }, witnessed: { state: "pass", executionState: "bundle_ready" }, verified: { state: "pass", proofCheckedBy: "requester" } });
+    expect(done.hire.calls[0]).toMatchObject({ seq: 1, apiId: "eth-price", url: "https://api.example.com/v1/price", callNumber: 1, policy: { state: "pass", totalAtomic: "11000" }, paid: { state: "paid", routerPurchaseOutcome: "awaiting_session" }, witnessed: { state: "pass", executionState: "bundle_ready" }, verified: { state: "pass", proofCheckedBy: "requester" } });
+    // The Router's raw answer to the purchase has its own named field and a one-line meaning; a paid call is "paid".
+    expect(done.hire.calls[0].paid.routerPurchaseOutcomeMeaning).toContain("payment accepted");
+    expect(done.hire.calls[0].paid.routerPurchaseOutcomeMeaning).toContain("not an unfinished state");
+    expect(done.hire.calls[0].paid).not.toHaveProperty("routerOutcome");
+    // A verified call carries the digest of the response the requester decrypted itself (not the body).
+    const provenResponse = readFileSync(path.join(callDirFor(path.join(root, "hire", id, "main", `task-${id}`, "requester-home"), 1), "response.bin"));
+    expect(done.hire.calls[0].responseSha256).toBe(createHash("sha256").update(provenResponse).digest("hex"));
+    expect(done.hire.calls[0].responseBytes).toBe(provenResponse.length);
+    expect(done.hire.calls[0]).not.toHaveProperty("response");
+    // A plain hire has no tree totals.
+    expect(done.hire.summary).not.toHaveProperty("tree");
+    // Its one reserved call is verified and its records are complete: the server's badge decision is VERIFIED.
+    expect(done.verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED", verifiedCalls: 1, reservedCalls: 1, recordsComplete: true });
+    expect(((await (await get("/api/hires")).json()) as any).hires[0].result).toMatchObject({ allCallsVerified: true, badge: "VERIFIED", verifiedCalls: 1 });
     expect(done.hire.answer).toMatchObject({ present: true, untrusted: true, signature: { checkedAgainst: worker.signer.address, valid: true } });
     expect(done.hire.claims.length).toBeGreaterThan(0);
     expect(done.hire.claims.every((claim: { matched: boolean }) => claim.matched)).toBe(true);
@@ -331,6 +346,74 @@ describe("/hire end to end (doubles behind the sponsored requester)", () => {
     expect(html).toContain("Its answer (untrusted text):");
     expect(html).not.toMatch(/<script(?![^>]*src=)/);
     expect((await get("/hire.js")).headers.get("content-type")).toContain("javascript");
+  });
+
+  it("the badge of a finished plain hire rests on the call records as they are now: a deleted or damaged per-call verdict, a lost response, or a task verdict that claims more than the calls show gives FINISHED", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    desk = newDesk();
+    await boot(desk);
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    await desk.idle();
+    const home = path.join(root, "hire", id, "main", `task-${id}`, "requester-home");
+    // Read again after the saved-view cache window (30 s), on the detail and the recent-list paths.
+    const served = async (): Promise<any> => {
+      clock.ms += 60_000;
+      const view = (await (await get(`/api/hire/${id}`)).json()) as any;
+      expect(((await (await get("/api/hires")).json()) as any).hires[0].result).toMatchObject({ badge: view.verification.badge, allCallsVerified: view.verification.allCallsVerified });
+      return view.verification;
+    };
+    const VERIFIED = { allCallsVerified: true, badge: "VERIFIED", verifiedCalls: 1, reservedCalls: 1, recordsComplete: true };
+    const FINISHED = { allCallsVerified: false, badge: "FINISHED", recordsComplete: false };
+    const damage = async (file: string, content: string | undefined): Promise<void> => {
+      const before = readFileSync(file);
+      if (content === undefined) rmSync(file);
+      else writeFileSync(file, content);
+      const verification = await served();
+      expect(verification).toMatchObject(FINISHED);
+      expect(verification.recordsUnreadable).toContain("no longer agree");
+      writeFileSync(file, before);
+      expect(await served()).toMatchObject(VERIFIED);
+    };
+    const filesUnder = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)])).sort();
+    const filesBefore = filesUnder(home);
+    // The record files a finished plain hire leaves in its home (beside the call directory).
+    expect(readdirSync(home).sort()).toEqual(["calls", "hire-input.json", "hire.json", "ledger.jsonl", "mandate.json", "task-verdict.json", "worker-answer.json"]);
+    expect(await served()).toMatchObject(VERIFIED);
+    const callDir = callDirFor(home, 1);
+    // The ledger and the stored task verdict stay as they are; only the call's own records change.
+    await damage(path.join(callDir, "verdict.json"), undefined);
+    await damage(path.join(callDir, "verdict.json"), "{ not json");
+    await damage(path.join(callDir, "verdict.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(callDir, "verdict.json"), "utf8")), verified: false, unverifiedReason: "no_bundle" }));
+    await damage(path.join(callDir, "verdict.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(callDir, "verdict.json"), "utf8")), orderId: "another-order" }));
+    // The response the requester decrypted is gone: nothing could be quoted from the call any more.
+    await damage(path.join(callDir, "response.bin"), undefined);
+    await damage(path.join(callDir, "response.bin"), "");
+    await damage(path.join(callDir, "response.bin"), "x".repeat(readFileSync(path.join(callDir, "response.bin")).length));
+    // A stored task verdict that claims more verified calls than the per-call records support.
+    const taskVerdict = JSON.parse(readFileSync(path.join(home, "task-verdict.json"), "utf8"));
+    await damage(path.join(home, "task-verdict.json"), JSON.stringify({ ...taskVerdict, summary: { ...taskVerdict.summary, paidCalls: 2, verifiedCalls: 2 } }));
+    await damage(path.join(home, "task-verdict.json"), JSON.stringify({ ...taskVerdict, summary: { ...taskVerdict.summary, verifiedCalls: 0 } }));
+    // A record file that is simply gone, with the ledger and the call records intact. The requester writes
+    // mandate.json with the home, hire-input.json and hire.json before the worker is asked anything (so before any
+    // reservation), and the answer and the task verdict before a hire can end "done": a home without one of them has
+    // lost records. FINISHED; restored, VERIFIED again.
+    for (const name of ["hire.json", "mandate.json", "hire-input.json", "worker-answer.json", "task-verdict.json", "ledger.jsonl"]) await damage(path.join(home, name), undefined);
+    // The requester's own record of how the hire ended (hire-input.json) emptied, or saying another ending than the
+    // published "done": the published ending is not confirmed by the records.
+    const hireInput = JSON.parse(readFileSync(path.join(home, "hire-input.json"), "utf8"));
+    expect(hireInput.ended).toBe("done");
+    await damage(path.join(home, "hire-input.json"), "{}");
+    await damage(path.join(home, "hire-input.json"), JSON.stringify({ ...hireInput, ended: "worker_gone" }));
+    const { ended: _ended, ...withoutEnding } = hireInput;
+    await damage(path.join(home, "hire-input.json"), JSON.stringify(withoutEnding));
+    // Nothing was written to the home while it was being read: the same files as before the first re-read.
+    expect(filesUnder(home)).toEqual(filesBefore);
+    // The home directory removed, the published view left: every record behind the badge is gone. FINISHED.
+    rmSync(path.join(root, "hire", id, "main"), { recursive: true, force: true });
+    const gone = await served();
+    expect(gone).toMatchObject({ ...FINISHED, verifiedCalls: 1, reservedCalls: 1 });
+    expect(gone.recordsUnreadable).toContain("could not be read");
   });
 
   it("a name off the sponsor allowlist is resolved and shown, then refused as not_sponsored: nothing reserved, contacted or paid", async () => {
@@ -441,7 +524,13 @@ describe("/hire end to end (doubles behind the sponsored requester)", () => {
     const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
     await desk.idle();
     const done = (await (await get(`/api/hire/${id}`)).json()) as any;
-    expect(done.hire.calls[0]).toMatchObject({ policy: { state: "pass" }, paid: { state: "uncertain", routerOutcome: "unknown" }, verified: { state: "fail" } });
+    expect(done.hire.calls[0]).toMatchObject({ policy: { state: "pass" }, paid: { state: "uncertain", routerPurchaseOutcome: "unknown" }, verified: { state: "fail" } });
+    expect(done.hire.calls[0].paid.routerPurchaseOutcomeMeaning).toContain("not a statement that nothing was paid");
+    // No digest for a call the requester did not verify.
+    expect(done.hire.calls[0]).not.toHaveProperty("responseSha256");
+    // A reserved call that was not verified: never the VERIFIED badge.
+    expect(done.verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED", verifiedCalls: 0, reservedCalls: 1 });
+    expect(((await (await get("/api/hires")).json()) as any).hires[0].result).toMatchObject({ allCallsVerified: false, badge: "FINISHED" });
     expect(done.hire.summary).toMatchObject({ reservedCalls: 1, paidCalls: 0, verifiedCalls: 0 });
     expect(budget()).toMatchObject({ spentLifetime: "11000", reservations: {} });
     const admission = JSON.parse(readFileSync(path.join(root, "paid-admission.json"), "utf8")) as { consecutiveAmbiguous: number };

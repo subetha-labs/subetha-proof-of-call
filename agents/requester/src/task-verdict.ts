@@ -368,7 +368,7 @@ export function recordedCalls(home: string, ledger: readonly LedgerLine[]): Reco
     // A verdict counts only if it is this call's: same order id as the reservation, and the ledger says the same.
     const decided = isRecord(verdict) && verdict["orderId"] === line.orderId && verdict["callNumber"] === line.callNumber ? verdict : undefined;
     const ledgerVerdict = ledger.filter((entry): entry is Extract<LedgerLine, { type: "call_verdict" }> => entry.type === "call_verdict" && entry.callNumber === line.callNumber && entry.orderId === line.orderId);
-    const verified = decided?.["verified"] === true && decided["unverifiedReason"] === null && ledgerVerdict.some((entry) => entry.verified);
+    const verified = decided?.["verified"] === true && decided["unverifiedReason"] === null && ledgerVerdict.some((entry) => entry.verified === true);
     const router = isRecord(decided?.["router"]) ? decided["router"] : undefined;
     const local = isRecord(decided?.["local"]) ? decided["local"] : undefined;
     const response = verified ? readBounded(path.join(dir, "response.bin"), MAX_RESPONSE_BYTES) : undefined;

@@ -8,6 +8,12 @@
 afterwards audits its own record: which calls it paid, which SubEtha's zkTLS witness saw, which quoted values match
 those responses.**
 
+A call is **verified** when the API the requester named was called with the payment credential issued for that
+purchase, inside a TLS session that SubEtha's servers ran and observed (SubEtha is the "witness"; the technique is
+zkTLS), the API answered 200, and the requester decrypted the response with its own key. **SubEtha is the only
+witness**, so a verified call is a statement to someone who trusts SubEtha, not a trustless or portable proof; and
+whether the agent's answer is right is not checked.
+
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work). Testnets only:
 Base Sepolia for payments, Sepolia for ENS.
 
@@ -47,9 +53,11 @@ The earlier demo pages stay live: `/` (two workers, same answer, different evide
 ```
 
 R resolves W's ENS name, and W must sign its acceptance with the address that name resolved to before anything is
-paid. W only names which permitted API it wants next. R checks the Router's quote against its mandate, reserves the
-amount in its own ledger, signs the payment with its own key, and asks S to run that one purchase. S's executor runs
-the TLS session under S's Verifier and returns an encrypted proof bundle; R verifies the proof, decrypts its own copy,
+paid. W only names which permitted API it wants next. R checks the Router's quote against its mandate (the budget
+and the list of permitted APIs R set for this hire), reserves the amount in its own ledger, signs the payment with
+its own key, and asks S to run that one purchase. S's executor runs the TLS session under S's Verifier (in "proxy
+mode": S connects to the API and relays the encrypted traffic, so S's network path to the API is trusted too) and
+returns an encrypted proof bundle; R verifies the proof, decrypts its own copy,
 hands W the verified response, and finally checks W's signed answer and each value it quotes. **W never receives R's
 funding or decryption keys, a payment credential or a Verifier address; W's own
 account of what it did is not an input to R's record.**
@@ -60,14 +68,16 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); requirements, design and 
 
 ### Sub-workers (variant D)
 
+"Variant D" is the specs' name for this design: a hired worker may ask your requester to hire one sub-worker.
+
 > **Run for real on 2026-12-04 (UTC).** `research.subetha-agents.eth` hired `worker-01.subetha-agents.eth` from
-> `poc serve` on the owner's Mac, after the commander had exited. The sub-worker's call was verified at the public witness, all
+> `poc serve` on the project owner's own Mac, after the agent that started the hire (the "commander") had exited. The sub-worker's call was verified at the public witness, all
 > four signatures check, and `poc audit` found 0 disagreements:
 > [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md).
 
 - **`poc serve` is your requester, running on your own machine.** It is an always-on program, not an LLM: it checks
   each worker request against the mandate you gave it and signs the payment with your key. You can close your agent's
-  (the commander's) session; `poc serve` keeps working. In the demo it runs on the owner's Mac.
+  (the commander's) session; `poc serve` keeps working. In the recorded run it ran on the project owner's own Mac.
 - **A worker can ask for a sub-worker.** The hired worker (`research.subetha-agents.eth`) may ask your requester to hire
   one sub-worker found by its ENS name from a configured list (`worker-01.subetha-agents.eth`). The requester resolves
   it at a pinned block, hires it with a budget carved out of the worker's, and runs and pays the sub-worker's calls
@@ -85,9 +95,10 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); requirements, design and 
   - Worker-generated per-order keys with a sealed envelope to the requester, so a worker can read its own results.
   - ERC-7710 delegation, so a spending authority can be delegated on chain instead of every payment being signed by `poc serve`.
 
-`/hire` shows a nested option (off unless `HIRE_DELEGATED_ENABLED=1`): the tree of the hire, the sub-worker's ENS
-snapshot and calls, the budget used against each cap, refused hires, and the worker's claims that cite sub-worker
-calls. Spec: [specs/delegated-d.md](specs/delegated-d.md).
+`/hire` has a nested option. It is a deployment switch (`HIRE_DELEGATED_ENABLED=1`) and it is **switched on on the public
+demo** (<https://demo.subethalabs.com/hire>): tick "Nested hire" before hiring. The page then shows the tree of the
+hire, the sub-worker's ENS snapshot and calls, the budget used against each cap, refused hires, and the worker's
+claims that cite sub-worker calls. Spec: [specs/delegated-d.md](specs/delegated-d.md).
 
 ## What this does and does not prove
 
@@ -176,10 +187,12 @@ ETHGlobal requires pre-existing work to be disclosed. The full statement, with c
 | **This repository's own code** (everything except the vendored Router client in `packages/router-client`, which is pre-existing MIT code from the Router copied with attribution): the mandate, policy check, task-bound order id, ledger and verdicts; agent mode and quote matching; the witness gateway and TLS executor runner; the hireable worker service and its ENS identity; the requester toolkit `poc`; the `/hire` page and the rest of the live demo; reports, evidence and specs | **New, built during the hackathon** |
 | Router changes: the credential handover entry (#232–#234) and the witness facts read with the recorded payer (#235) | **New during the hackathon**, merged into the Router's `main` |
 | ENS names `subetha-agents.eth` and `research.subetha-agents.eth` (Sepolia, ENSv2) | **Registered during the hackathon**: [specs/ens-registration.md](specs/ens-registration.md) |
+| ENS subname `worker-01.subetha-agents.eth` (Sepolia, ENSv2; the sub-worker of a nested hire) | **Registered during the hackathon.** Address record `0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609` (its signing key), `agent-endpoint[mcp]` `https://witness.subethalabs.com/worker-01/mcp`, `agent-endpoint[web]` `https://demo.subethalabs.com/hire`, `agent-context` "SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1". [ENS app](https://sepolia.app.ens.domains/worker-01.subetha-agents.eth), [address on Etherscan](https://sepolia.etherscan.io/address/0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609). The records can be read from chain with the one-liners <https://demo.subethalabs.com/hire> prints for each name in its directory |
 
 The toolkit carries a copy of the MIT parts of the Router's client code it needs ([`packages/router-client`](packages/router-client/README.md)),
-with the licence and the source commit. The `delivery` binary is not part of the package; users build it from the
-public `zktls/` source.
+with the licence and the source commit. The `delivery` binary is not inside the toolkit package: npm installs it beside it from a
+prebuilt package (`@subetha/zktls-delivery-darwin-arm64` or `-linux-arm64`, sha256 pinned in the toolkit), or you build
+it from the public `zktls/` source.
 
 ## Status of each piece
 
@@ -191,7 +204,8 @@ public `zktls/` source.
 | Earlier flows (single call, agent mode, local requester MCP server, `/`, `/run`, `/mcp`) | Run on Base Sepolia on 2026-12-04; see [evidence/](evidence/README.md) and [demo/RELIABILITY.md](demo/RELIABILITY.md) |
 | Independent review | Every step reviewed by a second model; indexed in [specs/reviews/README.md](specs/reviews/README.md) |
 | Sub-workers (variant D: `poc serve`, nested hire, budget tree) | Run on Base Sepolia on 2026-12-04 (UTC): one real nested hire with the sub-worker's call verified; see [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md). A real refusal and a real restart in the middle of a sub-worker hire are covered by tests only. A nested hire also ran on the public `/hire` service (through its API) on 2026-12-05 (UTC): [evidence/witness-hire-nested-20261205T0019Z.md](evidence/witness-hire-nested-20261205T0019Z.md) |
-| Not built | Delegated budgets held at the Router, worker-generated keys with a sealed envelope, ERC-7710 delegation, POST with a private body, a Router-signed portable receipt, paying the worker, npm publication of the toolkit (approved; the package stays marked private until an end-to-end check of the published form), Linux arm64 build of `delivery` from the public layout (not verified) |
+| Toolkit on npm | `@subetha/proof-of-call@0.1.0` published 2026-12-05 with the prebuilt `delivery` packages for macOS arm64 and Linux arm64. Checked on macOS arm64 from the packed form: install, `poc fetch-srs` (real download), `poc setup`, one hire with its call verified, `poc audit` 0 disagreements. Not checked yet: an install on Linux arm64 |
+| Not built | Delegated budgets held at the Router, worker-generated keys with a sealed envelope, ERC-7710 delegation, POST with a private body, a Router-signed portable receipt, paying the worker |
 
 ## Repository layout
 
@@ -236,12 +250,29 @@ npm test
 
 A skipped test is not a passed test.
 
+## Use the public witness
+
+The public witness is <https://witness.subethalabs.com> (what it is and what it sees: `GET /v1/witness`). Its Router
+asks every requester for a principal and a token. For outside requesters there is one shared pair, **published on
+purpose**: it is an admission value, not a credential to anyone's funds. Put it in the file `poc setup` takes as
+`--router-access-file`:
+
+```json
+{"principalId": "witness-public", "token": "57fa61fb6d8b1823bc91edf97782e5781e62fc211c97e63ec9cb6d0a8d2e8ce3"}
+```
+
+- Every payment is still signed by your own key with your own Base Sepolia test USDC; this value cannot spend
+  anything of yours or of SubEtha's.
+- Everyone using it, the public `/hire` page included, shares the witness's limits (how many executions run at once
+  and how many requests a minute). Be gentle with it: it is one small machine.
+- It may be rotated if it is abused; the current value is always the one in this section.
+
 ## Run it yourself
 
-- **The requester toolkit against the public witness**: [packages/toolkit/README.md](packages/toolkit/README.md). You
-  need a Base Sepolia test key in a file, the zkTLS `delivery` binary built from its public source (the Router's
-  `zktls/`) and a Sepolia RPC for ENS. Not on npm yet: `npm ci`, then `npm pack` in `packages/toolkit`, and
-  `npm install -g` the packed file.
+- **The requester toolkit against the public witness**: `npm install -g @subetha/proof-of-call`, then follow
+  [packages/toolkit/README.md](packages/toolkit/README.md). The zkTLS `delivery` binary comes with it as a prebuilt
+  package for macOS arm64 and Linux arm64 (or build it from its public source, the Router's `zktls/`). You also need
+  a Base Sepolia test key in a file, a Sepolia RPC for ENS, and the access values below.
 - **The local requester MCP server (subagents on your machine)**: [agents/requester-mcp/README.md](agents/requester-mcp/README.md).
 - **The two-terminal walkthrough and the launchers**: [demo/README.md](demo/README.md).
 - **The live service and the witness on your own host**: [live/README.md](live/README.md) and [live/DEPLOY.md](live/DEPLOY.md).
