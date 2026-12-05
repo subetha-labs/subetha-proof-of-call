@@ -1028,7 +1028,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | B2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "Wave 2 carry-overs", B2 part. Full suite on the integrated tree: 1371 passed, 1 skipped, 1 failed (the known load-dependent timeout in `tests/hire-page/delegated-hire.test.ts`; 39 of 39 alone) |
 | B4 | | | | | |
 | C1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From C1" below |
-| C2 | | | | | |
+| C2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 5 | APPROVE | See "From C2" below. Full suite on the integrated tree: 2435 passed, 1 skipped. One of the writer's four focused runs failed 12 tests at 5 s process start-up limits while another worktree was generating load; not reproduced |
 | C3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From C3" below. Full suite on the integrated tree: 1769 passed, 1 skipped, 1 failed under load (`tests/live-mcp.test.ts`, passes alone) |
 | ZR0 | (Router) | | | | conclusion: rely on it / do not rely on it |
 | ZR1 | (Router) | | | | |
@@ -1214,3 +1214,44 @@ From C3 (reviews `specs/reviews/requester-executor-c3-review{1,2,3}.md`):
   populated `resumeTasks()` through the production seam (the restart tests resume `hireWorker` directly); the
   bundle starting the supervisor in a real session; an `npm pack` layout; Linux.
 
+
+### From C2 (binding for CZ1, CZ2, D1, E1 and WR2; reviews `specs/reviews/requester-executor-c2-review{1..5}.md`)
+
+- **Pending verification** waits by phase: not started → `min(credentialExpiresAt, sessionBy)`; running →
+  `sessionBy + 90 s`; finished → `returnBundleBy`; published → `returnBundleBy + 60 s`; ended → one final
+  collection. The state and the deadline are read again after the final collection.
+- **One verdict per call:** under `verify.lock` any existing verdict of this call is returned after validation,
+  verified or not; nothing is collected or appended again.
+- **Saved-verdict validation (`parseSavedVerdict`):** exact key set, version, the call's four identifiers,
+  `verified === true` exactly when `unverifiedReason === null`, `amounts` equal to the call's, `router` equal to
+  what the saved `status.json` yields, typed `local`, the ledger line's outcome, reason and `routerStatus` equal
+  to the file's. A verified verdict also needs this call's `bundle_ready` session record, `bundle.json` hashing
+  to `session.bundleSha256`, and the saved Router attest for exactly that digest as `delivered_private`; an
+  absent published `bundle.local.json` is accepted, a different one refused. Without a ledger line an unverified
+  verdict is completed from the file, a verified one only when the audit's own derivation says verified;
+  otherwise `verdict_record_missing_or_modified`. `recordUnverified` returns the broken-record reason, or
+  `verdict_ledger_line_missing`.
+- **Payment metadata (seam for CZ1):** a verdict's `inboundPayment` must equal the record in `call.json`, and
+  `nonClaims` must be exactly `callNonClaims("requester-executor", payment)`. CZ1 adds the `CallRecord` member;
+  the validation reads `call.json` as the authority.
+- **Cleanup of decided calls:** one additive method in the C1 transport file, `cleanupDecided(call)` →
+  `cleaned | nothing | busy | cleanup_unconfirmed` (session lock without waiting; `busy` at once when this
+  process is already working on the call; recovery check first; quarantine kept; no prove lock, no network, no
+  process). It makes an undecided state terminal (`failed:session_interrupted`, `failed:attest_deadline_passed`,
+  or the new `failed:call_decided`). Called after a verdict is written, when an existing verdict is returned,
+  through `recordUnverifiedThenCleanUp` at three call sites in `agents/requester/src/hire.ts` (accepted as
+  within the task), in `resumeCall` for a decided call, and by `sweepDecidedCalls` before `reserve` in
+  `planCall` and at the start of `resumeCall`. The sweep never bypasses E-5: an unconfirmed group quarantines
+  the home and the new call is refused without a quote.
+- **Deferred cleanup, accepted in review:** output of a decided call can remain while its session lock is held
+  elsewhere or this process is working on it, until the next `planCall` or `resumeCall` in that home or the
+  next verification or resume of that call; verifying another call does not sweep; a home never used again is
+  not cleaned; a call whose own record cannot be loaded needs repair first; a quarantined run stays until a
+  person resolves it.
+- **For E1 (real kills):** `verify.lock` has no stale-owner detection. A process that dies between the verdict
+  file and the ledger line leaves it, and verification answers `verification_in_progress` until the file is
+  removed by hand; only then does orphan recovery run. E1 must show this as assisted recovery, not automatic.
+- **Local-worker task verdicts** carry this mode's non-claims (`task-verdict.ts`), with a regression test.
+- **Old transport:** `session_exists` is terminal before any further request, also after a restart.
+- **Not shown by C2:** real process kills; a real Router's late attestation; the Router's actual attest deadline
+  governs, not `returnBundleBy + 60 s`.

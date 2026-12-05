@@ -12,6 +12,7 @@ import { readLedger, type LedgerLine } from "./ledger.js";
 import { callDirOf, loadMandate, type CallRecord } from "./plan-call.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
 import { readExecution } from "./transport-local.js";
+import { LOCAL_BUNDLE_FILE } from "./transport-requester-executor.js";
 import { failedRouterCheck, proofCheckFailure, routerChecksOf } from "./verdict.js";
 
 /**
@@ -109,7 +110,8 @@ export async function auditCall(lab: Lab, home: string, reservation: Extract<Led
   const routerFailure = failedRouterCheck(routerChecksOf(statusRecord, { intentSha256: call.intentSha256, host: call.api.host, path: call.api.path, tlsMode: call.tls.mode }));
   checks["routerPredicateHolds"] = routerFailure === undefined;
 
-  // Digests: saved bundle, Router attest (both transports when present; required for the witness), gateway view.
+  // Digests: saved bundle, Router attest (when present; required for the witness and the requester-executor
+  // transports), and the gateway view (witness) or the requester's own session record (requester-executor).
   const bundle = readBounded(path.join(dir, "bundle.json"), MAX_BUNDLE_BYTES);
   const bundleSha = bundle === undefined ? undefined : sha256Hex(bundle);
   const priv = isRecord(statusRecord["private"]) ? statusRecord["private"] : {};
@@ -119,6 +121,18 @@ export async function auditCall(lab: Lab, home: string, reservation: Extract<Led
     const gatewaySha = isRecord(view) && isRecord(view["bundle"]) && typeof view["bundle"]["sha256"] === "string" ? view["bundle"]["sha256"] : undefined;
     checks["bundleMatchesGateway"] = bundleSha !== undefined && gatewaySha === bundleSha;
     checks["bundleBoundToRouterAttest"] = bundle !== undefined && gatewaySha !== undefined && routerBundleBound({ paymentId: statusRecord["paymentId"], status: statusRecord["status"], attest: priv["attest"] }, { paymentId: call.paymentId, bundleBytes: bundle, gatewaySha256: gatewaySha }).ok;
+  } else if (call.execution?.transport === "requester-executor") {
+    // Requester-executor design 6: no gateway view is involved. The saved bundle is the one this requester published
+    // (its recorded sha256, and the published file if it is still there), the Router attested exactly that digest
+    // (required here, not optional), and the session record is this call's and says the bundle was published.
+    const record = readExecution(dir);
+    const session = record?.session;
+    const localSha = typeof session?.bundleSha256 === "string" ? session.bundleSha256 : undefined;
+    const published = readBounded(path.join(dir, LOCAL_BUNDLE_FILE), MAX_BUNDLE_BYTES);
+    checks["bundleMatchesLocalSession"] = bundleSha !== undefined && localSha === bundleSha && (published === undefined ? !existsSync(path.join(dir, LOCAL_BUNDLE_FILE)) : sha256Hex(published) === bundleSha);
+    checks["bundleBoundToRouterAttest"] = bundle !== undefined && localSha !== undefined && routerBundleBound({ paymentId: statusRecord["paymentId"], status: statusRecord["status"], attest: priv["attest"] }, { paymentId: call.paymentId, bundleBytes: bundle, gatewaySha256: localSha }).ok;
+    checks["sessionRecordIsThisCall"] =
+      record !== undefined && record.transport === "requester-executor" && record.idempotencyKey === call.execution.idempotencyKey && record.witnessOrigin !== undefined && record.witnessOrigin === call.execution.witnessOrigin && session?.state === "bundle_ready";
   } else if (isRecord(priv["attest"])) {
     checks["bundleMatchesRouterAttest"] = bundleSha !== undefined && priv["attest"]["bundleSha256"] === bundleSha && priv["attest"]["result"] === "delivered_private";
   }

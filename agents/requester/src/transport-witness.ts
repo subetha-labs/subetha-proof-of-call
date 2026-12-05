@@ -77,10 +77,11 @@ function errorCodeOf(body: unknown, status: number): string | undefined {
 
 /**
  * Refusals that cannot change by asking again for the same purchase (the request, its payer or the purchase itself is
- * wrong). After one of them the request is never re-sent. The others (`no_capacity`, `rate_limited`, `admission_off`,
+ * wrong). After one of them the request is never re-sent. `session_exists` (409) is one of them: the purchase's one
+ * claim is held by a requester-executor session, and that never changes (requirements E-11). The others (`no_capacity`, `rate_limited`, `admission_off`,
  * `final_order_unavailable`) are transient: a later resume may send the same request again.
  */
-const TERMINAL_REFUSALS = new Set(["bad_request", "unauthorized", "payer_mismatch", "purchase_not_found", "execution_exists", "purchase_not_executable", "deadline_too_close", "order_mismatch", "final_order_mismatch", "slot_mismatch", "body_too_large", "execution_view_unbound", "final_order_missing", "execution_text_invalid", "execution_signature_malformed"]);
+const TERMINAL_REFUSALS = new Set(["bad_request", "unauthorized", "payer_mismatch", "purchase_not_found", "execution_exists", "session_exists", "purchase_not_executable", "deadline_too_close", "order_mismatch", "final_order_mismatch", "slot_mismatch", "body_too_large", "execution_view_unbound", "final_order_missing", "execution_text_invalid", "execution_signature_malformed"]);
 
 function terminalRefusalOf(record: ExecutionRecord): string | undefined {
   if (!record.lastState.startsWith("refused:")) return undefined;

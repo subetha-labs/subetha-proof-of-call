@@ -271,7 +271,7 @@ export interface TaskVerdictInput {
    * signature line for an ENS worker, the common-operator line where one operator runs every party). Absent: the
    * local flow's list, unchanged.
    */
-  readonly witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean };
+  readonly witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean; /** The task's execution mode; absent: `witness-executor`. */ readonly mode?: "witness-executor" | "requester-executor" };
   /**
    * Delegated mode only (specs/delegated-d.md DH-11): the requester's own records of each child's calls, by child task
    * id. A claim with `childTaskId` is checked against that child's call exactly like an own call; without this map
@@ -401,6 +401,18 @@ export function usedWitness(home: string, ledger: readonly LedgerLine[]): boolea
   });
 }
 
+/**
+ * Whether any call this home reserved budget for was executed by this requester itself (requester-executor mode),
+ * from the same records. A task has one mode (`mode.json`); its calls all carry it.
+ */
+export function usedRequesterExecutor(home: string, ledger: readonly LedgerLine[]): boolean {
+  return ledger.some((line) => {
+    if (line.type !== "call_reserved") return false;
+    const call = readJson(path.join(callDirOf(home, line.callNumber), "call.json"));
+    return isRecord(call) && isRecord(call["execution"]) && call["execution"]["transport"] === "requester-executor";
+  });
+}
+
 export type VerifyTaskResult = { readonly ok: true; readonly verdict: TaskVerdict; readonly file: string } | { readonly ok: false; readonly reason: string };
 
 /** Reads the home and the worker's answer, decides, and saves `task-verdict.json` in the home. Asks nobody. */
@@ -409,8 +421,9 @@ export function verifyTask(options: { readonly home: string; readonly handoffDir
   if (mandate === undefined) return { ok: false, reason: "mandate_missing_or_invalid" };
   const ledger = readLedger(path.join(options.home, "ledger.jsonl"));
   const parsed = parseAgentAnswer(readJson(path.join(options.handoffDir, "answer.json"), 64 * 1024));
-  // A local worker (serve-task) whose calls ran through the witness: the witness lines, without the ENS line.
-  const witness = usedWitness(options.home, ledger) ? { witness: { ensWorker: false } } : {};
+  // A local worker (serve-task) whose calls ran through the witness: the witness lines, without the ENS line. One
+  // whose calls this requester executed itself: the lines of that mode instead.
+  const witness = usedRequesterExecutor(options.home, ledger) ? { witness: { ensWorker: false, mode: "requester-executor" as const } } : usedWitness(options.home, ledger) ? { witness: { ensWorker: false } } : {};
   const verdict = decideTaskVerdict({ mandate, ledger, calls: recordedCalls(options.home, ledger), ...(parsed.ok ? { answer: parsed.value } : {}), ...witness });
   const file = path.join(options.home, "task-verdict.json");
   writePrivateJson(file, verdict);

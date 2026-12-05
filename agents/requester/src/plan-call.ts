@@ -1,8 +1,8 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, chmodSync } from "node:fs";
 import path from "node:path";
 
-import { canonicalFinalOrder, deriveOrderId, MAX_FINAL_ORDER_BYTES, MIN_SESSION_MS, parseMandate, witnessRequestId, type Mandate, type TlsMode, type Trust } from "../../../packages/protocol/src/index.js";
+import { ATTEMPT_NEUTRAL_SESSION_ERRORS, canonicalFinalOrder, deriveOrderId, MAX_FINAL_ORDER_BYTES, MIN_SESSION_MS, parseMandate, witnessRequestId, type Mandate, type TlsMode, type TransportStartResult, type Trust } from "../../../packages/protocol/src/index.js";
 import { fsHooks, privateDir, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { testPausePoint } from "../../../packages/runtime/src/test-pause.js";
@@ -10,6 +10,7 @@ import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { checkQuote, expiryRefusal, precheck, profileOf, type IntentFacts } from "./policy.js";
 import type { Handover, PrivateQuote, RouterPort } from "./router.js";
 import { EXECUTION_RECORD_VERSION, LocalHandoffTransport, localHandoffFile, readExecution, readLocalHandoff, updateExecution, writeExecution, type RequesterTransport } from "./transport-local.js";
+import { RequesterExecutorTransport, resumeSession, SESSION_REFUSAL_MESSAGES } from "./transport-requester-executor.js";
 
 /** What the requester tells the human before it signs anything (requirements FR-D9). */
 export const DISCLOSURES: readonly string[] = Object.freeze([
@@ -32,6 +33,60 @@ export const WITNESS_DISCLOSURES: readonly string[] = Object.freeze([
   "The witness's executor reads the API request and its plaintext response while it runs the session. The worker receives nothing during the session; it receives the response afterwards, once this requester has verified the proof and decrypted its own copy.",
   "The witness holds the released payment header for this one call; the worker never receives it.",
 ]);
+
+/**
+ * The same, for a call this requester executes itself (requester-executor design 8.1, verbatim): the requester runs
+ * the TLS session and the proof on this machine, through SubEtha's Verifier. Lines 1 and 2 are unchanged.
+ */
+export const REQUESTER_EXECUTOR_DISCLOSURES: readonly string[] = Object.freeze([
+  DISCLOSURES[0]!,
+  DISCLOSURES[1]!,
+  "Proxy TLS mode: SubEtha's Verifier connects to the Provider and relays the encrypted traffic between this requester's own TLS client and the Provider; the claim trusts SubEtha and its network path to the Provider. The Provider sees SubEtha's address, not yours.",
+  "This requester runs the TLS session and the proof on this machine. SubEtha's executor is not used, and the execution protocol does not disclose the response body to SubEtha's Verifier or front. The Verifier sees the request (request line, Host and the payment header), the status line and the receipt header.",
+  "The worker receives nothing during the session. Afterwards this requester supplies it the response of a verified call; whoever operates that worker, or the Provider, learns that data. SubEtha learns it if it operates either.",
+  "This requester holds the released payment header for this one call. SubEtha's Router issued it and keeps the request, including that header, on the witness host; the worker never receives it.",
+  "The session cannot be repeated: if the connection to SubEtha's Verifier drops, or this machine stops, after the attach was sent, the call ends not verified although the Provider may have been paid. On a slow connection (around 1 Mbit/s or below) the session can take longer than the payment credential lasts, with the same result. Nothing is refunded.",
+]);
+
+/** The disclosure lines of a transport kind: what is logged before anything is signed. */
+export function disclosuresFor(kind: RequesterTransport["kind"]): readonly string[] {
+  return kind === "requester-executor" ? REQUESTER_EXECUTOR_DISCLOSURES : kind === "witness" ? WITNESS_DISCLOSURES : DISCLOSURES;
+}
+
+/**
+ * What the user is told when this data directory is quarantined (requirements E-5, as amended): something a previous
+ * run started here could not be confirmed stopped. Logged whenever that state refuses or holds back a call.
+ */
+export const QUARANTINE_MESSAGE =
+  "This data directory is quarantined: a process started by an earlier run here could not be confirmed stopped, so nothing of that run was deleted. Until a person has resolved it, no new paid call starts here, and no session or proof of a call already paid for is run; their deadlines keep running, so such a call can end paid, not verified and not refunded.";
+
+/**
+ * Requester-executor transport: where a call's session stands, from the transport's own durable state
+ * (`execution.json` `session.state`, the authority), and until when (ms since epoch) that can still change by itself
+ * or by a later attempt. After `until` nothing can verify the call any more.
+ *  - `not_started` (no state, `prepared`, `supervised`, `attach_sent`, `unknown`, an attempt-neutral refusal): an
+ *    attach may still be sent while both the credential and the session deadline are ahead (design 5.2 step 1);
+ *  - `running` (`attached`, `gate_opened`): the binary may be running, here or under another process; its supervisor
+ *    ends it at `sessionBy` plus a minute at the latest, and the state then becomes `session_done` or a failure;
+ *  - `finished` (`session_done`): a proof may be run until the attest deadline `returnBundleBy`;
+ *  - `published` (`bundle_ready`): the bundle exists and only has to be collected and attested; the Router takes an
+ *    attest up to its own timeout, which `returnBundleBy` precedes by a minute;
+ *  - `ended` (a terminal refusal or failure): nothing changes any more.
+ */
+export type SessionPhase = "not_started" | "running" | "finished" | "published" | "ended";
+const neutralRefusal = (state: string): boolean => state.startsWith("refused:") && (ATTEMPT_NEUTRAL_SESSION_ERRORS as ReadonlySet<string>).has(state.slice("refused:".length));
+/** After `sessionBy`: the supervisor's own grace for the binary (a minute) and the time stopping it may take. */
+const SESSION_RUNNING_GRACE_MS = 90_000;
+export function sessionPhase(callDir: string, deadlines: NonNullable<CallRecord["deadlines"]>): { readonly phase: SessionPhase; readonly until: number; readonly state: string | undefined } {
+  const state = readExecution(callDir)?.session?.state;
+  if (state === "bundle_ready") return { phase: "published", until: deadlines.returnBundleBy + ATTEST_MARGIN_MS, state };
+  if (state === "session_done") return { phase: "finished", until: deadlines.returnBundleBy, state };
+  if (state === "attached" || state === "gate_opened") return { phase: "running", until: deadlines.sessionBy + SESSION_RUNNING_GRACE_MS, state };
+  if (state === undefined || state === "prepared" || state === "supervised" || state === "attach_sent" || state === "unknown" || neutralRefusal(state)) {
+    return { phase: "not_started", until: Math.min(deadlines.credentialExpiresAt, deadlines.sessionBy), state };
+  }
+  return { phase: "ended", until: 0, state };
+}
 
 /** The requester's private record of one call. Holds no key and no bearer; `random16Hex` is the order_id preimage part. */
 export interface CallRecord {
@@ -86,7 +141,7 @@ export type PlanCallStage = "mandate" | "lock" | "internal" | "policy" | "capaci
 
 export type PlanCallResult =
   | { readonly ok: true; readonly callNumber: number; readonly paymentId: string; readonly handoffCallDir: string; readonly call: CallRecord; readonly execution: "started" | "exists" | "unknown" }
-  | { readonly ok: false; readonly stage: PlanCallStage; readonly reason: string; readonly signed: boolean; readonly callNumber?: number; readonly paymentId?: string };
+  | { readonly ok: false; readonly stage: PlanCallStage; readonly reason: string; readonly signed: boolean; readonly callNumber?: number; readonly paymentId?: string; /** What to tell the user, where the reason has a fixed text (requester-executor design 5.2). */ readonly message?: string };
 
 const ATTEST_MARGIN_MS = 60_000;
 
@@ -178,15 +233,20 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     const intentSha256 = sha256Hex(intentBytes);
     writePrivate(path.join(callDir, "intent.json"), intentBytes);
     // The witness principal is shared (C6) and the Router keys quotes by principal and request id: 128 random bits.
-    const requestId = transport.kind === "witness" ? witnessRequestId(mandate.taskId, callNumber, random(16)) : `dlg-${mandate.taskId}-${callNumber}-${Buffer.from(random(4)).toString("hex")}`;
+    const requestId = transport.kind !== "local" ? witnessRequestId(mandate.taskId, callNumber, random(16)) : `dlg-${mandate.taskId}-${callNumber}-${Buffer.from(random(4)).toString("hex")}`;
     const profileId = profileOf(mandate, api);
 
     // 2a. Executor capacity before buying (design 4.5). Nothing has been quoted or signed.
+    // Requester-executor: before the capacity check (so before any quote), decided calls of this home that still hold
+    // session output are cleaned. A busy lock there is skipped; it is never a reason to refuse this call.
+    await sweepDecidedCalls(transport, options.home);
     const capacity = await transport.reserve({ profileId, requestId });
     if (!capacity.ok) {
       discard();
       appendLedger(ledgerFile, { type: "call_refused", reason: `execution_capacity:${capacity.reason}`, host: api.host, path: api.path }, now);
-      return { ok: false, stage: "capacity", reason: `execution_capacity:${capacity.reason}`, signed: false };
+      const quarantined = transport.kind === "requester-executor" && capacity.reason === "cleanup_unconfirmed";
+      if (quarantined) log(`requester: ${QUARANTINE_MESSAGE}`);
+      return { ok: false, stage: "capacity", reason: `execution_capacity:${capacity.reason}`, signed: false, ...(quarantined ? { message: QUARANTINE_MESSAGE } : {}) };
     }
 
     // 3. Quote. The Router reads the upstream price without paying.
@@ -207,7 +267,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       log(`requester: refused before any payment: ${decision.reason}`);
       return { ok: false, stage: "policy", reason: decision.reason, signed: false };
     }
-    for (const line of transport.kind === "witness" ? WITNESS_DISCLOSURES : DISCLOSURES) log(`requester: disclosure: ${line}`);
+    for (const line of disclosuresFor(transport.kind)) log(`requester: disclosure: ${line}`);
 
     // The quote is kept without the ownerKey; the ownerKey gets its own 0600 file and is never handed over.
     const { ownerKey, ...subject } = quote;
@@ -390,6 +450,7 @@ async function startExecution(deps: ExecutionDeps, options: { readonly home: str
   const { transport, now, ledgerFile } = deps;
   let call = callIn;
   let record = readExecution(callDir);
+  let resumed = false;
   if (record === undefined) {
     const idempotencyKey = Buffer.from(deps.random(16)).toString("hex");
     record = {
@@ -405,25 +466,43 @@ async function startExecution(deps: ExecutionDeps, options: { readonly home: str
     writePrivateJson(path.join(callDir, "call.json"), call);
     writeExecution(callDir, record);
   } else {
-    // Found on resume: whatever happened before, the transport must read before it may send (6.1 row 5).
-    if (record.recovered !== true) record = updateExecution(callDir, { recovered: true }, now);
+    // Found on resume: whatever happened before, the transport must read before it may send (6.1 row 5). The
+    // requester-executor transport keeps its own durable progress (`session`) and is the only writer of its record.
+    resumed = true;
+    if (record.recovered !== true && record.transport !== "requester-executor") record = updateExecution(callDir, { recovered: true }, now);
     if (call.execution === undefined || call.execution.idempotencyKey !== record.idempotencyKey) {
       call = { ...call, execution: { transport: record.transport, idempotencyKey: record.idempotencyKey, ...(record.witnessOrigin === undefined ? {} : { witnessOrigin: record.witnessOrigin }) } };
       writePrivateJson(path.join(callDir, "call.json"), call);
     }
   }
-  if (record.transport !== transport.kind || (transport.kind === "witness" && record.witnessOrigin !== transport.witnessOrigin)) {
+  // Both remote kinds name the witness origin in what the payer signs: a record of another origin is not this transport's.
+  if (record.transport !== transport.kind || (transport.kind !== "local" && record.witnessOrigin !== transport.witnessOrigin)) {
     return { ok: false, stage: "execution", reason: "execution_transport_mismatch", signed: true, callNumber: call.callNumber, paymentId: call.paymentId };
   }
-  const witness = transport.kind === "witness";
+  // `witness` here: the execution is requested from (witness-executor) or through (requester-executor) the witness, so
+  // the ledger records the request before it is sent and its outcome after (`call_execution`).
+  const witness = transport.kind !== "local";
   if (witness) appendLedger(ledgerFile, { type: "call_execution", callNumber: call.callNumber, outcome: "requested", idempotencyKey: record.idempotencyKey }, now);
   const local = readLocalHandoff(callDir);
-  let started;
+  let started: TransportStartResult;
   try {
-    started = await transport.start(call, { ownerKey, finalOrder, idempotencyKey: record.idempotencyKey, ...(record.slotId === undefined ? {} : { slotId: record.slotId }), ...(local === undefined ? {} : { local }) });
+    if (resumed && transport instanceof RequesterExecutorTransport) {
+      // Requester-executor design 5.5: the session's own resume table decides; nothing is attached again unless the
+      // witness states that no claim exists.
+      const outcome = await resumeSession(options.home, call.callNumber, transport);
+      started = outcome === "verify" ? { outcome: "exists" } : { outcome: "refused", reason: outcome === "cleanup_unconfirmed" ? outcome : outcome.ended };
+    } else {
+      started = await transport.start(call, { ownerKey, finalOrder, idempotencyKey: record.idempotencyKey, ...(record.slotId === undefined ? {} : { slotId: record.slotId }), ...(local === undefined ? {} : { local }) });
+    }
   } catch {
     // The transports never throw on ambiguity; anything thrown anyway is treated as ambiguous (GET later, never re-bought).
     started = { outcome: "unknown" as const };
+  }
+  if (transport.kind === "requester-executor" && started.outcome === "refused" && started.reason === "cleanup_unconfirmed") {
+    deps.log(`requester: ${QUARANTINE_MESSAGE}`);
+    // Not this call's own ending when its record does not say so: the data directory is quarantined because of
+    // another run, and this call's session was only held back. Nothing is decided yet (requirements E-5).
+    if (readExecution(callDir)?.session?.state !== "failed:cleanup_unconfirmed") started = { outcome: "unknown" };
   }
   if (witness) {
     appendLedger(ledgerFile, { type: "call_execution", callNumber: call.callNumber, outcome: started.outcome, idempotencyKey: record.idempotencyKey, ...(started.outcome === "refused" ? { reason: started.reason } : {}) }, now);
@@ -432,7 +511,9 @@ async function startExecution(deps: ExecutionDeps, options: { readonly home: str
   }
   if (started.outcome === "refused") {
     deps.log(`requester: call ${call.callNumber} execution refused: ${started.reason}`);
-    return { ok: false, stage: "execution", reason: `execution_refused:${started.reason}`, signed: true, callNumber: call.callNumber, paymentId: call.paymentId };
+    const message = transport.kind === "requester-executor" ? (SESSION_REFUSAL_MESSAGES as Readonly<Record<string, string | undefined>>)[started.reason] : undefined;
+    if (message !== undefined) deps.log(`requester: ${message}`);
+    return { ok: false, stage: "execution", reason: `execution_refused:${started.reason}`, signed: true, callNumber: call.callNumber, paymentId: call.paymentId, ...(message === undefined ? {} : { message }) };
   }
   const handoffCallDir = transport instanceof LocalHandoffTransport ? transport.handoffCallDir(call.callNumber) : path.join(options.handoffDir, `call-${call.callNumber}`);
   if (!witness) {
@@ -461,6 +542,61 @@ export function loadCall(home: string, callNumber: number): { call: CallRecord; 
 // ---------------------------------------------------------------------------------------------------------------
 // Resume (design 6.1 table). The purchase is never repeated in any state.
 // ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * A decided call of the requester-executor transport can still have a run directory: its verdict was recorded when
+ * time ran out while another process held a lock (so the transport could not end and clean the call), or the process
+ * died between its last state write and the removal. Such a directory may hold the session's plaintext (requirements
+ * E-6). Design 5.5, last row: once a call has a verdict, whatever its session left is removed — no proof is run for
+ * a decided call, so there is nothing to retain it for. The transport's cleanup-only operation does that: under the
+ * call's session lock, only after the recovery check confirmed every recorded process gone, without the home's prove
+ * lock and without any request. A quarantined run is never deleted (the transport's own rule). The verdict is never
+ * changed.
+ *
+ * It is asked for (a) when a verdict has just been recorded, (b) whenever a decided call is resumed, and (c) by the
+ * sweep below. `busy` (another process owns the call's session right now) is left for the next of these.
+ */
+export async function cleanUpDecidedCall(transport: RequesterTransport, home: string, callNumber: number): Promise<"cleaned" | "nothing" | "busy" | "cleanup_unconfirmed" | "not_applicable"> {
+  if (!(transport instanceof RequesterExecutorTransport)) return "not_applicable";
+  const loaded = loadCall(home, callNumber);
+  if (loaded === undefined || loaded.call.execution?.transport !== "requester-executor" || loaded.call.execution.witnessOrigin !== transport.witnessOrigin) return "not_applicable";
+  try {
+    return await transport.cleanupDecided(loaded.call);
+  } catch {
+    // Not possible now (a lock file could not be written, say): the next sweep asks again.
+    return "busy";
+  }
+}
+
+/**
+ * The retry for (a) and (b): every decided call of this home that still has a run directory is asked to clean up.
+ * It runs at the two moments this home is certainly being worked on — before the capacity check of every new call
+ * (so before any quote) and at every resume — and never turns a busy lock, or anything else it meets, into a refusal
+ * of the call at hand.
+ *
+ * What can still remain, and until when: the output of a decided call whose session lock was held by another process
+ * at each of those moments, or whose home is not used again (no new call, no resume, no verification) — until the
+ * next `planCall`, `resumeCall` or `verifyCall` of that call in this home; and the files of a quarantined run, until a
+ * person has resolved the quarantine.
+ */
+export async function sweepDecidedCalls(transport: RequesterTransport, home: string): Promise<void> {
+  if (!(transport instanceof RequesterExecutorTransport)) return;
+  try {
+    const decided = new Set<number>();
+    for (const line of readLedger(path.join(home, "ledger.jsonl"))) if (line.type === "call_verdict") decided.add(line.callNumber);
+    for (const callNumber of decided) {
+      let leftover = false;
+      try {
+        leftover = readdirSync(callDirOf(home, callNumber)).some((entry) => entry.startsWith("executor-run-"));
+      } catch {
+        leftover = false;
+      }
+      if (leftover) await cleanUpDecidedCall(transport, home, callNumber);
+    }
+  } catch {
+    // The sweep never stands in the way of the call at hand.
+  }
+}
 
 export type ResumeOutcome =
   /** `call_verdict` present: nothing to do. */
@@ -498,8 +634,13 @@ export async function resumeCall(deps: ResumeDeps, options: { readonly home: str
   const unlock = takePlanLock(options.home);
   if (unlock === undefined) return { action: "error", reason: "another_call_is_being_planned" };
   try {
+    // Requester-executor: decided calls of this home that still hold session output are cleaned first (retry).
+    await sweepDecidedCalls(transport, options.home);
     const lines = readLedger(ledgerFile).filter((line) => "callNumber" in line && line.callNumber === options.callNumber);
-    if (lines.some((line) => line.type === "call_verdict")) return { action: "decided" };
+    if (lines.some((line) => line.type === "call_verdict")) {
+      await cleanUpDecidedCall(transport, options.home, options.callNumber);
+      return { action: "decided" };
+    }
     if (!lines.some((line) => line.type === "call_reserved")) return { action: "error", reason: "call_not_reserved" };
     const purchases = lines.filter((line): line is Extract<typeof line, { type: "call_purchase" }> => line.type === "call_purchase");
     const signed = lines.some((line) => line.type === "call_signed");

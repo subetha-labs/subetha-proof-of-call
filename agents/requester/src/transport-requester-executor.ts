@@ -480,6 +480,55 @@ export class RequesterExecutorTransport implements RequesterTransport {
     return result === "busy" ? "unknown" : result;
   }
 
+  /**
+   * Cleanup only, for a call that HAS a verdict (the caller's statement; design 5.5, last row: "`call_verdict`
+   * present: removed if present"). Nothing more may be proved, attached or attested for such a call, so what its
+   * session left behind is removed now:
+   *  - under this call's session lock (`busy`: another process owns it; nothing was touched — ask again later);
+   *  - only after the recovery check confirmed every recorded process gone. If it cannot, or this call's own state
+   *    already says so, the answer is `cleanup_unconfirmed`: nothing is deleted and the home's quarantine stands;
+   *  - the run directories (the session's plaintext) and any partial bundle are removed; a published bundle is kept
+   *    only with the state that names its digest (`bundle_ready`: it is evidence the audit compares, not plaintext);
+   *  - a state that could still lead to an attach or a proof becomes terminal: a session that may have run
+   *    (`attached`, `gate_opened`) `failed:session_interrupted`, a finished one past the attest deadline
+   *    `failed:attest_deadline_passed`, anything else undecided `failed:call_decided`. Terminal states and
+   *    `bundle_ready` stay as they are.
+   * It takes no prove lock, sends nothing to anyone, starts no process and decides nothing about the call.
+   */
+  async cleanupDecided(call: TransportCall): Promise<"cleaned" | "nothing" | "busy" | "cleanup_unconfirmed"> {
+    if (this.#record(call) === undefined) return "nothing";
+    const callDir = this.#callDir(call);
+    // Never queued: if an operation of THIS process is working on the call (a session, a collection, a prove —
+    // possibly waiting for the home's prove lock), the answer is `busy` at once, as for another process's lock.
+    // The check and the entry into the queue below happen without an await in between.
+    if (queues.has(callDir)) return "busy";
+    return this.#owned(call, 0, async (): Promise<"cleaned" | "nothing" | "cleanup_unconfirmed"> => {
+      const session = readExecution(callDir)?.session;
+      if (session?.state === "failed:cleanup_unconfirmed") {
+        if (!existsSync(path.join(this.home, CLEANUP_MARKER_FILE))) this.#writeMarker(call.callNumber);
+        return "cleanup_unconfirmed";
+      }
+      for (const identity of [session?.supervisor, session?.prove?.supervisor]) {
+        if (identity !== undefined && (await this.#confirmGone(identity)) !== "empty") return this.#unconfirmed(callDir, call.callNumber);
+      }
+      const state = session?.state;
+      const published = state === "bundle_ready";
+      let removed = false;
+      for (const entry of readdirSync(callDir)) {
+        if (RUN_DIR.test(entry) || entry.startsWith(`${LOCAL_BUNDLE_FILE}.tmp`) || (entry === LOCAL_BUNDLE_FILE && !published)) {
+          rmSync(path.join(callDir, entry), { recursive: true, force: true });
+          removed = true;
+        }
+      }
+      const terminal = published || (state !== undefined && (state.startsWith("failed:") || (state.startsWith("refused:") && !(ATTEMPT_NEUTRAL_SESSION_ERRORS as ReadonlySet<string>).has(reasonOf(state)))));
+      if (!terminal) {
+        const expired = state === "session_done" && call.deadlines !== undefined && this.#now() >= call.deadlines.returnBundleBy;
+        this.#save(callDir, { state: state === "attached" || state === "gate_opened" ? "failed:session_interrupted" : expired ? "failed:attest_deadline_passed" : "failed:call_decided" });
+      }
+      return removed || !terminal ? "cleaned" : "nothing";
+    });
+  }
+
   // -------------------------------------------------------------------------------------------------------------
   // Records
   // -------------------------------------------------------------------------------------------------------------

@@ -106,7 +106,10 @@ export function decideVerdict(input: {
   readonly decryptedBundleSha256?: string;
   /** A failed bundle-digest binding (witness 6.3, `router_bundle_unbound`), checked before decryption. */
   readonly bindingFailure?: string;
-  /** The transport the call was executed through; `witness` adds the witness lines to `nonClaims`. Default `local`. */
+  /**
+   * The transport the call was executed through: `witness` adds the witness lines to `nonClaims`, `requester-executor`
+   * the lines of that mode (requester-executor design 8.2). Default `local`.
+   */
   readonly transport?: "local" | "witness" | "requester-executor";
 }): Verdict {
   const { expect, router, decrypt, result } = input;

@@ -52,7 +52,7 @@ import type { RouterPort } from "./router.js";
 import { decideDelegatedTaskVerdict } from "./child-verdict.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
 import type { RequesterTransport } from "./transport-local.js";
-import { recordUnverified, verifyCall } from "./verify.js";
+import { recordUnverified, recordUnverifiedThenCleanUp, verifyCall } from "./verify.js";
 
 /**
  * Witness design 6.2: the hire orchestrator for a remote (ENS-named) worker. It replaces `serve-task`'s file loop for
@@ -671,7 +671,7 @@ export class Hire {
         if (planned.callNumber !== callNumber) return "internal_mismatch";
         // Reserved (and maybe paid) but no execution: a not-verified verdict with the reason; never retried.
         if (planned.stage === "execution") return this.#verified(entry, callNumber);
-        recordUnverified({ home, callNumber }, reasonCode(`${planned.stage}:${planned.reason}`), this.#now);
+        await recordUnverifiedThenCleanUp(this.#deps.transport, { home, callNumber }, reasonCode(`${planned.stage}:${planned.reason}`), this.#now);
         return this.#push(entry.seq, { state: "call_ended", callNumber, verified: false });
       }
       return this.#verified(entry, callNumber);
@@ -679,14 +679,14 @@ export class Hire {
     // A ledger line exists for this call: resume that call only (6.1 table), then verify.
     const resumed = await resumeCall({ ...deps, randomBytes: this.#random }, { home, handoffDir: this.#options.handoffDir, callNumber });
     if (resumed.action === "error") return "internal_mismatch";
-    if (resumed.action === "ended") recordUnverified({ home, callNumber }, reasonCode(resumed.reason), this.#now);
+    if (resumed.action === "ended") await recordUnverifiedThenCleanUp(this.#deps.transport, { home, callNumber }, reasonCode(resumed.reason), this.#now);
     if (resumed.action === "verify") return this.#verified(entry, callNumber);
     return this.#push(entry.seq, { state: "call_ended", callNumber, verified: this.#verdictOf(callNumber).verified });
   }
 
   async #verified(entry: SeqRecord, callNumber: number): Promise<SeqRecord> {
     const verified = await verifyCall({ router: this.#deps.router, lab: this.#deps.lab, transport: this.#deps.transport, now: this.#now, sleep: this.#sleep, log: this.#log }, { home: this.#options.home, handoffDir: this.#options.handoffDir, callNumber });
-    if (!verified.ok) recordUnverified({ home: this.#options.home, callNumber }, reasonCode(verified.reason), this.#now);
+    if (!verified.ok) await recordUnverifiedThenCleanUp(this.#deps.transport, { home: this.#options.home, callNumber }, reasonCode(verified.reason), this.#now);
     return this.#push(entry.seq, { state: "call_ended", callNumber, verified: verified.ok && verified.verdict.verified });
   }
 
@@ -843,7 +843,9 @@ export class Hire {
     const answerRaw = readJson(path.join(home, "worker-answer.json"), 64 * 1024);
     const answer = isRecord(answerRaw) && answerRaw["version"] === AGENT_ANSWER_VERSION ? (answerRaw as unknown as Parameters<typeof decideTaskVerdict>[0]["answer"]) : undefined;
     const record = this.#record;
-    const witness = this.#deps.transport.kind === "witness" ? { ensWorker: record.worker.kind === "ens", ...(this.#deps.commonOperator === true ? { commonOperator: true } : {}) } : undefined;
+    // The task's mode decides which lines `taskNonClaims` adds: the witness lines, or the requester-executor lines.
+    const kind = this.#deps.transport.kind;
+    const witness = kind === "local" ? undefined : { ensWorker: record.worker.kind === "ens", ...(this.#deps.commonOperator === true ? { commonOperator: true } : {}), ...(kind === "requester-executor" ? { mode: "requester-executor" as const } : {}) };
     const input = { mandate, ledger, calls: recordedCalls(home, ledger), ...(answer === undefined ? {} : { answer }), ...(witness === undefined ? {} : { witness }) };
     // A delegated root (depth 0): the unchanged rules over every claim (one citing `(childTaskId, callNumber)` is
     // checked against R's own record of that child call) plus the child section (DH-11). A child, and the default
