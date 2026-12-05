@@ -1039,7 +1039,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | CZ3 | | | | | built / dropped (ZR0) |
 | D1 | | | | | |
 | B3 | | | | | raw Upgrade / WebSocket fallback |
-| E1 | | | | | |
+| E1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From E1" below. The writer's full suite: 2474 passed, 1 skipped; the two E1 files on the integrated tree: 39 passed |
 | E2 | | | | | RT-14: passed / partly met (no Router) |
 | E3 | | | | | |
 | G | | | | | |
@@ -1272,3 +1272,27 @@ wrongly granted fresh wait fails the test).
 - A reserve request on a stale keep-alive socket fails as `witness_unreachable` and the call is refused without
   need. A retry is NOT safe today: the slot endpoint answers `no_capacity` for an outstanding reservation
   instead of returning it. Replay semantics on the witness come first.
+
+### From E1 (binding for E2, E3, G and the rollout; reviews `specs/reviews/requester-executor-e1-review{1,2}.md`)
+
+- **What exists:** `tests/integration/requester-executor-{harness,e2e.test,kill.test,kill-daemon}.ts`. 27 kill
+  scenarios (a real SIGKILL of the requester as its own process at all 13 frozen points and in the states no
+  pause point reaches) plus one inventory test; 11 end-to-end tests (RT-12, RT-13 end to end, RT-22, RT-26, a
+  session longer than 30 s). Every row of design 5.5's resume table is mapped to a test. Counters live outside
+  the code under test; one virtual clock is shared over RPC.
+- **PRODUCT FINDING, specified behaviour with a serious availability limit:** every real kill during planning
+  leaves `plan.lock`, every real kill during verification leaves `verify.lock` (`hire.lock` and `owner.lock` are
+  built the same way). After a restart nothing proceeds until a person removes the file, so design 5.5's table is
+  not reached automatically after a real crash, and an unattended requester that crashes after paying can stay
+  blocked past its deadlines without a verdict. No second purchase, signature or attach was seen at any point.
+  The tests show this as ASSISTED recovery on purpose. A separate specified change is being written
+  (`specs/requester-crash-recovery.md`); when it lands, these tests flip to automatic recovery. **Do not promise
+  unattended operation before then.**
+- **PRODUCT FINDING:** there is no requester-side command to resolve a `failed:cleanup_unconfirmed` quarantine;
+  removing the marker alone lifts nothing (shown). Same document.
+- **Left open by the review (not blocking):** await the child's `close` before the final output inspection;
+  apply `attachDiscipline()` in the five cases that omit it; replace the fake executor's 60 s sleeps by a
+  file-based hold (the fake executor is outside E1's files).
+- **Not shown by E1:** Linux; the real binary and Router (E2); Caddy; `poc serve` / `poc mcp` and the hire
+  orchestrator as processes; a gateway kill during a session; the pause or drain file end to end; a real system
+  clock change.
