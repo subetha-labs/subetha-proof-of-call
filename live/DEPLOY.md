@@ -369,7 +369,7 @@ requester-executor rollout; not yet run on the host):
   **then, last, the Caddy `@router_buy` block back and the reload.** Purchases are opened only when everything
   behind them is in its final state; at that reload no purchase exists that could have a session.
 - **Worker-executor grants** (once a build serves them and `WITNESS_WORKER_EXECUTOR` is `restricted` or `1`;
-  specified, not yet implemented: tasks WS1, WS2): the same rules, with `WITNESS_WORKER_EXECUTOR` set to `0` and
+  built in tasks WS1 and WS2, not yet run on the host): the same rules, with `WITNESS_WORKER_EXECUTOR` set to `0` and
   noted beside `WITNESS_REQUESTER_EXECUTOR`, and the wait before `pause` covering registered grants as well (see
   "Worker-executor rollout", "Planned maintenance on the witness").
 
@@ -748,6 +748,12 @@ it stops, and an attach that is still being authenticated or dialed is in no cou
   front-level rejections and restart-recovered interruptions are not in them). `drainComplete` is true exactly when `pause` is
   `pause` **and** both counts are 0. **Only `"drainComplete": true` ends a drain.** "Attached sessions: 0" does
   not.
+  - **`stage` is the requester-executor mode's stage** (`WITNESS_REQUESTER_EXECUTOR`) and nothing else; the
+    worker-executor stage (`WITNESS_WORKER_EXECUTOR`) is not in the drain read. **The counts and counters cover
+    both modes:** `admissionsInProgress` counts grantee attaches with the payer ones, `activeSessions` grantee
+    sessions with the payer ones, `ended` the ends of both, and `refused` the attach refusals of both (a refused
+    registration, `POST /v1/verifier-grants`, is not counted; a registration in flight is in neither count). So
+    `"drainComplete": true` is the drain of both modes at once, and it is the only thing that establishes it.
   - An admission in progress is a request from its **complete header block** until its authentication has settled
     and its dial is over. A session is active from its capacity unit until its record is terminal; there is no gap
     between the two counts.
@@ -1094,16 +1100,27 @@ no proof for such a call. **No new public port, no firewall or security-group ch
 witness host. The worker's host gains a size-capped filesystem, a dedicated directory, a pause file and an
 operator procedure.
 
-**Status: nothing in this section can be run yet, and none of it has been run anywhere.** Committed and tested on
-the development machine: the protocol module (task WP1: paths, header names, limits, bounds, thresholds, texts),
-the worker's execution store and run-root check (WK1), the witness's registration store and limit counters (WS0).
-**Not implemented in this commit:** WS1 (the grant routes, grantee admission and the grant view in the gateway),
-WS2 (the stage switch, restriction, the pause file and drain counts for this mode, the published limits), WK2 (the
-worker's settings, tools, pause file, drain line and health answer), WK3 (the real runner, crash recovery, the
-`executor-resolve` command). Every passage below marked *(specified; not yet implemented: …)* describes what the
-design and tasks documents require of that code; it is to be checked against the code, and the label removed,
-once that task is integrated. **The grant routes have never been run through Caddy** (the Caddy file's header says
-what is assumed), and **no worker host has a capped run root yet**.
+**Status: none of this section has been run on any host.** Built and tested on the development machine (macOS)
+only: the protocol module (task WP1: paths, header names, limits, bounds, thresholds, texts), the worker's
+execution store and run-root check (WK1), the witness's registration store and limit counters (WS0), the grant
+routes, grantee admission and the grant view in the gateway (WS1), the witness's stage switch, restriction, the
+pause file and drain counts for this mode and the published limits (WS2), the worker's settings, tools, pause
+file, drain line and health answer (WK2), and the worker's real runner, crash recovery and the `executor-resolve`
+command (WK3). The passages below describe that code as built; the code (the headers of `witness/src/main.ts` and
+`agents/worker-service/src/main.ts`) is the reference, and a deployed later commit is compared with it again.
+**Still not done:** the toolkit's widened description reader (task WT1; see the deployment order below), the
+requester's planning, verification and hire flow (WR2, WR3), the integration runs on doubles and with the local
+real binary (WE1, WE2), and the experiments WX-2b, WX-3 and WX-4. Nothing of this code has run on Linux, under
+systemd, on a tmpfs or behind Caddy. **The grant routes have never been run through Caddy** (the Caddy file's
+header says what is assumed), and **no worker host has a capped run root yet**.
+
+**Deployment order (binding; tasks "From WS2").** The toolkit released today reads an advertised
+`"worker-executor"` in `modes` or `restricted.modes` of `GET /v1/witness` as malformed (`modes_malformed` /
+`restricted_malformed` in `parseModeAdvertisement`, `packages/toolkit/src/witness-client.ts`), and a malformed
+advertisement makes the requester-executor mode unavailable to that toolkit. So **the toolkit with the widened
+reader (task WT1) is released, and its clients updated, BEFORE any non-zero `WITNESS_WORKER_EXECUTOR` stage
+(`restricted` or `1`) is deployed** on the witness. Stage `0` publishes no such entry and may be deployed before.
+The witness keeps advertising truthfully; the order is kept by not raising the stage early.
 
 Files (no secrets; placeholders in `<...>`):
 
@@ -1125,7 +1142,7 @@ witness is slower makes paid calls that end not verified, and the requester cann
 | Stage | Witness `WITNESS_WORKER_EXECUTOR` | Worker `WORKER_EXECUTOR` | Entered only after |
 |---|---|---|---|
 | Deployed, off | `0` | `0` | WS1, WS2, WK2, WK3 integrated and the build deployed (owner go-ahead, WOA-1 / WOA-2) |
-| Restricted acceptance | `restricted` | `1` on an approved worker host only | **the gate WL**: WX-1, WX-2a and **WX-2b** recorded, the local tests green with WET-16 passed (not skipped), the final review approved; **WX-3 recorded for that worker host** (WO-3: a host does not offer the mode before); steps W2 and W3 below; the owner's go-ahead (WOA-1, WOA-2) |
+| Restricted acceptance | `restricted` | `1` on an approved worker host only | **the toolkit with WT1's widened reader released and its clients updated** (the deployment order above); **the gate WL**: WX-1, WX-2a and **WX-2b** recorded, the local tests green with WET-16 passed (not skipped), the final review approved; **WX-3 recorded for that worker host** (WO-3: a host does not offer the mode before); steps W2 and W3 below; the owner's go-ahead (WOA-1, WOA-2) |
 | Public | `1` | `1` | the paid run WA-8 recorded (task WF3); **the body-privacy state "demonstrated"** (WX-4, set by task WB); the RE task F2 integrated; the owner's go-ahead (WOA-1) and the toolkit release, whose publication is the owner's (WOA-5) |
 
 A stage is never skipped. If the paid run is deferred, the mode ships switched off and the only description is
@@ -1161,8 +1178,6 @@ A stage is never skipped. If the paid run is deferred, the mode ships switched o
 
 ### W1. Witness: deploy with the mode off — owner go-ahead required
 
-*(Specified; not yet implemented: WS1, WS2.)*
-
 1. Read-only first, as step 1 of the requester-executor rollout (the units, the deployed commit, `caddy version`).
 2. Back up `/etc/proof-of-call-live.env` and `/etc/caddy/Caddyfile` with a UTC timestamp suffix.
 3. Deploy the commit as step 4 of the witness rollout, **through "Before restarting the live service"** if
@@ -1173,9 +1188,37 @@ A stage is never skipped. If the paid run is deferred, the mode ships switched o
    `grants/` inside it, and syncs both directories at every start (it refuses to start if it cannot). The directory
    was provisioned in the witness rollout; check it is there and in the unit's `ReadWritePaths=`. After the start,
    `grants/` exists inside it. It is kept like the other stores: archived, never deleted as a fix.
-5. Check (read-only): the journal shows no configuration refusal (how an invalid value of the new variable is
-   refused is WS2's to define; `WITNESS_REQUESTER_EXECUTOR`'s refusal stops the whole live service, so keep the
-   backup of the environment file at hand); `GET /v1/witness`
+5. Check (read-only): the journal shows no configuration refusal. `WITNESS_WORKER_EXECUTOR` is refused like
+   `WITNESS_REQUESTER_EXECUTOR` — **the whole live service stops**, the public demo included: a value other than
+   `0`, `restricted`, `1` (unset or empty is `0`) logs `live: witness: WITNESS_WORKER_EXECUTOR must be 0,
+   restricted or 1`, and `1` while the release's body-privacy state is not "demonstrated" (today it is
+   `inconclusive`) logs `live: witness: WITNESS_WORKER_EXECUTOR must be 0 or restricted while the body-privacy
+   state is not demonstrated`; the process exits with status 2 and systemd restarts it into the same refusal. Keep
+   the backup of the environment file at hand.
+   **The start log at stage `0`.** The stage being `0` is not logged by a line of its own; the mode is simply not
+   offered. The line to look for is **`{"witness":"grant_mode_off","reason":…}`**: the gateway writes it at start,
+   whatever the stage, when the registration store cannot be used — reason `grant_store_unavailable` (the store
+   could not be opened: `grants/` in `WITNESS_DATA_DIR` could not be created, used or synced) or
+   `grant_recovery_failed` (at start the store's temporary files could not be removed, the store could not be
+   listed, or the limits could not take what is on disk;
+   a `{"witness":"grant_recovery_failed"}` line comes first). With either, **the witness starts all the same**,
+   payer sessions and witness executions are unaffected, the mode is not offered by `GET /v1/witness`, and **new
+   admissions of this mode are disabled for this process at every stage**: a new registration and a grantee attach
+   are refused `503 mode_off` once they reach the mode check. Earlier refusals keep their precedence (the request's
+   own validation, authentication, rate limits, purchase ownership and state), so not every grant request is
+   answered `mode_off`. The two reasons differ in what is still served:
+   - `grant_store_unavailable` — there is no store in this process: a registration that passes the earlier checks
+     is refused `mode_off` before any record is read (no identical retrieval), and the owner's view answers
+     `500 internal` after its ownership check.
+   - `grant_recovery_failed` — the store is open but its records were not counted back: the owner's view still reads
+     it (`200` with the view, or `404 grant_not_found`), and an identical registration on record is still retrieved
+     (`200`) before the mode check; only new registrations and grantee attaches are refused.
+
+   Nothing is repaired by deleting `grants/`; a restart is a new attempt. A file under
+   `grants/` that cannot be read logs `{"witness":"grant_records_unreadable","count":n}` and keeps its purchase's
+   grant paths closed. The gateway's `started` line (and the live service's `live: witness gateway started
+   (recovered: …)`) carries `grantTemps`, `grantsOpen`, `grantsKept` and `grantsUnreadable`.
+   `GET /v1/witness`
    through the public origin has `verifierGrants` (the published limits) and `disclosures.workerExecutor`, and does
    not name `worker-executor` under `modes` or `modesRestricted`; the drain read answers as before.
 
@@ -1201,8 +1244,9 @@ A stage is never skipped. If the paid run is deferred, the mode ships switched o
    `sudo caddy validate --config /etc/caddy/Caddyfile`, then the reload — following the requester-executor rollout's
    policy for reloads ("2. The Caddy route") whenever its sessions can exist.
 3. Check from outside the host (read-only; the stage still `0`). What Caddy answers itself (`404`, `413`) is Caddy's
-   behaviour; **every answer named as the gateway's below is specified, not yet implemented (WS1 for the routes and
-   their refusals, WS2 for the stage)**:
+   behaviour; every answer named as the gateway's below is the built gateway's (WS1 for the routes and their
+   refusals, by the precedence of `classifyGrantRequest` in `packages/protocol/src/execution-grant.ts`; WS2 for the
+   stage), shown on the development machine only:
    - routed to the gateway (its own JSON error, not Caddy's empty `404`): `POST /v1/verifier-grants` with
      `Content-Type: application/json`, a body of a few bytes and no credentials (`401 unauthorized`; without that
      content type or with an empty body the gateway answers `400 grant_invalid` first);
@@ -1225,7 +1269,8 @@ A stage is never skipped. If the paid run is deferred, the mode ships switched o
 
 ### W3. Witness: restricted acceptance (task WF1) — owner go-ahead required
 
-*(Specified; not yet implemented: WS1, WS2.)* Only after the gate WL and WX-3 for the worker host (above).
+Only after the deployment order is met (WT1's toolkit released and clients updated), the gate WL and WX-3 for the
+worker host (above).
 
 1. **The allow-list** is `WITNESS_REQUESTER_EXECUTOR_PAYERS`, the ONE list for every restricted mode and every
    restricted profile, published in `GET /v1/witness`: the rules of the requester-executor rollout's step 3.1
@@ -1245,18 +1290,20 @@ A stage is never skipped. If the paid run is deferred, the mode ships switched o
 
 ### W4. Witness: public — owner go-ahead required
 
-*(Specified; not yet implemented: WS2 — the stage `1` and what `GET /v1/witness` then publishes.)* Only with WF3
-recorded **and** the state "demonstrated" (task WB). `WITNESS_WORKER_EXECUTOR=1`, through "Before
-restarting the live service". The toolkit release that proposes the mode, and its publication, are the owner's.
+Only with WF3 recorded **and** the state "demonstrated" (task WB). `WITNESS_WORKER_EXECUTOR=1`, through "Before
+restarting the live service"; `GET /v1/witness` then names `worker-executor` under `modes`. A build whose
+body-privacy state is not "demonstrated" refuses to start with `1` (W1 step 5): the whole live service stops. The toolkit release that proposes the mode, and its publication, are the owner's.
 
 ### Planned maintenance on the witness: one pause file for both modes
 
-*(Specified; not yet implemented: WS2.)* `WITNESS_SESSION_PAUSE_FILE` governs this mode with the same two steps as
+`WITNESS_SESSION_PAUSE_FILE` governs this mode with the same two steps as
 the requester-executor mode, and it is **one file for both**: whatever it says applies to both modes at once.
 `withdraw` takes this mode out of the description too, while registrations and grantee attaches of purchases
 already made are still admitted; `pause` refuses new registrations and new grantee attaches (`503 mode_off`) as
 well as new payer attaches; the owner's grant view read, a registration's identical retrieval and streams already
-admitted continue. The drain read counts grantee admissions and grantee sessions with the payer ones.
+admitted continue. The drain read counts grantee admissions and grantee sessions with the payer ones; its `stage`
+is the requester-executor stage, not this mode's (see "The drain read" in the requester-executor rollout), and only
+its `"drainComplete": true` establishes the drain of both modes.
 
 The order of "Before restarting the live service" is kept, with one change to its step 2: **wait for the later of
 the two** — that section's rule (the session deadlines of the purchases made before `withdraw` was confirmed), and,
@@ -1289,8 +1336,8 @@ the bound, so it must be a filesystem of its own (design 7.1).
    `stat -c '%U %a %d' /run/proof-of-call-worker-run` shows `pocworker 700` and a device number different from
    `stat -c %d /run` and from that of the execution directory (K2). These are the conditions `checkRunRoot`
    (`agents/worker-service/src/storage-check.ts`, WK1, committed) evaluates: identity, cap, accessibility, never
-   contents. That the service calls it at start and before each reservation, and keeps the executor off when it
-   fails, is **specified, not yet implemented (WK2)**. None of it has been tried on a Linux tmpfs yet.
+   contents. The service (WK2, WK3) calls it at start and again before each reservation, and keeps the executor
+   off when it fails ("The storage checks' reasons" below). None of it has been tried on a Linux tmpfs yet.
 5. Never larger than 32 MiB, never a directory on the root filesystem, never shared between two workers.
 
 ### K2. Worker host: the execution directory
@@ -1302,9 +1349,11 @@ it refuses any write that would take the directory over its 16 MiB budget (the f
 much free); requester access to a bundle ends ten minutes after the task's deadline and to a record 24 hours after
 it, decided by the clock at each read; one collection pass (`collect()`) deletes only what belongs to executions
 whose `cleanup` is `"done"`, and turns an expired record whose cleanup is not done into a quarantine record, which
-stays until an operator resolves it. **Specified, not yet implemented (WK2):** constructing the store in the
-service, and running the collector after startup and then every 60 s, which is what makes physical deletion happen
-within two minutes of the end of access — for executions with `cleanup: "done"` only, never for unresolved ones.
+stays until an operator resolves it. **Built in the service (WK2, WK3):** the service constructs the store when
+`WORKER_EXECUTION_DIR` is set, runs the collector's first pass during its startup (after reconciliation) and then
+every 60 s, which is what makes physical deletion happen within two minutes of the end of access — for executions
+with `cleanup: "done"` only, never for unresolved ones. A failed collector pass keeps the executor off until a
+restart (reason `collector_failed`).
 
 **It permanently contains `executor.lock.acquire/` with exactly one entry** — `free`, or `owner.<pid>.…` while a
 start is acquiring — and usually `executor.lock`. These are part of the store, counted in its budget, and are never
@@ -1312,8 +1361,6 @@ removed or "cleaned up" by hand; a stopped service's `executor.lock` names a dea
 it over by itself. The directory is archived, never deleted as a fix.
 
 ### K3. Worker host: deploy with the executor off — owner go-ahead required
-
-*(Specified; not yet implemented: WK2, WK3.)*
 
 1. **The run root reachable by the service, first.** Enable the two commented run-root lines of
    `live/deploy/proof-of-call-worker.service` — `RequiresMountsFor=` (the unit does not start without the mount)
@@ -1327,17 +1374,20 @@ it over by itself. The directory is archived, never deleted as a fix.
    paths and digest; leave `WORKER_EXECUTOR_STORAGE` unset; restart at a moment with no hire running.
 3. With `0` the worker gives no v2 acceptance and answers `executor_off`, and its startup still loads the execution
    store and reconciles the run root (design 7.4, 7.5), so an earlier run's residue is cleaned or quarantined
-   whatever the switch says. Check: the startup report names the storage checks' result and no unresolved
-   obligation; an ordinary hire works as before.
+   whatever the switch says (or, for an entry whose name the store cannot record, left in place under
+   `run_root_unexpected_entry`: "Residue in a run root that is not the tmpfs"). Check the startup report (below, "The startup report"): at `0` it is
+   `worker executor: not enabled (executor_switched_off)` — any further reason in the parentheses (a storage check's,
+   `cleanup_unconfirmed`, `store_unreadable`, …) is to be dealt with before K5 — and no `worker executor: unresolved
+   …` line; an ordinary hire works as before.
 
 ### K4. Worker host: WX-3 (task WF2) — owner go-ahead required
 
-*(The procedure is design 15's; the supervisor it runs under and the startup report it reads are specified, not
-yet implemented: WK2, WK3.)* The worker service stays at `WORKER_EXECUTOR=0` throughout; **the measurement is run
+*(The procedure is design 15's. The supervisor and the startup report exist (WK2, WK3); the measurement command
+itself does not, and WX-3 has not been run.)* The worker service stays at `WORKER_EXECUTOR=0` throughout; **the measurement is run
 in isolation**, so that its limits are not the unit's present ones and nothing it does is a call:
 
 - **The measurement command itself is not specified yet** (design 15 gives the procedure, not a command; the
-  supervisor it runs under is WK3's). Until it is, this runbook cannot claim that the measurement leaves the
+  supervisor it runs under is WK3's runner). Until it is, this runbook cannot claim that the measurement leaves the
   worker's production data untouched; the rules below are what that command must satisfy, and they are checked
   against it when it exists;
 - as a one-off transient unit, e.g. `sudo systemd-run --unit=poc-wx3 --uid=pocworker --gid=pocworker
@@ -1365,26 +1415,59 @@ mode (WO-3) and stays at `0`.
 
 ### K5. Worker host: switching the executor on — owner go-ahead required
 
-*(Specified; not yet implemented: WK2, WK3.)* In this order:
+In this order:
 
-1. **The witness at `restricted`** (W3), checked in `GET /v1/witness`.
+1. **The witness at `restricted`** (W3), checked in `GET /v1/witness` — which needs the deployment order (WT1's
+   toolkit released and clients updated) to have been met first.
 2. **On the worker, paused first:** put the pause file in place (`WORKER_EXECUTOR_PAUSE_FILE`; write a complete
    temporary file in the same directory and rename it onto the path); check that the resource limits measured in
    K4 are in the unit (the run-root lines have been enabled since K3); set `WORKER_EXECUTOR=1`;
    `sudo systemctl daemon-reload`; restart at a moment with no hire running.
-3. Read the startup report: the storage checks passed, no override, no unresolved obligation, no unreadable
-   record. If a check failed, see "The storage checks' reasons" below; the executor stays off by itself.
+3. Read the startup report. With the pause file in place and nothing outstanding it is exactly
+   `worker executor: ready` followed by `worker executor: not enabled` **with no parentheses** (the executor is
+   ready; it is not offered only because of the pause file), no `worker executor: unresolved …` line, and the
+   health answer is `{"executor":"paused"}` or `{"executor":"drained"}`. Any reason in parentheses — a storage
+   check's, `cleanup_unconfirmed`, `store_unreadable`, … — means the executor stays off by itself; see "The storage
+   checks' reasons" and the sections after it. `WORKER_EXECUTOR_STORAGE` must still be unset in
+   `/etc/proof-of-call-worker.env` (the report does not name it).
 4. **Then remove the pause file.** From now on the worker gives v2 acceptances and reservations. Verify with the
-   health answer (not `drained`, not off). (This paused start, then the check, then the removal of the file, is the
-   order the coordinator settled on 2026-12-05; the tasks brief's shorter "pause file absent → executor on" ends in
-   the same state.)
+   health answer: `{"executor":"ready"}` (not `paused`, `drained` or `off`). (This paused start, then the check,
+   then the removal of the file, is the order the coordinator settled on 2026-12-05; the tasks brief's shorter
+   "pause file absent → executor on" ends in the same state.)
+
+### The startup report
+
+With `WORKER_EXECUTION_DIR` set, the service runs the executor's startup (design 7.4: the lock, the storage checks,
+reconciliation and containment, temporary files, the collector's first pass, readiness) **before its listener
+serves any tool**, and writes these fixed lines to stdout (the journal):
+
+- `worker executor: ready` or `worker executor: not enabled` — the executor's own verdict on readiness, before the
+  pause file is considered;
+- `worker executor: enabled`, or `worker executor: not enabled (<reason>, …)` — whether the capability is offered
+  now. Without parentheses the only thing keeping it off is the pause file. Reasons are fixed words:
+  `executor_switched_off` (`WORKER_EXECUTOR=0`), the storage checks' four reasons below, `cleanup_unconfirmed`,
+  `cleanup_outstanding`, `state_unfinished`, `run_root_inaccessible`, `run_root_not_empty`,
+  `run_root_unexpected_entry`, `bundle_unreadable`, `statement_unavailable`, `runner_contract_violation`, and the
+  storage faults `store_unreadable`, `store_inconsistent`, `store_write_failed`, `collector_failed`;
+- one line per obligation the startup could not close, each naming the key `executor-resolve` takes:
+  `worker executor: unresolved <key> (quarantine, execution|no record owns it, run-root entry "<name>"); resolve it
+  with executor-resolve`, or `worker executor: unresolved <taskId>-<seq> (execution, cleanup pending|unconfirmed,
+  run-root entry "<token>"); resolve it with executor-resolve`. **Each such line is an instruction to the
+  operator**: "Quarantine and `executor-resolve`" below.
+
+While running, the service may also log `worker executor: storage fault (<reason>); the executor is off until a
+restart reconciles`, `worker executor: cleanup of a call could not be confirmed; the executor is off until it is
+resolved`, and the drain line (below). The health answer (`GET /health`, Host and Origin checked like `/mcp`) is
+`{"executor":"off"|"ready"|"paused"|"drained"}` and nothing else: **it never names a reason**; the reasons are in
+the journal only.
 
 ### The storage checks' reasons
 
-The four reasons are what `checkRunRoot` (WK1, committed) returns. **Specified, not yet implemented (WK2):** the
-service calls it at start and before each reservation, keeps the executor off when it fails (no v2 acceptance,
-`executor_off` for reservations), and names the reason in the startup report and the health answer. None of the
-reasons is caused by what is inside the run root; the contents are the reconciliation's business (WK3), which runs
+The four reasons are what `checkRunRoot` (WK1) returns. The service (WK2, WK3) calls it at start and again before
+each reservation, and keeps the executor off when it fails (no v2 acceptance, `executor_off` for reservations); at
+start the reason is named in the startup report's `not enabled (…)` line, and the health answer says only `off`. A
+check that fails before a reservation keeps the executor off until the next start evaluates readiness again. None
+of the reasons is caused by what is inside the run root; the contents are the reconciliation's business (WK3), which runs
 whatever the check answered, as long as the run root can be listed.
 
 **No reason is ever fixed by mounting over a path that has entries.** First diagnose, read-only:
@@ -1402,7 +1485,7 @@ pocworker`, to see what the service can stat).
 
 ### Residue in a run root that is not the tmpfs
 
-*(Specified, not yet implemented: WK2, WK3.)* Entries in a plain directory (or in a mount about to be replaced) can
+Entries in a plain directory (or in a mount about to be replaced) can
 be an interrupted call's: they may hold the payment header and the response plaintext. They are dealt with by the
 worker's own recovery and the quarantine procedure **at that path, before** any tmpfs is mounted there:
 
@@ -1410,7 +1493,11 @@ worker's own recovery and the quarantine procedure **at that path, before** any 
    enabled (K3 step 1); do not add the tmpfs line yet (and comment out `RequiresMountsFor=` for this one start, so
    that the unit starts without the mount); after that edit, `sudo systemctl daemon-reload` — without it the loaded
    unit keeps the old dependency. Then restart. The startup's reconciliation lists the directory, checks the
-   recorded processes, removes owned residue whose processes are confirmed gone, and quarantines the rest.
+   recorded processes, removes owned residue whose processes are confirmed gone, and quarantines the rest (each
+   quarantine is a `worker executor: unresolved <key> …` line of the startup report) — with one fail-closed
+   exception (design 7.4, amended 2026-12-06): an entry whose name the store cannot record gets the reason
+   `run_root_unexpected_entry`, no quarantine record and no key. It is left in place, nothing deletes it
+   automatically, readiness fails, and `executor-resolve` cannot resolve it: stop and tell the owner.
 2. Resolve every quarantine as in "Quarantine and `executor-resolve`" (an unowned entry: by the operator's
    statement, without opening its files).
 3. Only when `sudo ls -A <WORKER_RUN_DIR>` prints nothing: stop the worker, K1 from step 2, enable
@@ -1423,8 +1510,13 @@ the previous definition.
 
 ### Execution store refusals at start
 
-The store (WK1, committed) refuses rather than guess. Its error codes are `locked`, `unreadable`, `inconsistent`,
-`storage` and `publish_uncertain`; how the service prints them is WK2's *(not yet implemented)*. None of them is
+The store (WK1) refuses rather than guess. Its error codes are `locked`, `unreadable`, `inconsistent`,
+`storage` and `publish_uncertain`. How the service shows them (WK2, WK3): a refusal while the store is opened or its
+lock taken stops the start — `worker service failed to start: execution_store_<code>` on stderr, exit status 1 (a
+`locked` store is first tried six times in total — five retries, after waits of 250, 500, 1,000, 2,000 and
+4,000 ms); anything the startup or a running call then finds
+wrong in the store does not stop the service but keeps the executor off, named in the startup report or in a
+`storage fault (…)` line as `store_unreadable`, `store_inconsistent` or `store_write_failed`. None of them is
 ever treated as "nothing there", and none is repaired by deleting files.
 
 - **`locked`**: another instance holds the store, or is acquiring it right now. First make sure no other process
@@ -1448,38 +1540,80 @@ ever treated as "nothing there", and none is repaired by deleting files.
 
 ### Quarantine and `executor-resolve`
 
-*(Specified; not yet implemented: WK2, WK3.)* Two things keep the executor off until an operator resolves them, at
-every restart, however many: a run-root entry that no record names (an **unowned** quarantine), and a call whose
+Two things keep the executor off until an operator resolves them, at every restart, however many: a run-root
+entry that no record names (an **unowned** quarantine), and a call whose
 processes could not be confirmed gone (`cleanup: "unconfirmed"`, which becomes a quarantine record when its access
 ends). Retained results are still answered while their access lasts; **expiry never deletes a quarantined
 record, its process identities or its files**.
 
-1. Find the quarantine key in the startup report: `<taskId>-<seq>` for an execution, `entry-<sha256 of the entry
-   name>` for an unowned entry.
+1. Find the key in the startup report's `worker executor: unresolved <key> …` lines (the startup report above):
+   `<taskId>-<seq>` for an execution, `entry-<sha256 of the entry name>` for an unowned entry. Each such line is
+   the service telling the operator to run the command below for that key.
 2. Establish that nothing of it runs: no process of the recorded supervisor identities (`ps -o pid,pgid,lstart,args
    -u pocworker`, read-only). For an unowned entry **the operator's statement is the only containment evidence**:
    look at the entry's name and age (`sudo ls -la /run/proof-of-call-worker-run`), and do not open, print or copy
    the files inside — they can hold the payment header and the response plaintext.
-3. Run `executor-resolve <key>` (coordinator decision 2026-12-05: the key form of tasks 4A and WK3, which an
-   unowned entry needs since it has no task; design 7.1's `<task> <seq>` is being amended). **The user and
-   environment it runs with, how it takes the store's lock (the store admits one process at a time), and whether the
-   service must be stopped first are WK3's to specify**; this step is completed when WK3 is integrated. The command
-   prints an unowned entry's name and says it will delete it before doing so.
-4. Outcomes: `resolved` → the record is removed, the slot released if it held one, and readiness is evaluated again;
-   `unconfirmed` → nothing changed, the executor stays off (a process is still there: do not force it);
-   `unknown` → wrong key.
+3. **Stop the worker service first** (`sudo systemctl stop proof-of-call-worker`; a stop kills a call in
+   progress, so pause and drain first if one could be running — "Planned maintenance on the worker" below). The
+   command takes the task store's owner lock (`<WORKER_DATA_DIR>/owner.lock`) and the execution store's
+   single-instance lock exactly as the service does, **once, without waiting**: while either is held by a live
+   process — the running service, or another copy of the command — it refuses with exit status 3 and changes
+   nothing. A lock left by a dead process is taken over, as at a service start.
+4. Run `executor-resolve <key>` (coordinator decision 2026-12-05: the key form of tasks 4A and WK3, which an
+   unowned entry needs since it has no task) **as the service's user (`pocworker`), with the service's
+   environment** — the variables of `/etc/proof-of-call-worker.env` — and from the unit's working directory: the
+   entry point is the unit's `ExecStart=` (`agents/worker-service/src/main.ts`) with the arguments
+   `executor-resolve <key>`. It needs the same directories, the identity key (a recovered call's statement is
+   signed) and the right to signal the service's own process groups. The environment file is readable by root
+   only; an invocation that gives the command those variables as `pocworker` has not been tried on a host. What
+   it does, in this order:
+   - **First the service's own startup reconciliation** (design 7.4 (i)–(vii)): nothing is started; every owned
+     residue whose recorded process groups are confirmed gone is cleaned up — **this can close other owned
+     obligations too, not only the one named**, and the collector's first pass runs; an unexpected entry is
+     quarantined — except one whose name the store cannot record, which is left in place under the reason
+     `run_root_unexpected_entry` with no quarantine and no key (see "Residue in a run root that is not the tmpfs").
+     **It never removes an unowned entry** (one no execution record owns), named or not: automatic recovery may not
+     clean those. If the named key was an owned obligation that this reconciliation closed, the command reports it
+     `resolved` all the same. **So the store and the run root may already have changed when the command reaches the
+     named key, whatever its outcome.**
+   - **Then the resolution of the named key**, through the executor's `resolve` — the only route to the runner's
+     operator-authorized path. For an execution, its recorded process groups are checked again; if one cannot be
+     confirmed gone, nothing is deleted. For an unowned entry, the command first prints the entry's name and says
+     that running it is the operator's statement that nothing of that entry is running and that the entry is
+     removed now, and then removes it.
+   - Output: fixed lines on stdout. The startup's own diagnostics come first, as in the service's startup report
+     (`worker executor: ready` or `worker executor: not enabled`, and possibly `worker executor: storage fault (…)`
+     or other `worker executor: …` lines); the command's own lines begin `executor-resolve: `. After `resolved` a
+     line says whether the executor would now be ready (`the executor is ready; start the service`, or `still not
+     enabled (<reasons>)`). Usage, configuration and lock refusals go to stderr.
+   - Without a key, or with an unknown one, it lists the keys still outstanding (`executor-resolve: outstanding:
+     …`). Without a key the reconciliation above has still run. A key that is not 1–200 characters of
+     `A-Z a-z 0-9 . _ -`, or more than one argument, is a usage error before anything is opened.
+5. Exit status and outcome:
+
+   | Exit | Meaning |
+   |---|---|
+   | `0` | `resolved` — cleanup confirmed, the obligation is closed (the quarantine or record is resolved, the slot released if it held one) |
+   | `1` | `unconfirmed` — **the completion of the named obligation could not be confirmed**; cleanup or record resolution may already have occurred (a quarantine record is resolved before its slot is released, and an execution record is published `cleanup: "done"` before its slot is released, so a later failure still answers `unconfirmed`). Do not assume the key remains outstanding: the next start's report shows what is. The executor stays off. It does NOT mean that nothing was deleted or changed, nor that a process necessarily remains. Causes: a recorded process group could not be confirmed gone (then nothing of that obligation is removed); the entry could not be removed; the entry was removed but the directory sync that follows failed; the files were cleaned but the store write that records it, or the slot release, failed; the quarantine record or the store could not be read. The startup reconciliation before it may also have changed other obligations. Look again (read-only: `ps` as in step 2, the run root's listing) before deciding what to do; never force anything. (A `worker service failed to start: …` line on stderr with status 1 is an unexpected error, not this outcome) |
+   | `2` | usage or configuration: no key or a malformed one, more than one argument, an environment the service would refuse, or no executor configured (`WORKER_EXECUTION_DIR` not set) |
+   | `3` | a lock is held: the service (or another command) is running. Stop it and run the command again |
+   | `4` | `unknown` — no outstanding cleanup has this key (a wrong key); nothing is done for that key, but the startup reconciliation and collection before it may have changed other obligations; the outstanding keys are listed |
+
+6. **Then start the service.** Its startup evaluates readiness again; read the startup report as in K5 step 3.
 
 Never resolve anything by deleting files in the run root or the execution directory by hand.
 
 ### Planned maintenance on the worker: pause, drain, then the switch
 
-*(Specified; not yet implemented: WK2, WK3.)* A stop or restart of the worker kills a call in progress (the unit's
+A stop or restart of the worker kills a call in progress (the unit's
 `KillMode=control-group`): **that call was paid and ends not verified; nothing is refunded**, and it is never run
 again. So every planned stop, restart or switch-off goes in this order:
 
 1. **Pause:** put the pause file in place (temporary file, then rename). From then: no v2 acceptance and no new
    reservation (`executor_off`); **a reservation already granted is honoured** and its call runs to its end.
-2. **Wait for the drain line** — logged once, and `executor: "drained"` in the health answer: no reservation live
+2. **Wait for the drain line** — logged once per pause, `worker executor: drained (pause file present, no
+   reservation live, no call before cleanup done)`, and `{"executor":"drained"}` in the health answer: no
+   reservation live
    and no call before its cleanup is done. Nothing else counts ("no call right now" is not a drain).
 3. Restart, stop, or **the hard switch**: `WORKER_EXECUTOR=0` and a restart. With `0` the startup still runs in
    full (records loaded, the run root reconciled, residue removed once its processes are confirmed gone);
@@ -1493,9 +1627,9 @@ reservations are dropped. Record it as such.
 
 ### Rollback (each step: owner go-ahead required; nothing is restored, nothing is deleted)
 
-*(Specified, not yet implemented: the witness's stage and pause handling for this mode, WS2; the worker's pause
-file, drain line, hard switch and recovery, WK2 and WK3. The restarts, reloads and unmount are ordinary systemd,
-Caddy and mount operations.)*
+*(The witness's stage and pause handling for this mode are WS2's, the worker's pause file, drain line, hard switch
+and recovery WK2's and WK3's: built, not yet run on any host. The restarts, reloads and unmount are ordinary
+systemd, Caddy and mount operations.)*
 
 1. **Witness `withdraw`** (the pause file, as above): no toolkit buys anew in either mode.
 2. **Worker pause file** (worker step 1): no new reservation.
@@ -1516,7 +1650,7 @@ Caddy and mount operations.)*
   the grant stream** — and it takes the whole public surface down, including the demonstration worker's MCP route.
   A stream cut is the purchase's one session: paid, not verified, nothing refunded.
 - **Worker side:** stopping the worker unit kills its call at once (paid, not verified) — that is systemd's
-  `KillMode=control-group`. The recovery described next is *specified, not yet implemented (WK3)*. The run directory — with
+  `KillMode=control-group`. The recovery described next is WK3's (built; not yet run on Linux). The run directory — with
   the order file (the payment header) and possibly the response plaintext — stays on the tmpfs until the next
   start's recovery removes it once the processes are confirmed gone. So **start the worker again** (at `0` if it is
   to stay off) so that recovery runs; do not leave a stopped worker with residue, and do not delete the residue by
@@ -1524,9 +1658,10 @@ Caddy and mount operations.)*
 
 ### What to watch
 
-*(The startup report, the drain line and the quarantine listing are specified, not yet implemented: WK2, WK3; the
-witness's counts of grantee work: WS2. `systemctl` and `df` are the host's.)*
-On the worker: the startup report, the drain line, any quarantine or `unconfirmed` call, the unit's memory peak
+*(The startup report, the drain line and the quarantine listing are WK2's and WK3's; the witness's counts of
+grantee work WS2's; built, not yet run on any host. `systemctl` and `df` are the host's.)*
+On the worker: the startup report (any `not enabled (…)` reason, any `unresolved <key>` line), the drain line, any
+`storage fault (…)` or `cleanup of a call could not be confirmed` line, the unit's memory peak
 against WX-3's figure, and the run root's usage (`df -B1 /run/proof-of-call-worker-run`). On the witness: the drain
 read, any `verifier_unreachable` or `interrupted` session end. No task adds monitoring of the new events; that is a
 runbook item of WF1 and WF2 (tasks section 4, "Gaps, stated").

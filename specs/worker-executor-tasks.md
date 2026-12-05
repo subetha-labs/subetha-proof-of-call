@@ -1622,3 +1622,14 @@ address now), `tests/witness/verifier-front.test.ts` (the deadline test's clock 
 `tests/lab-env.test.ts` (not reproduced; diagnostics only). The review named three more tests with the same
 random-address dependence (`tests/identity/sign.test.ts`, `tests/witness/grant-view.test.ts`,
 `tests/witness/verifier-front-stages.test.ts`); they are fixed in a following change.
+
+### Runbook and design amendments after WK3 (reviews `specs/reviews/worker-executor-runbook2-review{1,2,3}.md`)
+
+`live/DEPLOY.md` now describes WS1, WS2, WK2 and WK3 as built (not run on any host), the drain read's scope, the
+binding deployment order, the worker's start-up report and `executor-resolve` with its exit codes. The design
+carries three amendments dated 2026-12-06 (3.4 nonce not persisted; 7.1 `run_fs_full`; 7.4 the fail-closed
+exception for a run-root entry whose name cannot be recorded), listed in 18.7.
+
+- **Open code item (found in review, not changed here):** the `executor-resolve` command's own `unconfirmed`
+  message says nothing was changed, which is not always true (see the runbook's exit-1 row). Correct the message
+  in a later worker task (WE1 touches the listening service).

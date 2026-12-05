@@ -454,11 +454,21 @@ of
 interface GranteeSessionRequest {
   version: "subetha-grantee-session-request-v1";
   paymentId: string; grantSha256: string;
-  nonce: string;            // 32 lowercase hex, chosen by W, persisted before sending
+  nonce: string;            // 32 lowercase hex, chosen fresh by W per call; NOT persisted (amended 2026-12-06, below)
   expiresAtMs: number;      // <= now + 120,000 and <= the grant's expiry
   granteeSignature: string; // EIP-191 over 7.6
 }
 ```
+
+**Amended 2026-12-06 (coordinator decision, accepted in review; WK3):** the nonce is **not persisted** by W. W
+draws it fresh for the call, signs the 7.6 text with it and uses it for that one attach attempt only. The
+at-most-one-attach property does not rest on the nonce: it is given by the durable `attach_sent` latch (7.3 step 3,
+written before the attempt) together with the rule of one attach attempt and no retry (7.3 step 4). After a crash W
+never re-sends: a record found at `attach_sent` or `attached` ends `failed{restart: session_interrupted}`, and later
+states follow 7.4's table (a terminal state is kept; `session_done` or `proving` becomes `bundle_ready` when a
+complete bundle copy is retained, otherwise `failed{restart: prove_interrupted}`) — none of them attaches again,
+so a persisted nonce would have no use. What was presented is evidenced by the witness's session record (`nonce`, 3.3).
+Everything else in this section is unchanged.
 
 **No Router credential header is sent**: W holds none [WW-3]. The request's strictness, bounds and rejection
 precedence are RE 3.6's with the new names (a sibling `classifyGrantRequest`). Success is the `101` block with
@@ -903,9 +913,16 @@ separate mechanisms, one for each kind of writer, and on nothing else — not on
    the startup report names the reason (`run_root_missing`, `run_root_inaccessible`,
    `run_root_same_filesystem`, `run_root_not_capped`). Contents enter readiness only **after** reconciliation,
    and only as its result: a directory that could not be cleaned or attributed leaves an `"unconfirmed"`
-   quarantine, which keeps the executor off (7.4). In normal operation the run root holds at most the one
+   quarantine, which keeps the executor off (7.4) — *amended 2026-12-06:* except an entry whose name the store
+   cannot record, which is handled by 7.4's fail-closed exception (no quarantine, no key; the executor stays off). In normal operation the run root holds at most the one
    running call's directory; before each reservation the service requires that no other directory is there. A
    full filesystem makes the binary's write fail; the call ends `failed{storage: run_fs_full}`.
+   **Amended 2026-12-06 (coordinator decision, accepted in review; WK3):** `run_fs_full` is reported **only when
+   the runner itself observes ENOSPC or EDQUOT** on a write of its own in the call's run directory, which it owns —
+   when it creates that directory and the order file, or in the one probe block it writes there right after the
+   binary failed. Low free space alone is not that observation, and neither is a binary failure without it: then
+   the call keeps the session's or the proof's own failure (`session_failed`, `prove_failed`). `run_fs_full`
+   records an observed storage refusal; it is not proof that storage caused the binary's failure.
 2. *Defence in depth: a per-file limit.* The supervisor wrapper sets the file-size resource limit of the group
    (`ulimit -f`) to `RUN_FS_BYTES_MAX`, so that a process writing outside the run root is also stopped at that
    size per file. This is an **additive option** of the requester-executor increment's
@@ -1088,6 +1105,13 @@ every entry under `WORKER_RUN_DIR`:
 | State `attach_sent` or `attached` | `failed{restart: session_interrupted}`; never run again; cleanup completed |
 | State `failed`, `cleanup: "pending"` | Stays `failed`; cleanup completed |
 | A supervisor identity that cannot be confirmed gone, or a run directory no record names | `cleanup: "unconfirmed"`: **nothing is deleted**, the directory is left in place with mode `0700` and listed in the service's startup report; the executor is unavailable (`executor_off` for reservations and first admissions; no v2 acceptance) until an operator resolves it; retained results are still returned while their access has not expired; **expiry never deletes this record, its identities or its files** — it becomes a quarantine record (7.1) and stays accounted |
+
+**Amended 2026-12-06 (coordinator decision, accepted in review; WK3) — a fail-closed exception to the last row:**
+a run-root entry whose name the execution store cannot record (`validEntryName()` false) is not quarantined. It
+gets the reason `run_root_unexpected_entry`, **no quarantine record and no resolution key**; the entry is left in
+place and nothing deletes it automatically; readiness fails, so the executor stays off; `executor-resolve` cannot
+resolve it (it has no key), and it is escalated to the owner. Every other unexpected entry is quarantined as the
+last row says.
 
 "Cleanup completed" = step 8 of 7.3, ending with `cleanup: "done"`. After a restart the record's
 `WORKER_EXECUTION_MAX_MS` is not extended: every non-terminal call ends in this pass. The response text of step 9
@@ -1770,6 +1794,14 @@ shows which). The provider's behaviour for a credential presented outside the se
 verified in the requirements and in the RE design.
 
 ## 18. Revisions 2 and 3: what changed, the requirement sentences affected, coverage
+
+### 18.7 Amendments of 2026-12-06 (coordinator decisions, accepted in review; built in WK3)
+
+| Place | Change |
+|---|---|
+| **3.4**, the `nonce` comment of `GranteeSessionRequest` and a new paragraph after it | The attach nonce is no longer "persisted before sending": W does not persist it. The durable `attach_sent` latch with the one-attempt, no-retry rule gives the at-most-one-attach property; after a crash W never re-sends |
+| **7.1**, mechanism 1, the `run_fs_full` sentence | `run_fs_full` only when the runner itself observes ENOSPC or EDQUOT (its own write, or its probe block, in the owned call directory); low free space alone, or a binary failure without that observation, keeps the session's or proof's failure; it records an observed refusal, not the cause of the binary's failure |
+| **7.4**, a new paragraph after the table (and a pointer to it in 7.1, mechanism 1) | Fail-closed exception: a run-root entry whose name the store cannot record (`validEntryName()` false) gets `run_root_unexpected_entry`, no quarantine record and no resolution key; it stays in place, readiness fails, `executor-resolve` cannot resolve it, and it is escalated to the owner |
 
 ### 18.6 After the review of revision 6 ([record](reviews/worker-executor-design-review6.md)): corrections
 
