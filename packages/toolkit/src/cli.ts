@@ -5,10 +5,15 @@
  *               SRS, read and show the witness identity, write the configuration
  *   poc mcp     the requester MCP server over stdio (calls run on SubEtha's witness)
  *   poc audit <taskId>   read-only audit of a finished task from the saved evidence
+ *   poc fetch-srs        download the BN254 SRS (size and sha256 checked), only when asked
+ *   poc serve            the requester as a service (and its submit / status / result requests)
  *
  * Secrets are never taken from the command line: the funding key and the Router token are named by file path. An
  * argument that looks like a private key is refused before anything else happens.
  */
+import path from "node:path";
+
+import { privateDir } from "../../runtime/src/fsutil.js";
 import { runAudit } from "./audit.js";
 import { defaultDataDir } from "./config.js";
 import { runMcp } from "./mcp.js";
@@ -16,22 +21,26 @@ import { TOOLKIT_VERSION } from "./pins.js";
 import { runServe } from "./serve.js";
 import { connectDaemon } from "./serve-client.js";
 import { setup } from "./setup.js";
+import { defaultSrsFile, runFetchSrs } from "./srs.js";
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs", "ens-rpc-url", "ens-universal-resolver", "child-names"],
   mcp: ["data-dir"],
   audit: ["data-dir"],
+  "fetch-srs": ["data-dir", "out"],
   serve: ["data-dir", "name", "task", "apis", "per-call", "total", "max-calls", "expires-min", "max-children", "child-names", "wait"],
 });
-const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build"], mcp: [], audit: [], serve: ["delegated"] });
+const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build", "use-packaged-delivery"], mcp: [], audit: [], "fetch-srs": [], serve: ["delegated"] });
 const SERVE_SUBCOMMANDS = ["submit", "status", "result"];
 
 export const USAGE = [
   `poc ${TOOLKIT_VERSION}: SubEtha Proof of Call requester toolkit (Base Sepolia test funds only)`,
   "",
   "  poc setup --witness <https origin> --funding-key-file <path> --router-access-file <path>",
-  "            --delivery-bin <path> --srs <path> [--ens-rpc-url <https Sepolia RPC>] [--ens-universal-resolver <address>]",
-  "            [--router-url <https origin>] [--pinned-build] [--data-dir <dir>]",
+  "            [--delivery-bin <path> [--pinned-build] | --use-packaged-delivery] [--srs <path>]",
+  "            [--ens-rpc-url <https Sepolia RPC>] [--ens-universal-resolver <address>]",
+  "            [--router-url <https origin>] [--child-names <ens,…>] [--data-dir <dir>]",
+  "  poc fetch-srs [--out <file>] [--data-dir <dir>]   download the BN254 SRS (134,283,392 bytes, sha256 checked)",
   "  poc mcp [--data-dir <dir>]",
   "  poc audit <taskId> [--data-dir <dir>]",
   "  poc serve [--data-dir <dir>]          the requester as a service: hires keep running after your session closes",
@@ -40,6 +49,10 @@ export const USAGE = [
   "  poc serve status <taskId> [--wait <seconds>] [--data-dir <dir>]",
   "  poc serve result <taskId> [--data-dir <dir>]",
   "",
+  "The zkTLS delivery binary: the prebuilt one npm installs with this package (macOS arm64, Linux arm64; its sha256 is",
+  "pinned), or your own build with --delivery-bin. Setup keeps the choice of the last setup; --use-packaged-delivery",
+  "switches back to the npm package. The SRS: poc fetch-srs writes <data dir>/srs/bn254_g1.dat and setup finds it",
+  "there; setup itself downloads nothing.",
   "While poc serve runs, poc mcp on the same data directory is its front end (local socket only).",
   "Sub-workers (delegated mode) need their names in the configuration: poc setup --child-names <ens,…>.",
   "The funding key and the Router token are read from files (chmod 600), never from the command line.",
@@ -123,12 +136,22 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
       ...optional("ensUniversalResolver", value("ens-universal-resolver")),
       ...optional("childNames", value("child-names")),
       requirePinned: parsed.flags.has("pinned-build"),
+      usePackagedDelivery: parsed.flags.has("use-packaged-delivery"),
       platform: `${process.platform}-${process.arch}`,
       nodeVersion: process.version,
       now: Date.now,
       print: (line) => void process.stdout.write(`${line}\n`),
     });
     return done ? 0 : 1;
+  }
+  if (parsed.command === "fetch-srs") {
+    const out = parsed.values["out"];
+    // The default location is inside the data directory, which is private (0700) like everything else in it.
+    if (out === undefined) privateDir(dataDir);
+    const fetched = await runFetchSrs(out === undefined ? defaultSrsFile(dataDir) : path.resolve(out), (line) => void process.stdout.write(`${line}\n`), (line) => void process.stderr.write(`${line}\n`));
+    if (fetched && out !== undefined) process.stdout.write(`Use it with: poc setup --srs ${path.resolve(out)} …\n`);
+    if (fetched && out === undefined) process.stdout.write("poc setup finds it there; no --srs is needed.\n");
+    return fetched ? 0 : 1;
   }
   if (parsed.command === "mcp") {
     await runMcp(dataDir, env);

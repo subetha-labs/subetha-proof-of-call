@@ -13,21 +13,42 @@ export const ROUTER_SOURCE = Object.freeze({
 });
 
 /**
- * The SubEtha build of `delivery` from `zktls/` at that commit (docs/zktls-public-import.md in the Router repository).
- * The binary is not bit-for-bit reproducible across machines, so an own build normally has another sha256; this pin
- * is checked only when the user asks for the pinned build (`poc setup --pinned-build`).
+ * The SubEtha builds of `delivery` from `zktls/` (macOS: at that commit, docs/zktls-public-import.md in the Router
+ * repository; Linux arm64, glibc: that commit plus the Linux build scripts). They are published as the npm packages
+ * `@subetha/zktls-delivery-<platform>` at `DELIVERY_PACKAGE_VERSION`, which this package lists as optional
+ * dependencies. A binary taken from such a package must have exactly this sha256. The binary is not bit-for-bit
+ * reproducible across machines, so an own build (`poc setup --delivery-bin`) normally has another sha256; for an own
+ * build the pin is required only on request (`poc setup --pinned-build`).
  */
-export const PINNED_DELIVERY_BUILDS: Readonly<Record<string, { readonly sha256: string; readonly bytes: number }>> = Object.freeze({
-  "darwin-arm64": Object.freeze({ sha256: "fb330265653d23a8cfbfef05500b408d9e488a7f5d0ba84f2f23f77ac976c92e", bytes: 48_370_896 }),
+export const PINNED_DELIVERY_BUILDS: Readonly<Record<string, { readonly sha256: string; readonly bytes: number; readonly sourceCommit?: string }>> = Object.freeze({
+  /** Built from `ROUTER_SOURCE.commit` (Router `main`). */
+  "darwin-arm64": Object.freeze({ sha256: "fb330265653d23a8cfbfef05500b408d9e488a7f5d0ba84f2f23f77ac976c92e", bytes: 48_370_896, sourceCommit: "9f111c3d2c604d39d72916421ae51752154847a3" }),
+  /** Built from Router commit `1213cc5` (branch `task/zktls-linux-build`: `9f111c3` plus the Linux build scripts). */
+  "linux-arm64": Object.freeze({ sha256: "adf6ab438ca36f4fadbc50f17df35b0511bdfeeebabd794d022b080e5caa522d", bytes: 50_149_456, sourceCommit: "1213cc51b74f4f46e258ab5f0ae769812bee4bb9" }),
 });
 
-/** The BN254 SRS that `zktls/fetch-srs.sh` writes (`DELIVERY_SRS_DAT`). */
+/** The version of the binary packages (must equal `optionalDependencies` in package.json; a test checks it). */
+export const DELIVERY_PACKAGE_VERSION = "0.1.0";
+
+/** The npm package that carries the prebuilt binary for a platform (`<process.platform>-<process.arch>`). */
+export function deliveryPackageName(platform: string): string {
+  return `@subetha/zktls-delivery-${platform}`;
+}
+
+/** The BN254 SRS that `poc fetch-srs` (and `zktls/fetch-srs.sh`) writes (`DELIVERY_SRS_DAT`). */
 export const SRS_PIN = Object.freeze({ sha256: "7eaff8541602ab48adc5e15892610c1d7ecb1c7335c916c750886a1d3dc1fb25", bytes: 134_283_392 });
 
 /**
- * Platforms (requirements P-3). `supported`: the build from source is verified there. `unverified`: the same sources
- * have run there, but a build from this layout is not verified; setup accepts a binary the user built and checks it,
- * and says so. Anything else is unsupported and setup stops.
+ * Where the SRS comes from, as in `zktls/fetch-srs.sh`: the first `SRS_PIN.bytes` bytes of the Aztec Ignition
+ * ceremony's G1 points (an HTTP range request), accepted only when size and sha256 equal `SRS_PIN`.
+ */
+export const SRS_URL = "https://crs.aztec.network/g1.dat";
+
+/**
+ * Platforms (requirements P-3): the ones a prebuilt binary package exists for. `supported`: building from source is
+ * verified there too. `unverified`: the prebuilt binary is the verified way; building from this source layout is not
+ * verified there (setup still accepts and checks a binary the user built). Anything else is unsupported and setup
+ * stops.
  */
 export const PLATFORMS: Readonly<Record<string, "supported" | "unverified">> = Object.freeze({ "darwin-arm64": "supported", "linux-arm64": "unverified" });
 

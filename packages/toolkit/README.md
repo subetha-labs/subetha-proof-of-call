@@ -6,9 +6,6 @@ API call the worker asks for is paid by **you**, with **your** key, through the 
 session runs on SubEtha's witness, and the zkTLS proof is verified **on your machine** before you decrypt the
 response. Base Sepolia test funds only.
 
-> Draft. The package is not published to npm yet; `<version>` stands for the release once it is. Until then, build it
-> from this repository (`npm ci`, then `npm pack` in `packages/toolkit`).
-
 ## Trust statement
 
 - **SubEtha's witness sees the request and the response of every paid call in plaintext** while it runs the TLS
@@ -23,19 +20,49 @@ response. Base Sepolia test funds only.
 
 ## Install
 
-Requirements: Node.js 22 or later; macOS arm64 (Linux arm64: building the delivery binary from source is not verified
-yet; other platforms are not supported).
+Requirements: Node.js 22 or later, on macOS arm64 or Linux arm64 (glibc). Other platforms are not supported.
 
-1. **Build the zkTLS `delivery` binary** from its public source (the SubEtha Router repository, directory `zktls/`, at
-   the commit pinned in this package). `poc setup` prints these steps when it finds no binary:
+1. **Install the package.**
 
    ```sh
-   git clone https://github.com/subetha-labs/subetha-router.git subetha-router
-   cd subetha-router && git checkout 9f111c3d2c604d39d72916421ae51752154847a3
-   cd zktls && ./fetch-tlsn.sh && ./fetch-srs.sh && ./build.sh build
+   npm install -g @subetha/proof-of-call@0.1.0
+   poc --version
    ```
 
-2. **Put your secrets in files**, readable only by you. Never pass a key or token on the command line (`poc` refuses
+   npm installs the prebuilt zkTLS `delivery` binary for your platform with it, as an optional dependency:
+   `@subetha/zktls-delivery-darwin-arm64` or `@subetha/zktls-delivery-linux-arm64`, both at exactly `0.1.0` (about
+   50 MB; do not install with `--omit=optional`). No Rust toolchain is needed. `poc setup` accepts the packaged binary
+   only when its sha256 equals the value pinned in this package:
+
+   | Platform | sha256 of `bin/delivery` | Built from `subetha-labs/subetha-router` commit |
+   |---|---|---|
+   | macOS arm64 | `fb330265653d23a8cfbfef05500b408d9e488a7f5d0ba84f2f23f77ac976c92e` | `9f111c3d2c604d39d72916421ae51752154847a3` (`main`) |
+   | Linux arm64 (glibc) | `adf6ab438ca36f4fadbc50f17df35b0511bdfeeebabd794d022b080e5caa522d` | `1213cc51b74f4f46e258ab5f0ae769812bee4bb9` (`9f111c3` plus the Linux build scripts) |
+
+   Without a global install, every command also runs as `npx @subetha/proof-of-call@0.1.0 <command>`. Use the same
+   package spec each time: the configuration records the absolute path of the binary and its sha256, and `poc mcp`
+   and `poc serve`, when they start on their own, refuse to start when the file at that path is gone or has another
+   sha256 (run `poc setup` again then).
+
+2. **Fetch the SRS** (the BN254 structured reference string the binary proves and verifies with; it is in no package).
+
+   ```sh
+   poc fetch-srs
+   ```
+
+   This downloads the first 134,283,392 bytes of `https://crs.aztec.network/g1.dat` (the Aztec Ignition ceremony's G1
+   points, the same range `zktls/fetch-srs.sh` in the Router repository fetches) to a temporary file, checks the size
+   and the sha256 `7eaff8541602ab48adc5e15892610c1d7ecb1c7335c916c750886a1d3dc1fb25`, and only then moves it to
+   `~/.subetha-proof-of-call/srs/bn254_g1.dat`. A download that does not match is removed and refused (a file
+   already at the destination is left as it is). Progress goes to stderr. `--out <file>` writes it somewhere else
+   (then give that path to setup with `--srs`); the directory must be your own and not writable by group or
+   others (a directory of yours with the sticky bit set is accepted), and the destination must not be a symbolic
+   link. The download is staged in a private directory next to the destination. A file that is already there is
+   reported as verified only when it is your own regular file that no one else can write; `poc setup` checks the SRS
+   file it records the same way. Nothing else in the
+   toolkit downloads the SRS; `poc setup` only tells you this command when the file is missing.
+
+3. **Put your secrets in files**, readable only by you. Never pass a key or token on the command line (`poc` refuses
    an argument that looks like one).
 
    ```sh
@@ -46,22 +73,35 @@ yet; other platforms are not supported).
    $EDITOR ~/.config/subetha/router-access.json
    ```
 
-3. **Set up**: checks the prerequisites, shows your payer address and the testnet asset, reads
+   **Where to get the Router principal:** see the repository README, section "Use the public witness". It is not
+   repeated here.
+
+4. **Set up**: checks the prerequisites, shows your payer address and the testnet asset, reads
    `GET <witness>/v1/witness` and shows the witness identity it will trust (its Router recipient address, executor
-   version, catalogue and disclosures), checks the delivery binary (`delivery capabilities` must offer `proxy`) and the
-   SRS, and writes `~/.subetha-proof-of-call/config.json` (paths and public values only).
+   version, catalogue and disclosures), checks the delivery binary (its sha256, and that `delivery capabilities` offers
+   `proxy`) and the SRS, and writes `~/.subetha-proof-of-call/config.json` (paths and public values only). It spends
+   nothing and downloads nothing.
 
    ```sh
-   npx @subetha/proof-of-call@<version> setup \
+   poc setup \
      --witness https://<witness origin> \
      --funding-key-file ~/.config/subetha/funding.key \
-     --router-access-file ~/.config/subetha/router-access.json \
-     --delivery-bin "$PWD/runner/target/release/delivery" \
-     --srs "$PWD/srs/bn254_g1.dat"
+     --router-access-file ~/.config/subetha/router-access.json
    ```
 
-   Add `--pinned-build` to require that the binary is byte-for-byte SubEtha's own build (its sha256 is pinned in the
-   package). Your own build normally has a different sha256: the binary is not reproducible across machines.
+   Setup says which binary it uses: `the prebuilt binary of the npm package … is used`, with its sha256 marked
+   `(the pinned SubEtha build)`. It finds the SRS at the default location of `poc fetch-srs`; `--srs <file>` (or
+   `DELIVERY_SRS_DAT`) names another one.
+
+   A later `poc setup` keeps the choice the configuration records (`deliverySource`: `package` or `own`):
+
+   - A packaged binary must always have the pinned sha256; anything else is refused before it is run. "Packaged"
+     means: any path that passes through a `@subetha/zktls-delivery-*` package directory of any npm installation,
+     directly or through symbolic links (of the file or of a directory on the way).
+   - A configured own build that is gone is not replaced by the package: setup stops and says so. Rebuild it, name
+     another one with `--delivery-bin <path>`, or pass `--use-packaged-delivery` to switch to the npm package.
+   - A binary whose bytes differ from the ones the last setup recorded is refused, unrun, until you name it again
+     with `--delivery-bin <path>` (or switch with `--use-packaged-delivery`).
 
    To hire workers by ENS name, also give a Sepolia JSON-RPC endpoint: `--ens-rpc-url https://<sepolia rpc>` (https,
    no credentials in the URL's user part), and optionally `--ens-universal-resolver <address>` to override the Sepolia
@@ -70,24 +110,94 @@ yet; other platforms are not supported).
    server's environment instead: `poc mcp` uses those when set, else the values from setup. There is no default RPC
    and no default worker name.
 
-4. **Add the MCP server** to Claude Code (it reads everything from the configuration; nothing secret on its command
+5. **Add the MCP server** to Claude Code (it reads everything from the configuration; nothing secret on its command
    line):
 
    ```sh
-   claude mcp add subetha-requester -- npx -y @subetha/proof-of-call@<version> mcp
+   claude mcp add subetha-requester -- poc mcp
+   # without a global install:
+   claude mcp add subetha-requester -- npx -y @subetha/proof-of-call@0.1.0 mcp
    ```
+
+### Alternative: your own build of the `delivery` binary
+
+The binary's source is public (the SubEtha Router repository, directory `zktls/`). To use a binary you built instead
+of the packaged one, build it and name it with `--delivery-bin` (or `SUBETHA_ZKTLS_DELIVERY_BIN`); building needs
+rustup, git, curl and a C/C++ toolchain. The steps below are the macOS arm64 build, at the commit the pinned macOS
+binary was built from (`9f111c3`, the source commit pinned in this package); `poc setup` prints them when it finds no
+binary. On Linux arm64 these steps are not verified: the pinned Linux binary was built from commit `1213cc5`, which
+adds the Linux build scripts, and its package's README has the Linux steps. Use the packaged binary there.
+
+```sh
+git clone https://github.com/subetha-labs/subetha-router.git subetha-router
+cd subetha-router && git checkout 9f111c3d2c604d39d72916421ae51752154847a3
+cd zktls && ./fetch-tlsn.sh && ./fetch-srs.sh && ./build.sh build
+poc setup --delivery-bin "$PWD/runner/target/release/delivery" --srs "$PWD/srs/bn254_g1.dat" …
+```
+
+Your own build normally has another sha256 than SubEtha's (the binary is not reproducible across machines); setup
+records the sha256 of the file you gave, and `poc mcp` / `poc serve` run only that file. Keep your build outside any
+`@subetha/zktls-delivery-*` package directory: any path that passes through one, directly or through symbolic links
+(of the file or of a directory on the way), is treated as the packaged binary and must match the pin.
+
+The boundary of that rule: identity by path can never be complete. A binary you name yourself with `--delivery-bin`
+(or `SUBETHA_ZKTLS_DELIVERY_BIN`) is your own choice and your own trust decision; setup always prints its sha256 and
+says whether it is the pinned SubEtha build (`your own build, NOT the pinned SubEtha build` when it is not). The pin
+is enforced for the binary the toolkit finds by itself and for any path that visibly passes through a delivery
+package directory. Add `--pinned-build` to make setup refuse a `--delivery-bin` that is not byte-for-byte SubEtha's
+pinned build.
+
+### Alternative: build the toolkit from this repository
+
+```sh
+git clone https://github.com/subetha-labs/subetha-proof-of-call.git && cd subetha-proof-of-call
+npm ci
+cd packages/toolkit && npm pack        # builds dist/poc.mjs and writes subetha-proof-of-call-0.1.0.tgz
+npm install -g ./subetha-proof-of-call-0.1.0.tgz
+```
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `poc setup` | Prerequisites, funding key file, Router access file, delivery binary and SRS checks, witness identity shown and trusted; writes the configuration. Spends nothing, downloads and builds nothing |
-| `poc mcp` | The requester MCP server over stdio. Before serving it re-checks the witness's Router recipient against the one trusted at setup and the delivery binary's sha256 |
+| `poc fetch-srs [--out <file>]` | Downloads the SRS (134,283,392 bytes) to `<data dir>/srs/bn254_g1.dat` or `--out`, and keeps it only when size and sha256 match the pinned values. Runs only when you ask for it |
+| `poc mcp` | The requester MCP server over stdio. Started on its own, it re-checks the witness's Router recipient against the one trusted at setup and the delivery binary's sha256 before serving. While `poc serve` runs on the same data directory it is only that service's front end and makes no checks itself: the service made them when it started |
+| `poc serve` | The requester as a long-running service on your own machine: hires keep running after the session that started them closes. See below |
+| `poc serve submit …` / `status <taskId>` / `result <taskId>` | One request to the running service over its local socket |
 | `poc audit <taskId>` | Read-only audit of a finished task from the saved evidence (re-decrypts with the local binary, re-checks digests, the proof check and the worker's signatures); asks no network service and adds nothing to the ledger |
 
 Data directory: `--data-dir`, else `POC_DATA_DIR`, else `~/.subetha-proof-of-call`. Spending ceilings:
 `REQUESTER_MAX_TOTAL_ATOMIC` (default 60000 = 0.06 test USDC for all hires together) and
 `REQUESTER_MAX_PER_CALL_ATOMIC` (default 20000).
+
+### `poc serve`: the requester as a service
+
+`poc serve` runs the requester in the foreground until SIGTERM or SIGINT (it ignores SIGHUP, so closing the terminal
+does not stop it). It makes the same checks as `poc mcp` at start, owns the data directory (one owner at a time),
+resumes every unfinished task from its records without paying or reserving anything twice, and writes a size-capped
+log to `<data dir>/serve.log`. It listens only on a Unix socket inside the data directory (`serve.sock`); nothing
+listens on a network interface. On a stop request no new hire or call starts, and a call in flight is given up to two
+minutes to finish.
+
+```sh
+poc serve                                   # terminal 1, keeps running
+
+poc serve submit --name research.subetha-agents.eth --task "Report the ETH reference price." \
+  --apis <provider id> --per-call 12000 --total 30000 --max-calls 2 --expires-min 30
+poc serve status <taskId> --wait 50         # waits up to 50 s for the end
+poc serve result <taskId>
+```
+
+`submit` resolves the ENS name, writes the mandate and commits the hire, as `create_mandate` and `hire_worker` do, and
+prints the task id; `status` and `result` print what `task_status` and `get_result` return (JSON). Amounts are in the
+token's smallest unit. Each of the three exits 1 when no service is running on the data directory. `poc mcp` started
+on the same data directory while the service runs forwards its tools to it, so an agent session and the command line
+see the same hires.
+
+Delegated mode (the worker may hire sub-workers under the same mandate) is off unless asked for:
+`poc serve submit … --delegated --max-children <n> --child-names <ens,…>`, with the sub-worker names allowed
+beforehand in the configuration (`poc setup --child-names <ens,…>`).
 
 ## MCP tools
 
@@ -118,7 +228,11 @@ What an agent does with these tools (amounts in the token's smallest unit, 6 dec
 
 ### Restarting `poc mcp`
 
-The MCP server keeps its list of hires in memory and does not resume them when it starts again. After a restart
+This is about `poc mcp` started on its own. When `poc serve` runs on the data directory, the hires belong to the
+service: closing or restarting the MCP session does not touch them, and the service resumes unfinished tasks when it
+starts again.
+
+On its own, the MCP server keeps its list of hires in memory and does not resume them when it starts again. After a restart
 (or a crash) `task_status`, `get_result` and `audit_task` answer `unknown_task` for hires started before it, and a hire
 that was still running is not continued: a paid call whose result was not yet collected is not verified by the
 toolkit, and its committed budget stays committed (nothing is paid twice). The hire's files stay in the data
@@ -129,4 +243,6 @@ or `failed` before stopping the server.
 
 MIT. The package bundles parts of the SubEtha Router's MIT client code (private-purchase client, x402 signing helper,
 intent envelope) from `subetha-labs/subetha-router` at commit `9f111c3d2c604d39d72916421ae51752154847a3`; see
-`THIRD_PARTY_NOTICES.md`. The `delivery` binary and the SRS are not part of the package.
+`THIRD_PARTY_NOTICES.md`. The `delivery` binary is not part of this package: it comes from the optional dependency for
+your platform (`@subetha/zktls-delivery-<platform>`, MIT, with the licences of the code it links in its
+`THIRD_PARTY_LICENSES`) or from your own build. The SRS is in no package; `poc fetch-srs` downloads it.
