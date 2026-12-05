@@ -14,7 +14,7 @@ import { rateLimitsOf, type LiveConfig } from "./config.js";
 import { apiDoc, llmsTxt, WHAT_VERIFIED_MEANS, WHO_IS_TRUSTED, type HireGuide } from "./guide.js";
 import type { OutputGuard } from "./guard.js";
 import { independentEnsCommands } from "./hire-directory.js";
-import { hireNoscript, isHireId, recentNoscript, type HireDesk } from "./hire.js";
+import { hireNoscript, isHireId, recentNoscript, VERIFICATION_RULE, type HireDesk } from "./hire.js";
 import { handleMcp, mcpAccessOf, mcpRefusal } from "./mcp.js";
 import type { QueueView, RunRecord } from "./model.js";
 import { isRunId, type CreateInput, type LiveService } from "./service.js";
@@ -262,6 +262,8 @@ export function createLiveServer(deps: ServerDeps): Server {
           ...(hire.directoryParent === undefined ? {} : { directoryParent: hire.directoryParent }),
           ensAddressCommand: independentEnsCommands(hire.config.defaultName)?.cast.address ?? "",
           ensViemCommand: independentEnsCommands(hire.config.defaultName)?.viem ?? "",
+          // The nested option is documented only on a service that has it enabled.
+          ...(hire.config.delegated === undefined ? {} : { nested: { rootNames: hire.config.delegated.rootNames, childNames: hire.config.delegated.childNames } }),
         };
   const hirePages =
     hire === undefined
@@ -507,7 +509,7 @@ export function createLiveServer(deps: ServerDeps): Server {
         if (route === "/hire") return send(response, 200, hirePages.page.type, hirePages.page.body.replace(HIRE_NOSCRIPT_MARK, () => recentNoscript(hire.recent(10))));
         if (route === "/hire.js") return send(response, 200, hirePages.script.type, hirePages.script.body);
         if (route === "/api/hire") return json(response, 200, await hire.info());
-        if (route === "/api/hires") return json(response, 200, { hires: hire.recent(10), note: "The latest hires of this page, newest first (at most 10): public fields only. Open links.page to watch one." });
+        if (route === "/api/hires") return json(response, 200, { hires: hire.recent(10), note: "The latest hires of this page, newest first (at most 10): public fields only. Open links.page to watch one. result.verifiedCalls and result.paidCalls count the hired worker's own calls; a nested hire (nested: true) also has result.tree, which counts its sub-workers' calls too, each verified by the requester itself. result.badge / result.allCallsVerified is the server's decision, not a count.", badgeRule: VERIFICATION_RULE });
         if (route === "/api/hire/directory") return json(response, 200, await hire.directoryView());
         if (route === "/api/hire/resolve") return fail(response, 405, "post_only", "Resolve with POST /api/hire/resolve and a JSON body {\"name\": ...}.", { allow: "POST" });
         const apiHire = /^\/api\/hire\/([0-9a-f]{24})$/.exec(route);

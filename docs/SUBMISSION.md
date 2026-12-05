@@ -189,6 +189,17 @@ must sign the acceptance and the answer; it does not establish the operator's id
   [subname](https://sepolia.etherscan.io/tx/0x2616db6f4f5619b253dbb550245a9f23cd3a408306bab1ccde67d8a3b29e935e),
   [records](https://sepolia.etherscan.io/tx/0x2f78a063204f288e8cdabd465d017297ac6e890401975146da7039982e18f1d7)
   (all nine steps are linked in the registration record).
+- `worker-01.subetha-agents.eth`, a second subname issued from the same `UserRegistry` during the event: the
+  sub-worker of a nested hire. Its records: ETH address `0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609` (its signing
+  key), `agent-endpoint[mcp]` = `https://witness.subethalabs.com/worker-01/mcp`, `agent-endpoint[web]` =
+  `https://demo.subethalabs.com/hire`, `agent-context` = "SubEtha sub-worker agent. Hired by other agents through
+  SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1".
+  Links: [ENS app](https://sepolia.app.ens.domains/worker-01.subetha-agents.eth),
+  [address on Etherscan](https://sepolia.etherscan.io/address/0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609). Its
+  transaction hashes are not listed here; the records can be read from chain with the `cast` and viem one-liners
+  that <https://demo.subethalabs.com/hire> prints for each name in its on-chain directory, and both recorded nested
+  hires show the address it resolved to (`evidence/delegated-d-real-20261204T214337Z.md`,
+  `evidence/witness-hire-nested-20261205T0019Z.md`).
 
 **Records used** (on `research.subetha-agents.eth`):
 

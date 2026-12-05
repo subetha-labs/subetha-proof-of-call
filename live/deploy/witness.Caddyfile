@@ -15,6 +15,8 @@
 # limit is the host firewall rule of live/DEPLOY.md (port 443, both sites).
 #
 # Exactly these requests are routed; every other one answers 404 here and never reaches a service:
+#   answered by Caddy itself (no service is reached)
+#     GET  /            a small fixed JSON pointer to /v1/witness (a visitor opening the origin sees what it is)
 #   witness gateway   (127.0.0.1:8610, the live unit's second listener)
 #     GET  /v1/witness
 #     POST /v1/execution-slots
@@ -41,6 +43,17 @@
 # ([A-Za-z0-9._-]{1,64}) but never start with a dot. Body limits are in KiB, at least each service's own limit.
 
 witness.subethalabs.com {
+	# --- the origin itself: a fixed pointer, answered here ----------------------------------------------------------
+	@root {
+		method GET
+		vars_regexp {http.request.orig_uri} ^/$
+	}
+	handle @root {
+		header Content-Type "application/json; charset=utf-8"
+		header Cache-Control "no-store"
+		respond `{"service":"SubEtha Proof of Call witness (testnets only)","description":"/v1/witness","note":"GET /v1/witness describes this witness: its paid-API catalogue, limits and Router recipient. Every other path answers 404 unless it is one of the routes a requester uses.","guide":"https://demo.subethalabs.com/llms.txt","source":"https://github.com/subetha-labs/subetha-proof-of-call"}` 200
+	}
+
 	# --- witness gateway --------------------------------------------------------------------------------------------
 	@gateway_get {
 		method GET

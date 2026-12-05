@@ -66,10 +66,17 @@
       answer.body.hires.forEach(function (entry) {
         var li = el("li");
         var r = entry.result;
-        li.appendChild(el("span", "badge " + (entry.state === "running" ? "running" : r && r.verifiedCalls > 0 ? "pass" : "none"), entry.state === "running" ? "RUNNING" : r && r.verifiedCalls > 0 ? "VERIFIED" : "FINISHED"));
+        // A nested hire's calls are counted over the whole hire: the agent's own plus its sub-worker's, each
+        // verified by the requester itself (result.tree).
+        var verified = r ? (r.tree ? r.tree.verifiedCalls : r.verifiedCalls) : 0;
+        var bySub = r && r.tree && r.tree.subWorkerVerifiedCalls > 0 ? " (" + r.tree.subWorkerVerifiedCalls + " by its sub-worker)" : "";
+        // The badge is the server's decision (result.badge: every reserved call of the hire verified, records
+        // complete); the count beside it never decides it.
+        var allVerified = !!r && r.badge === "VERIFIED" && r.allCallsVerified === true;
+        li.appendChild(el("span", "badge " + (entry.state === "running" ? "running" : allVerified ? "pass" : "none"), entry.state === "running" ? "RUNNING" : allVerified ? "VERIFIED" : "FINISHED"));
         var a = hireLink(entry.links && entry.links.page, entry.name);
         if (a) li.appendChild(a); else li.appendChild(el("span", null, entry.name));
-        li.appendChild(el("small", "meta", " · " + entry.createdAt + " · " + (entry.apis || []).join(", ") + (r ? " · " + r.verifiedCalls + " verified call(s), " + r.matchedQuotes + " of " + r.claims + " quotes matched" + (r.answerSigned ? ", answer signed by the name's key" : "") + (r.interrupted ? ", interrupted" : "") : " · " + (entry.phase || "running"))));
+        li.appendChild(el("small", "meta", " · " + entry.createdAt + " · " + (entry.nested ? "nested hire · " : "") + (entry.apis || []).join(", ") + (r ? " · " + verified + " verified call(s)" + bySub + ", " + r.matchedQuotes + " of " + r.claims + " quotes matched" + (r.answerSigned ? ", answer signed by the name's key" : "") + (r.interrupted ? ", interrupted" : "") : " · " + (entry.phase || "running"))));
         list.appendChild(li);
       });
       $("recent-box").hidden = answer.body.hires.length === 0;
@@ -295,6 +302,22 @@
     return span;
   }
 
+  // The payment step's label. A paid call says "Paid" and nothing else: the Router's raw answer to the purchase
+  // (paid.routerPurchaseOutcome, "awaiting_session" for every paid private purchase) stays in the JSON with its
+  // meaning. For a call that is not shown as paid, the recorded answer is the reason, so it is printed.
+  function paidLabel(paid) {
+    if (!paid || paid.state === "paid") return "Paid";
+    var code = paid.routerPurchaseOutcome || paid.routerOutcome;
+    return "Payment" + (code && code !== "awaiting_session" ? " · the Router's answer to the purchase: " + String(code).replace(/_/g, " ") : "");
+  }
+  // The digest of the response the requester decrypted itself, for a call it verified.
+  function responseHash(call) {
+    if (!call || typeof call.responseSha256 !== "string" || !/^[0-9a-f]{64}$/.test(call.responseSha256)) return null;
+    var span = el("span", "meta", "proven response" + (typeof call.responseBytes === "number" ? " (" + call.responseBytes + " bytes)" : "") + ", sha256 ");
+    span.appendChild(el("code", null, call.responseSha256));
+    return span;
+  }
+
   function renderPart(part, list, active) {
     var worker = part.worker;
     var steps = part.steps || [];
@@ -306,9 +329,9 @@
       var sub = el("ol", "substeps");
       var row = function (label, step, extra) { var li = el("li"); li.appendChild(badge(step.state)); li.appendChild(el("span", null, label)); (extra || []).forEach(function (node) { if (node) { li.appendChild(document.createTextNode(" ")); li.appendChild(node); } }); sub.appendChild(li); };
       row("Policy check" + (call.policy.reason ? ": " + call.policy.reason : call.policy.totalAtomic ? " · reserved " + units(call.policy.totalAtomic) : ""), call.policy);
-      row("Paid" + (call.paid.routerOutcome ? " (" + call.paid.routerOutcome + ")" : ""), call.paid, [link(call.paid.inboundTx, "requester → Router tx"), link(call.paid.outboundTx, "Router's credential → API tx")]);
+      row(paidLabel(call.paid), call.paid, [link(call.paid.inboundTx, "requester → Router tx"), link(call.paid.outboundTx, "Router's credential → API tx")]);
       row("Witnessed by SubEtha's executor and Verifier" + (call.witnessed.executionState ? " (" + call.witnessed.executionState + ")" : ""), call.witnessed);
-      row("Verified" + (call.verified.proofCheckedBy ? " · proof checked by the " + call.verified.proofCheckedBy : "") + (call.verified.reason ? ": " + call.verified.reason : ""), call.verified);
+      row("Verified" + (call.verified.proofCheckedBy ? " · proof checked by the " + call.verified.proofCheckedBy : "") + (call.verified.reason ? ": " + call.verified.reason : ""), call.verified, [responseHash(call)]);
       var overall = call.verified.state === "pass" ? "pass" : call.policy.state === "refused" ? "refused" : call.verified.state === "fail" ? "fail" : active ? "running" : call.verified.state;
       item(list, "Request " + call.seq + ": " + call.apiId + (call.url ? " (GET " + call.url + ")" : ""), overall, [sub]);
     });
@@ -330,8 +353,13 @@
     node.appendChild(quote);
     var marks = el("div", "marks");
     var summary = part.summary || {};
-    marks.appendChild(el("span", "badge " + (summary.verifiedCalls > 0 ? "pass" : "none"), (summary.verifiedCalls || 0) + " VERIFIED CALL(S)"));
-    marks.appendChild(el("span", "badge paid", (summary.paidCalls || 0) + " PAID (ROUTER CONFIRMED) · " + (summary.reservedCalls || 0) + " RESERVED"));
+    // A nested hire: the headline counts the whole hire (summary.tree: the agent's own calls plus its sub-worker's,
+    // each verified by the requester itself); the agent's own figures follow in words.
+    var tree = summary.tree;
+    var sub = (tree && tree.subWorkers) || {};
+    var total = tree || summary;
+    marks.appendChild(el("span", "badge " + (total.verifiedCalls > 0 ? "pass" : "none"), (total.verifiedCalls || 0) + " VERIFIED CALL(S)" + (tree && sub.verifiedCalls > 0 ? " · " + sub.verifiedCalls + " BY ITS SUB-WORKER" : "")));
+    marks.appendChild(el("span", "badge paid", (total.paidCalls || 0) + " PAID (ROUTER CONFIRMED) · " + (total.reservedCalls || 0) + " RESERVED"));
     marks.appendChild(el("span", "badge " + (summary.matchedQuotes > 0 ? "pass" : "fail"), (summary.matchedQuotes || 0) + " OF " + (summary.claims || 0) + " QUOTES MATCHED"));
     marks.appendChild(el("span", "badge " + (answer.signature && answer.signature.valid ? "pass" : "none"), answer.signature && answer.signature.valid ? "SIGNED BY THE NAME'S KEY" : "NO VALID SIGNATURE"));
     node.appendChild(marks);
@@ -349,7 +377,10 @@
       });
       node.appendChild(table);
     }
-    if (part.spending && part.spending.fromRequesterLedger) node.appendChild(el("p", "meta", "Requester's ledger: " + units(part.spending.committedAtomic) + " over " + part.spending.reservedCalls + " reserved call(s). " + (part.spending.note || "")));
+    if (tree) {
+      var own = tree.own || {};
+      node.appendChild(el("p", "meta", "Whole hire, from the requester's own records: " + (tree.verifiedCalls || 0) + " verified call(s), " + (tree.paidCalls || 0) + " paid, " + units(tree.committedAtomic) + " committed over " + (tree.reservedCalls || 0) + " reserved call(s). The agent itself: " + (own.verifiedCalls || 0) + " verified of " + (own.reservedCalls || 0) + " reserved. Its sub-worker(s): " + (sub.verifiedCalls || 0) + " verified of " + (sub.reservedCalls || 0) + " reserved, each paid for and verified by the requester itself." + (tree.complete === false ? " These totals are NOT complete: some of the requester's records of this hire could not be read or disagree, so a figure may be missing calls or spending." : "")));
+    } else if (part.spending && part.spending.fromRequesterLedger) node.appendChild(el("p", "meta", "Requester's ledger: " + units(part.spending.committedAtomic) + " over " + part.spending.reservedCalls + " reserved call(s). " + (part.spending.note || "")));
   }
 
   // ------------------------------------------------------------------ the nested hire (variant D)
@@ -412,9 +443,9 @@
         var sub = el("ol", "substeps");
         var row = function (label, step, extra) { if (!step) return; var li = el("li"); li.appendChild(badge(step.state)); li.appendChild(el("span", null, label)); (extra || []).forEach(function (node) { if (node) { li.appendChild(document.createTextNode(" ")); li.appendChild(node); } }); sub.appendChild(li); };
         if (call.policy) row("Policy and tree check" + (call.policy.totalAtomic ? " · reserved " + units(call.policy.totalAtomic) : ""), call.policy);
-        if (call.paid) row("Paid" + (call.paid.routerOutcome ? " (" + call.paid.routerOutcome + ")" : ""), call.paid, [link(call.paid.inboundTx, "requester → Router tx"), link(call.paid.outboundTx, "Router's credential → API tx")]);
+        if (call.paid) row(paidLabel(call.paid), call.paid, [link(call.paid.inboundTx, "requester → Router tx"), link(call.paid.outboundTx, "Router's credential → API tx")]);
         if (call.witnessed) row("Witnessed" + (call.witnessed.executionState ? " (" + call.witnessed.executionState + ")" : ""), call.witnessed);
-        row("Verified by the requester" + (call.verified && call.verified.reason ? ": " + call.verified.reason : ""), call.verified);
+        row("Verified by the requester" + (call.verified && call.verified.reason ? ": " + call.verified.reason : ""), call.verified, [responseHash(call)]);
         var overall = call.verified && call.verified.state === "pass" ? "pass" : call.verified && call.verified.state === "fail" ? "fail" : active ? "running" : (call.verified || {}).state;
         item(calls, "Sub-worker call " + call.callNumber + (call.url ? " (GET " + call.url + ")" : ""), overall, [sub]);
       });
@@ -464,7 +495,9 @@
   function render(view) {
     if (view.withheld) { $("run-meta").textContent = view.detail; return; }
     var done = view.state === "done";
-    $("run-tag").textContent = done ? "HIRE · FINISHED" : "LIVE HIRE · " + String(view.phase || "running").toUpperCase();
+    // "All calls verified" is the server's decision (view.verification), never computed here.
+    var verification = view.verification || {};
+    $("run-tag").textContent = done ? "HIRE · FINISHED" + (verification.allCallsVerified === true ? " · ALL " + verification.reservedCalls + " RESERVED CALL(S) VERIFIED" : verification.reservedCalls > 0 ? " · " + (verification.verifiedCalls || 0) + " OF " + verification.reservedCalls + " RESERVED CALL(S) VERIFIED" + (verification.recordsComplete === false ? " · RECORDS INCOMPLETE" : "") : "") :"LIVE HIRE · " + String(view.phase || "running").toUpperCase();
     $("run-title").textContent = (done ? "Hired " : "Hiring ") + view.name;
     $("run-meta").textContent = "Hire " + view.id + " · started " + view.createdAt + " · " + view.requester.label + " (operated by " + view.requester.operatedBy + ")" + (view.interrupted ? " · " + view.interrupted : "");
     // The records THIS hire used: resolved afresh when it started (not the look-up above, which may be older).

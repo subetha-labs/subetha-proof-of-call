@@ -22,6 +22,7 @@ import { readTreeEvents, treeFile } from "../../agents/requester/src/budget-tree
 import type { EnsResolutionPort } from "../../agents/requester/src/hire-ens.js";
 import { readLedger, summarize } from "../../agents/requester/src/ledger.js";
 import { signPersonalWithKey } from "../../agents/requester/src/router.js";
+import { callDirFor } from "../../agents/requester/src/transport-local.js";
 import { WitnessTransport } from "../../agents/requester/src/transport-witness.js";
 import { brainFactory } from "../../agents/worker-service/src/brain.js";
 import { workerConfigFromEnv } from "../../agents/worker-service/src/config.js";
@@ -316,7 +317,7 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     expect({ quote: router.counts.quote, sign: router.counts.sign, purchase: router.counts.purchase }).toEqual({ quote: 1, sign: 1, purchase: 1 });
 
     // R1 writes W1's FULL answer (claims citing the child call included) to worker-answer.json.
-    const answer = JSON.parse(readFileSync(path.join(home, "worker-answer.json"), "utf8")) as { claims: { childTaskId?: string; callNumber: number }[] };
+    const answer = JSON.parse(readFileSync(path.join(home, "worker-answer.json"), "utf8")) as { answer: string; claims: { childTaskId?: string; callNumber: number }[] };
     expect(answer.claims.length).toBeGreaterThan(0);
     for (const claim of answer.claims) expect(claim).toMatchObject({ childTaskId, callNumber: 1 });
 
@@ -333,6 +334,11 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     expect(view.hire.signedTexts.answer.text).toContain("task: " + taskId);
     expect(await recoverTextSigner(view.hire.signedTexts.answer.text, view.hire.signedTexts.answer.signature)).toBe(w1.signer.address);
     expect(await recoverTextSigner(view.hire.signedTexts.acceptance.text, view.hire.signedTexts.acceptance.signature)).toBe(w1.signer.address);
+    // The digests the answer text binds are published with it (independentCheck.answerText cites answerSha256).
+    expect(view.hire.signedTexts.answer.answerSha256).toBe(createHash("sha256").update(answer.answer, "utf8").digest("hex"));
+    expect(view.hire.signedTexts.answer.claimsSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(view.hire.signedTexts.answer.text).toContain(`answer sha256: ${view.hire.signedTexts.answer.answerSha256}`);
+    expect(view.hire.signedTexts.answer.text).toContain(`claims sha256: ${view.hire.signedTexts.answer.claimsSha256}`);
     // W1's claims cite the sub-worker's call and are backed by it (checked by R2's verdict).
     expect(view.hire.claims.length).toBe(answer.claims.length);
     for (const claim of view.hire.claims) expect(claim).toMatchObject({ source: "sub_worker_call", childTaskId, callNumber: 1, status: "backed", matched: true });
@@ -353,6 +359,9 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     expect(child.signedTexts).toMatchObject({ signer: w2.signer.address, ensName: CHILD });
     expect(await recoverTextSigner(child.signedTexts.acceptance.text, child.signedTexts.acceptance.signature)).toBe(w2.signer.address);
     expect(await recoverTextSigner(child.signedTexts.answer.text, child.signedTexts.answer.signature)).toBe(w2.signer.address);
+    expect(child.signedTexts.answer.answerSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(child.signedTexts.answer.text).toContain(`answer sha256: ${child.signedTexts.answer.answerSha256}`);
+    expect(child.signedTexts.answer.text).toContain(`claims sha256: ${child.signedTexts.answer.claimsSha256}`);
     // No text is offered once the records no longer rebuild what was signed, or the requester's check did not pass.
     const part = { signedTexts: view.hire.signedTexts };
     const textOf = (): unknown => (withNestedAnswerText(part, home) as any).signedTexts.answer.text;
@@ -383,6 +392,41 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     // The child's call, step by step from the child home's records: inside the caps, paid, witnessed, verified.
     expect(child.calls).toHaveLength(1);
     expect(child.calls[0]).toMatchObject({ callNumber: 1, url: "https://api.example.com/v1/price", policy: { state: "pass" }, paid: { state: "paid" }, witnessed: { state: "pass" }, verified: { state: "pass" } });
+    // The Router's raw answer to the purchase keeps its own, clearly named field, with what it means.
+    expect(child.calls[0].paid).toMatchObject({ state: "paid", routerPurchaseOutcome: "awaiting_session" });
+    expect(child.calls[0].paid.routerPurchaseOutcomeMeaning).toContain("not an unfinished state");
+    expect(child.calls[0].paid).not.toHaveProperty("routerOutcome");
+    // The digest of the response the requester decrypted itself for the sub-worker's verified call.
+    const childResponse = readFileSync(path.join(callDirFor(path.join(home, "children", childTaskId), 1), "response.bin"));
+    expect(child.calls[0].responseSha256).toBe(createHash("sha256").update(childResponse).digest("hex"));
+    expect(child.calls[0].responseBytes).toBe(childResponse.length);
+
+    // The whole-hire totals: the root made no call itself, and its own figures say so; the tree figures count the
+    // sub-worker's call the requester paid for and verified.
+    expect(view.hire.calls).toEqual([]);
+    expect(view.hire.summary).toMatchObject({ reservedCalls: 0, paidCalls: 0, verifiedCalls: 0 });
+    expect(view.hire.spending).toMatchObject({ committedAtomic: "0" });
+    expect(view.hire.summary.tree).toMatchObject({
+      reservedCalls: 1,
+      paidCalls: 1,
+      verifiedCalls: 1,
+      committedAtomic: child.summary.committedAtomic,
+      own: { reservedCalls: 0, paidCalls: 0, verifiedCalls: 0, committedAtomic: "0" },
+      subWorkers: { count: 1, reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, committedAtomic: child.summary.committedAtomic },
+      complete: true,
+    });
+    expect(view.hire.summary.tree.committedAtomic).toBe(d.tree.nodes[0].used.consumedAtomic);
+    const recent = ((await (await get("/api/hires")).json()) as any).hires[0];
+    // A real nested hire with complete records and its one reserved call verified: the server's badge is VERIFIED.
+    expect(view.hire.summary.tree).toMatchObject({ complete: true, everyNodeVerified: true });
+    expect(d.recordsComplete).toBe(true);
+    // Both hires ended "done" in the requester's own records, and each node's counts agree with its ledger.
+    expect(view.hire.ended).toBe("done");
+    expect(child).toMatchObject({ ended: "done", ledgerReservedCalls: 1 });
+    expect(view.verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED", verifiedCalls: 1, reservedCalls: 1, recordsComplete: true });
+    expect(recent.result).toMatchObject({ allCallsVerified: true, badge: "VERIFIED" });
+    expect(recent).toMatchObject({ id, nested: true, state: "done", result: { verifiedCalls: 0, paidCalls: 0, tree: { reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, subWorkerVerifiedCalls: 1 } } });
+    expect(await (await get("/hire")).text()).toContain("1 verified call(s) (1 by its sub-worker)");
 
     // Settlement: the reservation is released and the lifetime spend is the sum of the sub-worker's ledger (the root
     // reserved no call of its own).
@@ -399,7 +443,96 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     const html = await page.text();
     expect(html).toContain(CHILD);
     expect(html).toContain(childTaskId);
+    // The view as an earlier build published it (no verification, no tree totals, sub-workers without their ledger
+    // count, ending and response digests), with the real homes still on disk: served VERIFIED from the records.
+    const viewFile = path.join(root, "hire", id, "view.json");
+    const oldShape = JSON.parse(readFileSync(viewFile, "utf8"));
+    delete oldShape.verification;
+    delete oldShape.hire.summary.tree;
+    delete oldShape.delegated.recordsComplete;
+    for (const each of oldShape.delegated.children) {
+      delete each.recordsComplete;
+      delete each.ledgerReservedCalls;
+      delete each.ended;
+    }
+    writeFileSync(viewFile, JSON.stringify(oldShape));
+    clock.ms += 5_000;
+    const served = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(served.verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED", verifiedCalls: 1, reservedCalls: 1, recordsComplete: true });
+    expect(served.hire.summary.tree).toMatchObject({ reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, complete: true, everyNodeVerified: true });
+    expect(served.delegated.children[0]).toMatchObject({ ended: "done", ledgerReservedCalls: 1, recordsComplete: true });
+    expect(((await (await get("/api/hires")).json()) as any).hires[0].result).toMatchObject({ allCallsVerified: true, badge: "VERIFIED" });
+    expect(html).toContain("Whole hire (the worker and its sub-workers):</strong> 1 verified call(s), 1 paid as the Router confirmed, 1 reserved; of these, by its sub-worker(s): 1 verified, 1 paid, 1 reserved.");
+    expect(html).toContain(`proven response sha256 <code>${child.calls[0].responseSha256}</code>`);
     expect(html).not.toContain(root);
+
+    // The record files a finished nested hire leaves: in the root home, and in the sub-worker's home.
+    expect(readdirSync(home).sort()).toEqual(["children", "delegated-answer.json", "hire-input.json", "hire-seqs.json", "hire.json", "ledger.jsonl", "mandate.json", "task-verdict.json", "tree.jsonl", "worker-answer.json"]);
+    expect(readdirSync(path.join(home, "children", childTaskId)).filter((entry) => entry !== "handoff").sort()).toEqual(["calls", "child-mandate.json", "child-result.json", "delegated-answer.json", "hire-input.json", "hire.json", "ledger.jsonl", "mandate.json", "task-verdict.json", "worker-answer.json"]);
+    // Damage to the real records of this clean hire (the root reserved no call itself; its sub-worker's one call is
+    // verified). Each time the view is read again after the cache window, with the real requester code.
+    const badgeNow = async (): Promise<any> => {
+      clock.ms += 60_000;
+      const again = (await (await get(`/api/hire/${id}`)).json()) as any;
+      expect(((await (await get("/api/hires")).json()) as any).hires[0].result.badge).toBe(again.verification.badge);
+      return again;
+    };
+    const damage = async (file: string, content: string | undefined): Promise<any> => {
+      const before = readFileSync(file, "utf8");
+      if (content === undefined) rmSync(file);
+      else writeFileSync(file, content);
+      const damaged = await badgeNow();
+      writeFileSync(file, before);
+      expect((await badgeNow()).verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED", recordsComplete: true });
+      return damaged;
+    };
+    expect((await badgeNow()).verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED" });
+    // The root's ledger deleted. It holds no reservation, so its absence reads like the zero its task verdict counts;
+    // but every requester home gets its ledger (`mandate_created`) when it is created, so a home without the file
+    // has lost records: FINISHED.
+    const rootLedgerFile = path.join(home, "ledger.jsonl");
+    expect(readFileSync(rootLedgerFile, "utf8")).toContain('"mandate_created"');
+    expect(readFileSync(path.join(home, "children", childTaskId, "ledger.jsonl"), "utf8")).toContain('"mandate_created"');
+    expect((await damage(rootLedgerFile, undefined)).verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED", recordsComplete: false });
+    // The sub-worker's ledger truncated to its first line: fewer reservations than the budget journal recorded.
+    const childLedgerFile = path.join(home, "children", childTaskId, "ledger.jsonl");
+    const truncated = await damage(childLedgerFile, `${readFileSync(childLedgerFile, "utf8").split("\n")[0]}\n`);
+    expect(truncated.verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED", recordsComplete: false });
+    expect(truncated.hire.summary.tree.complete).toBe(false);
+    // The budget journal deleted.
+    const journal = await damage(treeFile(home), undefined);
+    expect(journal.verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED", recordsComplete: false });
+    // The sub-worker's call: its own verdict record deleted, damaged, or its decrypted response gone, while the
+    // ledgers and the stored verdicts stay. The verified count comes from the call records as they are now.
+    const childCallDir = callDirFor(path.join(home, "children", childTaskId), 1);
+    for (const [file, content] of [[path.join(childCallDir, "verdict.json"), undefined], [path.join(childCallDir, "verdict.json"), "{ not json"], [path.join(childCallDir, "response.bin"), undefined]] as const) {
+      const damaged = await damage(file, content);
+      expect(damaged.verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED" });
+      expect(damaged.verification.verifiedCalls === 0 || damaged.verification.recordsComplete === false).toBe(true);
+    }
+    // The root's own record of how the hire ended (hire-input.json) emptied, or saying another ending than the
+    // published "done".
+    const rootInput = JSON.parse(readFileSync(path.join(home, "hire-input.json"), "utf8"));
+    expect(rootInput.ended).toBe("done");
+    for (const content of ["{}", JSON.stringify({ ...rootInput, ended: "worker_gone" })]) {
+      expect((await damage(path.join(home, "hire-input.json"), content)).verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED", recordsComplete: false });
+    }
+    // The same for the sub-worker's own note: emptied (no ending at all), or an unclean ending.
+    const childInputFile = path.join(home, "children", childTaskId, "hire-input.json");
+    const childInput = JSON.parse(readFileSync(childInputFile, "utf8"));
+    expect(childInput.ended).toBe("done");
+    for (const content of ["{}", JSON.stringify({ ...childInput, ended: "" }), JSON.stringify({ ...childInput, ended: "done " }), JSON.stringify({ ...childInput, ended: "worker_gone" })]) {
+      expect((await damage(childInputFile, content)).verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED" });
+    }
+    // A record file that is simply gone, everything else intact: in the root home, and in the sub-worker's home.
+    // Each is written before the first reservation (mandate, hire input, hire record), or before the hire can end
+    // "done" / the sub-worker can be "answered" (answer, task verdict, the sub-worker's result).
+    for (const name of ["hire.json", "mandate.json", "hire-input.json", "worker-answer.json", "task-verdict.json"]) {
+      expect((await damage(path.join(home, name), undefined)).verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED", recordsComplete: false });
+    }
+    for (const name of ["hire.json", "mandate.json", "child-mandate.json", "hire-input.json", "worker-answer.json", "child-result.json"]) {
+      expect((await damage(path.join(home, "children", childTaskId, name), undefined)).verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED", recordsComplete: false });
+    }
   }, 60_000);
 
   /** Starts a nested hire, waits for it to end, and returns the root home and the sum of every ledger under it. */
