@@ -1362,3 +1362,17 @@ wrongly granted fresh wait fails the test).
   closing it needs handle-relative removal, which the synchronous file API does not offer.
 - **Not shown by CR1:** a real clock step; anything on Linux; a real reboot, another machine or pid namespace; a
   real pid reuse; real power loss; unsupported file systems.
+
+### Follow-up closed on 2026-12-06: the containment check lists again (reviews `specs/reviews/confirm-group-relist-review{1,2}.md`)
+
+The first open production item of the third test-stabilisation round. In `confirmGroupGone`, when the only reason
+for an ambiguous answer is a group member listed without the token, nothing is signalled and the function lists
+again: up to three additional listings with 100 ms waits, stopping earlier when the limit prevents another
+attempt; the clock is read again after each wait. A failed listing or a token bearer outside the group still
+answers at once. The leader rule of design 5.3 is unchanged and now stated: a group whose leader carries the token
+is the run's and is signalled as a whole. Design 5.3 and the crash-recovery specification are amended.
+Consequence: the check runs before a proof starts, so a transient member without the token can take up to about
+300 ms plus listings of a call's remaining time; no deadline is extended. Full suite on the integrated tree: 2638
+passed, 1 skipped. Not shown: Linux; the exact mid-exit listing of macOS (the real-process test shows a member
+that leaves between two listings). The second open item (a retry of the reserve request) stays open: it needs
+replay semantics on the witness first.

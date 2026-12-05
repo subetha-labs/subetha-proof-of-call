@@ -504,8 +504,13 @@ because on R no systemd unit kills a dead service's children:
   - the leader (pid = `pgid`) alive with the token in its arguments → SIGKILL to the group, re-list until empty
     (5 s) → **empty**, else **ambiguous**;
   - every member of the group carries the token → SIGKILL to those pids, re-list → **empty**, else **ambiguous**;
-  - anything else (a member without the token; a token-bearing process in another group; the listing fails) →
-    **ambiguous**.
+  - a member without the token (and no token-bearing leader): up to three additional listings, with 100 ms waits,
+    stopping earlier when the deadline prevents another attempt; nothing is signalled meanwhile; each listing is
+    judged by these same rules; still listed at the end → **ambiguous** (amended 2026-12-06 (coordinator decision));
+  - a token-bearing process in another group, or the listing fails → **ambiguous** at once.
+  No member without the token is signalled unless the group's leader carries the token: then the whole group is
+  the run's (the supervisor leads it) and is signalled by the leader rule above (amended 2026-12-06 (coordinator
+  decision)).
   **Ambiguous identity causes `cleanup_unconfirmed`; a group is never signalled solely because its members predate
   R.**
 - **No confirmation, no cleanup.** On `cleanup_unconfirmed`: the call ends `failed:cleanup_unconfirmed`; nothing

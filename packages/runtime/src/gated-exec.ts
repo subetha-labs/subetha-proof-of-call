@@ -294,6 +294,10 @@ export function listProcesses(): Promise<ListedProcess[]> {
   });
 }
 
+/** How often `confirmGroupGone` lists again when only members without the token stand in the way, and how far apart. */
+export const UNIDENTIFIED_RELISTS = 3;
+export const UNIDENTIFIED_PAUSE_MS = 100;
+
 /**
  * Establishes that nothing of a recorded supervisor run is alive (design 5.3, the recovery check). Rules, from the
  * process list, for the recorded identity:
@@ -304,6 +308,20 @@ export function listProcesses(): Promise<ListedProcess[]> {
  *  - no such leader, and every member of the group carries the token -> SIGKILL to those processes, list again;
  *  - anything else (a member without the token, a failed listing, not empty within the limit) -> `ambiguous`.
  * A group is never signalled because of its number alone.
+ *
+ * No member without the token is signalled UNLESS the group's leader carries the token, in which case the whole
+ * group is the run's (the leader is the gated supervisor that created it; design 5.3) and is signalled as before.
+ *
+ * A member without the token may be a process caught while it exits (macOS lists it as `(node)`, no arguments).
+ * When such members are the ONLY reason for `ambiguous` (no token-bearing leader, no token bearer outside the
+ * group, the listing succeeded), nothing is signalled and the list is read again, at most `UNIDENTIFIED_RELISTS`
+ * times, `UNIDENTIFIED_PAUSE_MS` apart, and only while the pause ends before the limit; after each pause the clock
+ * is read again and, past the limit, the answer is `ambiguous` without another listing. Each new listing is judged
+ * by the same rules above. Added time: at most 3 x 100 ms of pause plus those listings. A listing already started
+ * may finish beyond the limit, because its own timeout (`ps`, 5 s) is independent of it (as before this re-list).
+ * `empty` still needs one complete listing with no member of the group and no token bearer; a failed listing is
+ * still `ambiguous`. In the requester this check runs before a proof starts, so a transient member without the
+ * token can take up to ~300 ms plus listings of a call's remaining time; no deadline is extended by it.
  */
 export async function confirmGroupGone(identity: SupervisorIdentity, options: { readonly limitMs?: number; readonly list?: () => Promise<{ pid: number; pgid: number; command: string }[]> } = {}): Promise<"empty" | "ambiguous"> {
   const list = options.list ?? listProcesses;
@@ -312,6 +330,7 @@ export async function confirmGroupGone(identity: SupervisorIdentity, options: { 
   await loadBootId();
   if (otherBoot(identity.bootId, currentBootId())) return "empty";
   const deadline = Date.now() + limitMs;
+  let relists = 0;
   for (;;) {
     let processes: { pid: number; pgid: number; command: string }[];
     try {
@@ -338,6 +357,13 @@ export async function confirmGroupGone(identity: SupervisorIdentity, options: { 
           // Gone in the meantime.
         }
       }
+    } else if (relists < UNIDENTIFIED_RELISTS && Date.now() + UNIDENTIFIED_PAUSE_MS < deadline) {
+      // Only members without the token stand in the way: nothing is signalled, the next listing decides.
+      relists += 1;
+      await new Promise((resolve) => setTimeout(resolve, UNIDENTIFIED_PAUSE_MS));
+      // A timer may resume late: no listing starts past the limit.
+      if (Date.now() >= deadline) return "ambiguous";
+      continue;
     } else {
       return "ambiguous";
     }

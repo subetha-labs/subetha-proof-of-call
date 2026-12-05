@@ -79,10 +79,12 @@ are in scope (decided: an engineering necessity).
 - **Boot id** (`packages/runtime/src/gated-exec.ts:83-108`): `/proc/sys/kernel/random/boot_id` on Linux,
   `kern.bootsessionuuid` on macOS, `unknown` otherwise; only two well-formed, different ids prove another boot
   (`:114-117`). Reused here. In a container it is the host's id.
-- **`confirmGroupGone`** (`gated-exec.ts:308-347`): identity is the process group plus a random token in the
-  argument list. It **signals** (SIGKILL) a group whose leader carries the token (`:327`); a member without the
-  token, a token outside the group, a failed listing or a process caught mid-exit without its arguments is
-  `ambiguous`. Zombies are left out of its listing (`:288`). It stays the only judge of what a dead owner left
+- **`confirmGroupGone`** (`gated-exec.ts:326-373`): identity is the process group plus a random token in the
+  argument list. It **signals** (SIGKILL) a group whose leader carries the token (`:346`); a token outside the
+  group or a failed listing is `ambiguous`; a member without the token (a process caught mid-exit without its
+  arguments included) is `ambiguous` only if it is still listed after the bounded re-list (at most three more
+  listings, 100 ms apart, within the limit; nothing signalled meanwhile) (amended 2026-12-06 (coordinator
+  decision)). Zombies are left out of its listing (`:288`). It stays the only judge of what a dead owner left
   **running**; lock ownership never replaces it.
 - **Worker execution store** (`agents/worker-service/src/execution-store.ts:541-712`): a **baton** — one directory
   entry named `free` or `owner.<pid>…`, moved only by a `rename` that names its source, so of several contenders

@@ -51,7 +51,7 @@ document depends on the lock module of `requester-crash-recovery.md` (its sectio
   one committed output of a `session_done` call, kept only while a proof is still allowed: `#prove` removes it and
   ends the call when `prove.attempts` reached 2 or `returnBundleBy` passed (`:875-880`). A call that is never
   resumed is never visited; the sweep visits only decided calls.
-- **`confirmGroupGone`** (`packages/runtime/src/gated-exec.ts:308-347`) may SIGKILL a group it identified (`:327`).
+- **`confirmGroupGone`** (`packages/runtime/src/gated-exec.ts:326-373`) may SIGKILL a group it identified (`:346`).
 - **Model.** The worker's `executor-resolve <key>` (`agents/worker-service/src/main.ts:17-39`, `:117-205`): the
   service stopped, the same locks taken without waiting, the recorded groups checked again, fixed output lines.
 
