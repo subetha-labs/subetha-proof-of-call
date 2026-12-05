@@ -331,8 +331,8 @@ the **same per-`paymentId` mutex** as `POST /v1/executions` (`gateway.ts:821`), 
 
 ### 4.3 Stream, limits, records
 
-`socket.pipe` both ways, no other buffering; the stream high-water marks are set so that the front holds **at most
-64 KiB per direction** (read side plus write side), and a destination that does not drain pauses its source [F-5];
+one write in flight per direction, no other buffering; the stream high-water marks are 32 KiB and the front retains **at most
+256 KiB per direction** (read buffer plus pending writes; measured 128 KiB; a direction found over the bound ends the session `internal_error`), and a destination that does not drain pauses its source [F-5, amended after B1's review];
 `setNoDelay(true)` on both legs, so bytes received on one leg are written to the other within 100 ms when the
 receiver is not applying backpressure, and a leg's end reaches the other as a full close within 1 s (both measured
 in RT-5). **End
@@ -351,7 +351,7 @@ session (its one accept).
 | Session duration (not a limit) | 0.2 s direct; 0.4 s through TLS + proxy; 6.9 s at 300 ms round trip; 18.6 s at 1 Mbit/s; 23.1 s with both | Spike. **Failure is possible even around 1 Mbit/s**, not only below it: a 19–23 s session plus preparation, authentication (up to the 15 s budget) and the answer wait can exceed what is left of a credential issued with the 40 s minimum, and at near-maximum sizes sooner. The call then fails paid, not verified. Documented [C-4, D-1]; no link estimation is built |
 | Header read before upgrade | 10 s | Caddy `read_header` (`live/DEPLOY.md:42`): a slow unauthenticated client is cut off at the proxy and never reaches step 2 |
 | Pending authentication; authentication budget | 16 total, 2 per address, 8 per principal; 15 s | Step 2. A valid principal spread over many addresses is held by the per-principal and total bounds, and by the payer and total session pools after authentication |
-| Buffering | 64 KiB per direction | [F-5] |
+| Buffering | 256 KiB retained per direction (`MAX_SESSION_RETAINED_BYTES`; measured 128 KiB) | [F-5] |
 | Signature lifetime | ≤ 120 s | Clock skew and one retry |
 
 Session records: `<data>/sessions/<sha256(paymentId)>.json`, a store of their own (`witness/src/session-store.ts`;

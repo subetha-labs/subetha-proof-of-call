@@ -187,8 +187,21 @@ export class ExecutionStore {
 
   read(paymentId: string): ExecutionRecord | undefined {
     const file = this.#recordFile(paymentId);
-    if (!existsSync(file)) return undefined;
-    const record = parseRecord(JSON.parse(readFileSync(file, "utf8")) as unknown);
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      // Absent only when the read itself answered ENOENT AND the directory can be listed (a vanished directory
+      // answers ENOENT too). A permission or I/O error is never "no record": that would reopen the latch.
+      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw new Error("execution record unreadable");
+      try {
+        readdirSync(this.executionsDir);
+      } catch {
+        throw new Error("execution store unreadable");
+      }
+      return undefined;
+    }
+    const record = parseRecord(JSON.parse(text) as unknown);
     // A record that exists but does not parse is never treated as absent (that would reopen the latch).
     if (record === undefined || record.paymentId !== paymentId) throw new Error("execution record unreadable");
     return record;

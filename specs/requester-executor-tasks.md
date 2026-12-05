@@ -1013,7 +1013,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | A1 | `task/requester-executor` | (this commit) | 1 | APPROVE | See "Wave 1 carry-overs" below |
 | A2 | `task/requester-executor` | (this commit) | 1 | APPROVE | See "Wave 1 carry-overs" below |
 | B4 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | The runbook depends on B2's pause file (specified, pending). Caddy syntax not run through a real Caddy (B3). Full suite: one known load-dependent timeout in `tests/hire-page/delegated-hire.test.ts`, passes alone |
-| B1 | | | | | |
+| B1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "Wave 2 carry-overs" below |
 | B2 | | | | | |
 | B4 | | | | | |
 | C1 | | | | | |
@@ -1063,4 +1063,34 @@ differ from section 4A, these win, because they describe the committed code.
   `zusdcAuthorizationLifetimeOk`. B1 and C1 use these rather than re-implementing the rules.
 - **Decisions recorded in the module header of `packages/protocol/src/verifier-session.ts`** (nine) are part of the
   contract: read them before writing B1 or C1.
+
+### Wave 2 carry-overs (binding for the tasks named)
+
+From B1 (reviews `specs/reviews/requester-executor-b1-review{1,2}.md`). Where these differ from the design or 4A,
+these win, because they describe the committed code.
+
+- **Design 4.2 amended: the client socket IS read before the 101.** The front watches it from the end of the header
+  block to the 101: a close or FIN cancels the admission; **any byte sent before the 101 is answered
+  `400 session_request_invalid` and the attach is cancelled**. The requester sends nothing after the request head
+  until it has read the 101 (C1).
+- **F-5 amended** to 256 KiB retained per direction (requirements F-5, design 4.3). The protocol constant
+  `MAX_SESSION_BUFFERED_BYTES` (64 KiB) is only the basis of the 32 KiB high-water marks. **B2** publishes the
+  buffering limit from `MAX_SESSION_RETAINED_BYTES` (`witness/src/verifier-front.ts`); `relaySession` returns
+  `{ retained() }` for RT-5.
+- **Stores fail closed.** `SessionStore.read` and `ExecutionStore.read` (`witness/src/store.ts`, changed by B1 by
+  coordinator decision) answer "absent" only on ENOENT with the directory listable; otherwise they throw: attach
+  `503 mode_off`, `POST /v1/executions` `503 admission_off` (also for an execution record that does not parse; was
+  500), reads `500 internal`. Not a protection against external replacement of the storage directory.
+- **4A additions:** `GatewayConfig.requesterExecutor` / `verifierSessions` and `GatewayDeps.sessions` are optional
+  (defaults off / 2 / `<data>/sessions`); `AttachSessionInput.receivedAt?` carries the authentication budget's start;
+  the exported sentinel `ATTACH_DESTROYED`; `gateway.sessionLoad` gives `{ pending, sessions }`; the stage seam is
+  `setRequesterExecutor(on)` and step 6 of `#claimSession`; `main.ts` accepts only `0|1` for
+  `WITNESS_REQUESTER_EXECUTOR` until B2. `POST /v1/executions` answers `409 session_exists` with `view` when a
+  session record exists. An upgrade request to a non-session path on the witness listener gets `404 not_found`.
+- **Left to B2:** the idle timer, a deployment's lower byte cap, `describe()`, RT-5, the pause file.
+- **Not shown by B1:** a real TCP handshake that hangs (the hanging dial uses an unconnected socket through the
+  seam); a session longer than Node's 30 s request timeout inside the suite; Linux; Caddy (B3). **E1/F1** cover the
+  long session and the host.
+- **For E1/E3:** `tests/witness/front-harness.ts` exports `FrontHarness`, `VerifierDouble`, `rawRequest`,
+  `startDaemon` (a real gateway process with pause points).
 

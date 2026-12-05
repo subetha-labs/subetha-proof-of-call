@@ -13,6 +13,8 @@
  *   WITNESS_SLOT_PRINCIPALS         JSON {principalId: sha256(token)} allowed to reserve slots (optional)
  *   WITNESS_CATALOGUE_FILE          the versioned catalogue of enabled zkTLS profiles (JSON)
  *   WITNESS_EXECUTOR_VERSION        reported executor version
+ *   WITNESS_REQUESTER_EXECUTOR=1|0  whether new Verifier sessions are admitted (requester-executor mode; default 0)
+ *   WITNESS_VERIFIER_SESSIONS       concurrent Verifier sessions in total (default 2 = the Router's session places)
  *   SUBETHA_ZKTLS_DELIVERY_BIN / SUBETHA_ZKTLS_SRS_DAT   the lab binary and the SRS file
  */
 import { readFileSync } from "node:fs";
@@ -59,6 +61,11 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
   };
   const capacity = Number(envValue(env, "WITNESS_CAPACITY") ?? "2");
   if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 8) throw new Error("witness: WITNESS_CAPACITY must be 1..8");
+  const requesterExecutorText = envValue(env, "WITNESS_REQUESTER_EXECUTOR") ?? "0";
+  if (requesterExecutorText !== "0" && requesterExecutorText !== "1") throw new Error("witness: WITNESS_REQUESTER_EXECUTOR must be 0 or 1");
+  const verifierSessionsText = envValue(env, "WITNESS_VERIFIER_SESSIONS") ?? "2";
+  const verifierSessions = Number(verifierSessionsText);
+  if (!/^[0-9]{1,2}$/.test(verifierSessionsText) || !Number.isSafeInteger(verifierSessions) || verifierSessions < 1 || verifierSessions > 16) throw new Error("witness: WITNESS_VERIFIER_SESSIONS must be 1..16");
   let slotPrincipals: Record<string, string> = {};
   const slotText = envValue(env, "WITNESS_SLOT_PRINCIPALS");
   if (slotText !== undefined) {
@@ -89,6 +96,8 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
       capacity,
       catalogue,
       slotPrincipals,
+      requesterExecutor: requesterExecutorText === "1",
+      verifierSessions,
     },
     store,
     facts,
