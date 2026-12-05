@@ -5,7 +5,20 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * Durability is not what this file checks (tests/durability.test.ts does): the fsync of every durable write the
+ * service and its steps make is skipped here; the writes, renames, modes and contents stay real. Measured on this
+ * machine, a verified run makes 99 fsyncs and spends ~1.5 s of its ~1.6 s in them and in the file-system calls queued
+ * behind them; with fsync skipped it takes ~20 ms. While other test files fsync at the same time, every one of those
+ * calls waits longer, which is how the multi-run tests here passed 30 s in full runs.
+ */
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const fsyncSync = (_fd: number): void => undefined;
+  return { ...actual, fsyncSync, default: { ...actual, fsyncSync } };
+});
 
 import { outputGuard } from "../live/src/guard.js";
 import { Budget, initializeBudget, RateLimiter, type BudgetState } from "../live/src/limits.js";

@@ -13,7 +13,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HireBudget } from "../../agents/requester-mcp/src/budget.js";
 import { RequesterCore, type Provider } from "../../agents/requester-mcp/src/core.js";
@@ -38,6 +38,19 @@ import { PAY_TO, USDC } from "../helpers.js";
 import { makeTestCert, TEST_HOSTNAME } from "../identity/tls-fixture.js";
 import { startGatewayDouble, type GatewayDouble } from "./gateway-double.js";
 import { newWorld, TARGET, type World } from "./world.js";
+
+/**
+ * Durability is not what this file checks (tests/durability.test.ts and the stores' own tests do): the fsync of every
+ * durable write is skipped here; the writes, renames, modes and contents stay real. Measured on this machine, one ENS
+ * hire makes 162 fsyncs (~560 ms of its ~680 ms) and the pacing test makes two hires; with fsync skipped a hire takes
+ * ~56 ms. While other test files fsync at the same time, each fsync and every file-system call queued behind it waits
+ * longer, which is how this test reached 32 s in a full run.
+ */
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const fsyncSync = (_fd: number): void => undefined;
+  return { ...actual, fsyncSync, default: { ...actual, fsyncSync } };
+});
 
 const NAME = "research.subetha-agents.eth";
 const PROVIDER: Provider = { id: "eth-price", description: "Reference ETH price in USDC", method: "GET", host: TARGET.host, path: TARGET.path, profileId: "priv-a-x402-get", upstream: { protocol: "x402", network: "eip155:84532", asset: USDC, payTo: PAY_TO, maxAmount: "10000" } };

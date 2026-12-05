@@ -1376,3 +1376,18 @@ Consequence: the check runs before a proof starts, so a transient member without
 passed, 1 skipped. Not shown: Linux; the exact mid-exit listing of macOS (the real-process test shows a member
 that leaves between two listings). The second open item (a retry of the reserve request) stays open: it needs
 replay semantics on the witness first.
+
+### Test stabilisation, fourth round (review `specs/reviews/flaky-tests-review6.md`)
+
+The load-sensitive live tests named in the worker-executor record (`tests/live-judge-items.test.ts`,
+`tests/live-service.test.ts`, `tests/requester-remote/toolkit-ens.test.ts`) were not limited by the processor or
+by a timer: nearly all their wall time was synchronous file-system calls, most of it their own sync-to-disk
+calls (one verified service run with the test doubles: about 1.6 s of wall time, about 70 ms of processor time,
+99 syncs). When several suites ran at once each call waited behind the others' syncs. In these three files only,
+the sync call is a no-op (every other file-system call is real; durability has its own test), and one test now
+awaits the runs it queued instead of leaving them to its teardown hook. No time limit was raised.
+
+- **Remaining sensitivity:** metadata calls still wait behind other processes' syncs on the same volume.
+- **Machine note:** the data volume of the development machine was 95% full when this was measured.
+- **Open, small:** in `toolkit-ens.test.ts` the test's sleep advances virtual time towards the 60 s idle limit
+  while allowing only a short real wait per poll; a slow in-process worker could end as an idle timeout.
