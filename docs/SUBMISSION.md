@@ -99,8 +99,8 @@ to when hired accepted this task and signed this answer*.
 It does not prove:
 
 - **privacy from SubEtha**: the executor sees the request and response in plaintext; the Verifier sees the request
-  including its payment header (and the status line and receipt header), not the response body; plaintext removal is
-  an operational control;
+  including its payment header (and the status line and receipt header), and whether it can obtain the response body
+  has not been demonstrated; plaintext removal is an operational control;
 - **anything to someone who does not trust SubEtha**: the witness and, in proxy mode, its provider-facing network
   path are trusted; this is not a portable or trustless proof;
 - **who runs the agent**: not a person or organization, not who owns the name, not who ran the TLS session;
@@ -109,7 +109,7 @@ It does not prove:
   requester;
 - **what runs behind a worker's name**: that a worker is an LLM agent or a script is the operator's statement, not
   something the requester checks;
-- **refunds or exactly-once**: a paid call can end without a proof and is not refunded; one session per purchase is
+- **refunds or a single execution**: a paid call can end without a proof and is not refunded; one session per purchase is
   SubEtha's operational promise;
 - **a standard**: the hire protocol (`subetha-hire/1`) is this project's own; ENSIP-26 only says where the agent is.
   Testnets only (Base Sepolia, Sepolia).

@@ -19,6 +19,9 @@ The specification, prompt and review artifacts used to direct AI tools, as the e
 | `witness-design.md` | Its design: execution gateway endpoints and binding, execution state machine and recovery, requester transport, hire orchestrator and seq state machine, signing payloads, ENS resolver and fetch guard, worker service, file ownership lanes |
 | `witness-tasks.md` | Its ordered tasks with hours, lanes, the dependency-correct schedule and the cut line |
 | `reviews/witness-spec-review1..2(-prompt).md` | The two independent review rounds of those three documents |
+| `requester-executor-requirements.md` | Requirements of requester-executor mode (the requester's own machine runs the TLS session and the proof, through an authenticated Verifier front on the witness host) and of zUSDC inbound for the private purchase: roles and data, stages of availability, disclosures, acceptance criteria |
+| `requester-executor-design.md` | Its design: the session wire contract, the Verifier front, the requester transport and gated supervisor, records and verdicts, mode selection, the exact disclosure strings, tests, operations, and zUSDC inbound |
+| `requester-executor-tasks.md` | Its tasks, file ownership, review gate and execution record (which tasks are built and reviewed; what is not deployed). `requester-executor.md` is the index of the three |
 | `reviews/README.md` | **Index of the review loop**: every review round in order, with verdicts and what happened to the findings, and the two blind outside-judge tests |
 | `reviews/demo-concept-consult-prompt.md` | Prompt of the product consultation with Codex CLI (`gpt-6-astra`) on the demo concept (not a code review) |
 | `reviews/demo-concept-consult.md` | Its output: six independent concepts, a critique of the shortlist, a recommended package and beat sheet. `demo-concept.md` records what was taken and what was cut |

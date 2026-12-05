@@ -189,6 +189,8 @@
     var declared = (data.operatorNotes && data.operatorNotes.notes) || [];
     if (declared.length) $("worker-kinds").textContent = "On this service the operator declares: " + declared.map(function (entry) { return entry.name + ": " + entry.text; }).join("; ") + ". This is the operator's statement; the requester cannot check it.";
     $("instruction").textContent = "“" + data.instruction + "”";
+    // The execution mode of this page's hires, in the service's own words (HIRE_DISCLOSURES.mode).
+    if (data.disclosures && typeof data.disclosures.mode === "string") $("mode-disclosure").textContent = data.disclosures.mode;
     $("caps").textContent = "Fixed caps: at most " + data.caps.maxCalls + " paid calls, " + units(data.caps.perCallMaxAtomic) + " per call including the Router's fee, " + units(data.caps.totalMaxAtomic) + " per hire. The worker can only name an API from this list; it cannot set an amount, a URL or a header.";
     // The nested option (variant D): shown only when the service has it on.
     var nested = data.delegated;
@@ -514,7 +516,7 @@
     var verification = view.verification || {};
     $("run-tag").textContent = done ? "HIRE · FINISHED" + (verification.allCallsVerified === true ? " · ALL " + verification.reservedCalls + " RESERVED CALL(S) VERIFIED" : verification.reservedCalls > 0 ? " · " + (verification.verifiedCalls || 0) + " OF " + verification.reservedCalls + " RESERVED CALL(S) VERIFIED" + (verification.recordsComplete === false ? " · RECORDS INCOMPLETE" : "") : "") :"LIVE HIRE · " + String(view.phase || "running").toUpperCase();
     $("run-title").textContent = (done ? "Hired " : "Hiring ") + view.name;
-    $("run-meta").textContent = "Hire " + view.id + " · started " + view.createdAt + " · " + view.requester.label + " (operated by " + view.requester.operatedBy + ")" + (view.interrupted ? " · " + view.interrupted : "");
+    $("run-meta").textContent = "Hire " + view.id + " · started " + view.createdAt + " · " + view.requester.label + " (operated by " + view.requester.operatedBy + ")" + (view.executionMode && view.executionMode.label ? " · " + view.executionMode.label : "") + (view.interrupted ? " · " + view.interrupted : "");
     // The records THIS hire used: resolved afresh when it started (not the look-up above, which may be older).
     var records = $("hire-records");
     records.textContent = "";

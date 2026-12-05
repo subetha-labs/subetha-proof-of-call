@@ -11,8 +11,8 @@ those responses.**
 A call is **verified** when the API the requester named was called with the payment credential issued for that
 purchase, inside a TLS session that SubEtha's servers ran and observed (SubEtha is the "witness"; the technique is
 zkTLS), the API answered 200, and the requester decrypted the response with its own key. **SubEtha is the only
-witness**, so a verified call is a statement to someone who trusts SubEtha, not a trustless or portable proof; and
-whether the agent's answer is right is not checked.
+witness**, so a verified call is a statement to someone who trusts SubEtha, not a trustless or portable proof. Whether
+the agent's answer is right is not checked.
 
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work). Testnets only:
 Base Sepolia for payments, Sepolia for ENS.
@@ -25,8 +25,14 @@ Words used below:
   signed x402 payment) that the API accepts, paid from the Router's own balance.
 - **Executor**: the program on SubEtha's server that makes the TLS call to the API with that credential.
 - **Verifier**: a second SubEtha program that takes part in that TLS session and attests which API was called, with
-  which credential, and that it answered 200. It does not see the response body. The technique is zkTLS.
+  which credential, and that it answered 200. Whether SubEtha's Verifier or front can obtain the response body has
+  not been demonstrated. The technique is zkTLS.
 - **Witness**: the Router, the executor and the Verifier together, all run by SubEtha.
+- **Execution mode**: who runs the TLS session and the proof of a paid call. **witness-executor**: SubEtha's
+  executor on the witness host (the only mode the public witness runs, and the mode of `/hire`).
+  **requester-executor**: the requester's own machine, through a relay on the witness host to the Verifier (the
+  Verifier "front"); built in this repository, not enabled on the public witness and not in a released toolkit
+  ([stages](#status-of-each-piece)).
 - **Continuity track**: ETHGlobal's track for projects that build on earlier, disclosed work.
 
 ## Three ways in
@@ -80,7 +86,12 @@ account of what it did is not an input to R's record.**
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); requirements, design and tasks in
 [specs/witness-requirements.md](specs/witness-requirements.md), [specs/witness-design.md](specs/witness-design.md),
-[specs/witness-tasks.md](specs/witness-tasks.md).
+[specs/witness-tasks.md](specs/witness-tasks.md). The requester-executor mode, in which the requester's own machine
+runs the session and the proof (built; not enabled on the public witness): [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+section "Requester-executor mode" and
+[specs/requester-executor-requirements.md](specs/requester-executor-requirements.md),
+[specs/requester-executor-design.md](specs/requester-executor-design.md),
+[specs/requester-executor-tasks.md](specs/requester-executor-tasks.md).
 
 ### Sub-workers (variant D)
 
@@ -118,12 +129,14 @@ claims that cite sub-worker calls. Spec: [specs/delegated-d.md](specs/delegated-
 
 ## What this does and does not prove
 
-This is the one place the claims are stated in full; everything else links here. To a requester **who trusts
-SubEtha's witness**, the record proves:
+This is the one place the claims are stated in full; everything else links here. The points hold in both execution
+modes unless a point names one; every recorded run so far, and everything the public witness and `/hire` run today,
+is witness-executor mode. To a requester **who trusts SubEtha's witness**, the record proves:
 
 - **A verified call**: the mandated API (host, path, method) was called with the upstream payment credential issued for
-  this purchase, in a TLS session SubEtha's executor ran and its Verifier witnessed; it answered 200; the requester
-  verified the proof and decrypted the response with its own key.
+  this purchase, in a TLS session its Verifier witnessed and that SubEtha's executor ran (witness-executor) or the
+  requester's own machine ran (requester-executor); it answered 200; the requester verified the proof and decrypted
+  the response with its own key.
 - **A matched quote**: the quoted value is a whole value of a verified response's JSON, and the claim's text contains
   it. Not how the answer was produced.
 - **The paid-call history**: every call the requester reserved budget for, from its own ledger (including calls the
@@ -133,10 +146,32 @@ SubEtha's witness**, the record proves:
 
 It does **not** prove:
 
-- **Privacy from SubEtha**: the executor runs the TLS client and **sees the request and response in plaintext**; the
-  Verifier sees the full request (with its payment header), the status line and receipt header, not the response body.
-  The requester decrypting its own copy hides nothing from SubEtha. Removing plaintext after each run is an
-  operational control.
+- **Privacy from SubEtha**, by execution mode. In both modes SubEtha's Verifier sees the full request (with the
+  payment header SubEtha's Router issued), the status line and the receipt header, and the request with that header
+  stays on the witness host; SubEtha also knows the payer, the amounts, the API, the sizes and the timing; the
+  provider sees SubEtha's address, not the requester's.
+  - **witness-executor** (the public witness and `/hire`): SubEtha's executor runs the TLS client and **sees the
+    request and response in plaintext**. The requester decrypting its own copy hides nothing from SubEtha. Removing
+    plaintext after each run is an operational control.
+  - **requester-executor** (built; not enabled on the public witness): the requester runs the TLS session and the
+    proof on its own machine and SubEtha's executor is not used. Whether SubEtha's Verifier or front can obtain the
+    response body has not been demonstrated. SubEtha also learns the network address the requester connects from.
+    Afterwards the requester supplies the response to the worker it hired; whoever operates that worker or the
+    provider learns it, and that is SubEtha when SubEtha operates either (it operates the demonstration workers). The
+    claim still trusts SubEtha and its network path to the provider.
+- **A repeatable session (requester-executor)**: a purchase allows one session. If the connection to SubEtha's
+  Verifier drops, the requester's machine stops, or a very slow link (around 1 Mbit/s or below) outlasts the payment
+  credential after the session was requested, the call is paid, not verified and not refunded. A machine whose
+  stopped call left processes that could not be confirmed gone buys nothing further, runs no session of a purchase
+  already paid and makes no proof until a person resolves it.
+- **zUSDC inbound** (paying the witness Router in test zUSDC instead of test USDC): not built. What its design will
+  have to say: each order gets its own receiving address prepared by the SubEtha v2 Coordinator, so the Router's
+  receipts do not collect at one public address; the payer address, the recipient address, the amount, the token, the
+  transaction and the time stay public on chain; the Coordinator sees the payment authorization and the order; the
+  Router knows the destination and the price; the requester cannot check the per-order recipient against a pinned
+  value and trusts the witness Router's quote for it, bounded by the mandate (USDC keeps its pinned recipient), so a
+  malicious or compromised Router could direct those payments elsewhere, up to the mandate's total. None of this
+  applies to any payment made so far: every one was in test USDC.
 - **Anything to someone who does not trust SubEtha**: SubEtha is the witness, and in proxy mode its provider-facing
   network path is trusted too. Not a portable or trustless proof.
 - **Who the worker is**: not a person or organization, not who owns the name, not who ran the TLS session, not that the
@@ -151,7 +186,7 @@ It does **not** prove:
   `worker-01.subetha-agents.eth` a script is the operator's statement. The requester sees a worker's signatures and
   the calls it paid for and verified, not the program behind the endpoint. `/hire` shows the statement on each hire
   as `worker.operatorNote`, labelled as declared by the operator and not verified by the requester.
-- **Refunds, exactly-once, finality**: a paid call can end without a proof (failure, restart, deadline); it is recorded
+- **Refunds, a single execution, finality**: a paid call can end without a proof (failure, restart, deadline); it is recorded
   as not verified and not refunded. One session per purchase is SubEtha's operational promise. Chain finality is not
   checked.
 - **Isolation of a local worker**: in the local flow ([`agents/requester-mcp/`](agents/requester-mcp/README.md)) a
@@ -238,6 +273,13 @@ it from the public `zktls/` source.
 | Sub-workers (variant D: `poc serve`, nested hire, budget tree) | Run on Base Sepolia on 2026-12-04 (UTC): one real nested hire with the sub-worker's call verified; see [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md). Both workers ran deterministic programs in the recorded nested hires (row "Which worker program ran"). A real refusal and a real restart in the middle of a sub-worker hire are covered by tests only. A nested hire also ran on the public `/hire` service (through its API) on 2026-12-05 (UTC): [evidence/witness-hire-nested-20261205T0019Z.md](evidence/witness-hire-nested-20261205T0019Z.md) |
 | Toolkit on npm | `@subetha/proof-of-call` is on npm (first published 2026-12-05 as 0.1.0) with the prebuilt `delivery` packages for macOS arm64 and Linux arm64. Checked on macOS arm64 from the packed form: install, `poc fetch-srs` (real download), `poc setup`, one hire with its call verified, `poc audit` 0 disagreements. Checked on Linux arm64: install, and `poc setup` finding the packaged binary as the pinned build. Not run on Linux arm64: `poc fetch-srs` and a hire |
 | Not built | Delegated budgets held at the Router, worker-generated keys with a sealed envelope, ERC-7710 delegation, POST with a private body, a Router-signed portable receipt, paying the worker |
+
+Stages of the requester-executor increment ([specs/requester-executor-requirements.md](specs/requester-executor-requirements.md),
+O-5), stated separately for the mode and for zUSDC inbound:
+
+**Stage, requester-executor mode:** implemented; automated tests passed; acceptance A-1 pending; not enabled on the public witness. No released toolkit has it: `@subetha/proof-of-call@0.1.2` on npm runs witness-executor mode only.
+
+**Stage, zUSDC inbound:** not built.
 
 ## Repository layout
 

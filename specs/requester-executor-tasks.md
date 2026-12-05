@@ -68,7 +68,7 @@ OA-). Index and review history: [`requester-executor.md`](requester-executor.md)
 | G | A | W5 | Final review of the whole diff, both repositories | all | everything above | — | 2 | ★ |
 | F1 | F | W6 | Witness host: deploy, proxy check on the host, restricted acceptance, the paid run A-2, rollback shown once | A-2, A-9, O-5; design 11 | G, B3, **OA-1** | RT-15, RT-2 (real cases), RT-26 (once on the host) | 3.5 | ★ |
 | F2 | F | W6 | Public availability of the mode; toolkit release | O-5 stage 4, C-1, RD-2 | F1, **OA-1, OA-6** | — | 1 | ★ |
-| S | A (coordinator) | W6 | Stage wording: the one owner of the stage lines; run once after each of F1, F2 and ZF, never two at a time | D-5; design 8.4 | D1; the rollout step whose evidence it reflects | the stage-line test (D1's) still green | 0.5 | ★ |
+| S | A (coordinator) | W6 | Stage wording: the one owner of the stage lines; run once after each of E2, E3, F1, F2 and ZF (amended 2026-12-06: E2 and E3 added with D1's interim stage), never two at a time | D-5; design 8.4 | D1; the rollout step whose evidence it reflects | the stage-line test (D1's) still green | 0.5 | ★ |
 | ZL | F | W6 | Local zUSDC run against the real testnet Coordinator | A-6 (b); design 14.7, 14.8 | G, ZR3, **OA-4, OA-5** | ZT-7 | 2 | ★ |
 | ZF | F | W6 | Witness rollout of zUSDC; the paid run A-7 | A-7, Z-13, Z-15; design 14.8 | ZL, F1, **OA-2, OA-3, OA-5** | ZT-8 | 3 | ★ |
 
@@ -107,7 +107,7 @@ Only the named task edits a file. "new" = created by it. Where a file is needed 
 | F2 (after F1) | new `evidence/requester-executor-f2-availability.md`; `packages/toolkit/src/pins.ts` and `packages/toolkit/package.json` (the version only) |
 | ZL | new `evidence/zusdc-zl-local.md`; new `tests/integration/zusdc-local-real.test.ts` |
 | ZF (after ZL and F1) | new `evidence/zusdc-zf-a7.md` (only this file) |
-| S (serial; one run at a time, after F1, after F2, after ZF) | the stage line — and nothing else — of `README.md`, `packages/toolkit/README.md`, `docs/ARCHITECTURE.md` (after D1 is merged) |
+| S (serial; one run at a time, after E2, after E3, after F1, after F2, after ZF) | at F2 only, also the `mode` entry of `HIRE_DISCLOSURES` in `live/src/hire.ts` and the test that pins it (design 8.4, amended); otherwise the stage line — and nothing else — of `README.md`, `packages/toolkit/README.md`, `docs/ARCHITECTURE.md` (after D1 is merged) |
 | ZR0 | (Router repository) new `docs/private-subetha-exact-verify-finding.md` |
 | ZR1 → ZR2 → ZR3 | (Router repository, branch `task/private-subetha-exact`) the `src/` files of design 14.2's table; `tests/**` for the new path; `tools/private-payer.ts`; `docs/private-subetha-exact-design.md` and the deployment note |
 
@@ -1026,7 +1026,6 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | B4 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | The runbook depends on B2's pause file (specified, pending). Caddy syntax not run through a real Caddy (B3). Full suite: one known load-dependent timeout in `tests/hire-page/delegated-hire.test.ts`, passes alone |
 | B1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "Wave 2 carry-overs" below |
 | B2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "Wave 2 carry-overs", B2 part. Full suite on the integrated tree: 1371 passed, 1 skipped, 1 failed (the known load-dependent timeout in `tests/hire-page/delegated-hire.test.ts`; 39 of 39 alone) |
-| B4 | | | | | |
 | C1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From C1" below |
 | C2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 5 | APPROVE | See "From C2" below. Full suite on the integrated tree: 2435 passed, 1 skipped. One of the writer's four focused runs failed 12 tests at 5 s process start-up limits while another worktree was generating load; not reproduced |
 | C3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From C3" below. Full suite on the integrated tree: 1769 passed, 1 skipped, 1 failed under load (`tests/live-mcp.test.ts`, passes alone) |
@@ -1037,7 +1036,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | CZ1 | | | | | |
 | CZ2 | | | | | |
 | CZ3 | | | | | built / dropped (ZR0) |
-| D1 | | | | | |
+| D1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 6 | APPROVE | See "From D1" below. The coordinator extended the ownership to two Verifier texts of the page and to the spec passages amended |
 | B3 | | | | | raw Upgrade / WebSocket fallback |
 | E1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From E1" below. The writer's full suite: 2474 passed, 1 skipped; the two E1 files on the integrated tree: 39 passed |
 | E2 | | | | | RT-14: passed / partly met (no Router) |
@@ -1296,3 +1295,42 @@ wrongly granted fresh wait fails the test).
 - **Not shown by E1:** Linux; the real binary and Router (E2); Caddy; `poc serve` / `poc mcp` and the hire
   orchestrator as processes; a gateway kill during a session; the pause or drain file end to end; a real system
   clock change.
+
+### From D1 (binding for E2, E3, F1, F2, ZF, S, WR2 and WD1; reviews `specs/reviews/requester-executor-d1-review{1..6}.md`)
+
+- **Stage lines:** one line per subject, identical in `README.md`, `packages/toolkit/README.md` and
+  `docs/ARCHITECTURE.md`. Today: the mode is "implemented; automated tests passed; acceptance A-1 pending; not
+  enabled on the public witness" with the sentence that no released toolkit has it; zUSDC is "not built". The
+  interim stage is an amendment of 2026-12-06 to requirements O-5 and D-5 and design 8.4. Task S changes the
+  lines, once after each of E2, E3, F1, F2 and ZF.
+- **The test derives the stage from the records and requires the exact wording** (`recordedStage`,
+  `expectedStageLine` in `tests/hire-page/disclosure-texts.test.ts`). The record formats are closed and fail
+  closed; a rollout task that does not write them exactly leaves the stage where it was:
+  - **This section's table:** a row counts only with exactly six cells and the verdict cell exactly `APPROVE`; a
+    result counts only when the notes cell STARTS with one token in backticks whose whole content is an allowed
+    value — E2: RT-14 "passed" or "partly met (no Router)"; E3: A-6 (a) "passed"; F1: A-2 "passed"; ZF: A-7
+    "passed" (the exact tokens are in the test file's header) — and the cell holds no other result identifier and
+    not the word for an unfilled row. One row per task id. **This section must contain no HTML comment and no
+    fenced code block**, or every stage line fails.
+  - **Evidence files** (`evidence/requester-executor-f1-a2.md`, `evidence/requester-executor-f2-availability.md`,
+    `evidence/zusdc-zf-a7.md`): one line of its own, "Recorded outcome: (ID): PASSED", the only mention of that
+    ID's outcome in the file; the file holds no HTML comment and no fenced block (commands and logs as indented
+    text). IDs: the activation of restricted acceptance and the paid run are separate (for the mode and for
+    zUSDC); availability has its own. Restricted acceptance is entered by its activation record; the paid run is a
+    prerequisite of availability.
+- **Forbidden phrases:** every sentence of the documents, the page assets and the exported `/hire` texts is
+  scanned after normalization; a sentence with a forbidden phrase fails unless it is exactly one of ten
+  allow-listed sentences on its allowed surface. Editing such a sentence means editing the allow-list. The
+  scanner is a regression guard over this repository's texts, not a proof; its header lists what it does not
+  cover.
+- **Body privacy:** the documents, the page and `HIRE_DISCLOSURES` (`mode`, `verifierSees`) follow
+  `bodyPrivacySentence(BODY_PRIVACY_STATE)` — today "has not been demonstrated".
+- **RELEASE BLOCKERS — unconditional body-privacy statements that remain (owners named):**
+  `WITNESS_NON_CLAIMS` in `packages/protocol/src/types.ts` ("it does not see the response body through the
+  protocol"; it reaches `/hire` through `HIRE_NON_CLAIMS`; exempted in the test by one named entry that fails when
+  the string is fixed without removing the entry) — **WR2 / WD1**; `REQUESTER_EXECUTOR_NON_CLAIMS[0]` in the same
+  file and `REQUESTER_EXECUTOR_DISCLOSURES[3]` in `agents/requester/src/plan-call.ts` — **WR2**; the llms.txt text
+  in `live/src/guide.ts` ("but not the response body") — **WD1**. None may be released as it stands.
+- **`/hire`:** a new view key `executionMode` (the existing `mode` means nested); at F2 task S replaces the
+  toolkit sentence of the `mode` disclosure (design 8.4).
+- **Not shown by D1:** the page in a browser.

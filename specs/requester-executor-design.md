@@ -710,17 +710,31 @@ Lines 1–2 are `DISCLOSURES[0]` and `[1]` unchanged. Lines 3–7:
 ### 8.4 `/hire` (added to `HIRE_DISCLOSURES`) and README
 
 - `mode`: "This page's sponsored requester uses witness-executor mode: SubEtha's executor runs the TLS client. The
-  toolkit also offers requester-executor mode, where your own machine runs it and the execution protocol does not
-  disclose the response body to SubEtha. On this page that would change nothing: SubEtha is the requester here and
-  operates the demonstration workers, which receive the response."
+  toolkit also has a requester-executor mode, where your own machine runs it; that mode is not yet in a released
+  toolkit or enabled on the public witness. {BODY} On this page that would change nothing: SubEtha is the requester
+  here and operates the demonstration workers, which receive the response." *(Amended 2026-12-06 (coordinator
+  decision), task D1. `{BODY}` is `bodyPrivacySentence(BODY_PRIVACY_STATE)` of the protocol module (worker-executor
+  design 11, WD-7), today "Whether SubEtha's Verifier or front can obtain the response body has not been
+  demonstrated."; it replaces the earlier unconditional clause "and the execution protocol does not disclose the
+  response body to SubEtha". The toolkit sentence replaces "The toolkit also offers requester-executor mode", which
+  no release supported. At F2 (the release that makes the mode the default and available), **task S** replaces the
+  toolkit sentence with "The toolkit also offers requester-executor mode, where your own machine runs it." — for
+  that one run S also owns the `mode` entry of `HIRE_DISCLOSURES` in `live/src/hire.ts` and the test that pins it,
+  `tests/hire-page/disclosure-texts.test.ts`, and nothing else in those files. The same amendment makes
+  `HIRE_DISCLOSURES.verifierSees` and the Verifier paragraph of `live/public/hire.html` end with `{BODY}` instead of
+  "It does not see the response body through the protocol.")*
 - README "What this does and does not prove": the "Privacy from SubEtha" bullet is split by mode with the texts
   above, including that SubEtha learns the response when it operates the worker or the provider, and that the
   request with its header stays on the witness host in both modes.
 - Stage wording [D-5], one of, for the mode and separately for zUSDC, in the README, the toolkit README and
-  `docs/ARCHITECTURE.md`: "not built" / "built and locally tested; not enabled on the public witness" (plus "local
+  `docs/ARCHITECTURE.md`: "not built" / "implemented; automated tests passed; acceptance A-1 pending; not enabled on
+  the public witness" (amended 2026-12-06 (coordinator decision): the interim stage 1a of requirements O-5, until
+  task E2 records A-1; for zUSDC "… acceptance A-6 (a) pending; …", until task E3 records A-6 (a)) / "built and locally tested; not enabled on the public witness" (plus "local
   acceptance incomplete: no Router in the local run" while RT-14 is only partly met) / "in restricted acceptance on
   the public witness; not generally available" / "available on the public witness". The line is changed only by
-  the task that records the corresponding evidence.
+  task S, which runs once after each of E2, E3, F1, F2 and ZF and sets the line to the stage those records show
+  (amended 2026-12-06 (coordinator decision); the record formats are in the header of
+  `tests/hire-page/disclosure-texts.test.ts`).
 
 ### 8.5 Forbidden phrases [D-3]
 
