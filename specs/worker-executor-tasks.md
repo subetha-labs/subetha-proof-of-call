@@ -1234,7 +1234,7 @@ available only after WZ2.
 | WK1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WK1" below. Two SHOULD findings of round 3 applied afterwards by an Opus writer and not reviewed again |
 | WS3 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WS3" below. Documentation review only: no Caddy validation, no Linux/systemd run |
 | WX4 | | | | | state: |
-| WK2 | | | | | |
+| WK2 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WK2" below |
 | WS0 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WS0" below. The last fix (data directory resolved with realpath) was made by an Opus writer and confirmed in round 4 |
 | WR1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WR1" below |
 | WS1 | | | | | |
@@ -1488,4 +1488,40 @@ Where these differ from section 4A, these win (`agents/requester/src/transport-w
 - **Not verified:** the grant routes and the new log-filter line through Caddy (WE2, then WF1); 512 KiB tool
   answers through Caddy; the tmpfs line, the generated mount unit and the run-root check on a real Linux host
   (WK3, WX-3); the WX-3 measurement command is not specified yet.
+
+### From WK2 (binding for WK3, WR3, WT1, WE1; reviews `specs/reviews/worker-executor-wk2-review{1..4}.md`)
+
+Where these differ from section 4A or the design, these win (`agents/worker-service/src/executor.ts`, `service.ts`,
+`mcp.ts`; `tests/worker-service/executor-fakes.ts`).
+
+- **Design 7.2 amended — authentication first.** Before authentication only a bounded envelope is read (task id,
+  64-hex secret, seq). Unknown task, wrong secret, a task not in this mode and a malformed envelope all get the one
+  answer `{"error":"unauthorized"}` (it does not parse as a refusal: R reads it as "no answer"). Only an
+  authenticated caller gets detailed refusals (`{ok:false, reason[, retryAfterMs]}` with `isError: true`;
+  `{"error":"input_invalid"}` for extra members on reserve/state). Three outcomes are kept apart: task absent (the
+  retained record's secret may authenticate — replay after the task ended), task present and authenticated, task
+  present with a wrong secret (always unauthorized). The service claims no task-existence privacy against a caller
+  who can create tasks (`accept_task` answers `task_conflict` on an id collision).
+- **Faults latch.** Any observed store fault switches the executor off until a restart (`enabled()` false, no v2
+  acceptance → `mode_unavailable`, `executor_off` on reserve/execute). A non-terminal record that is not running in
+  this process answers `executor_off` to state queries and replays until its terminal state is published.
+- **Recovery.** The complete run-root listing is classified before any recovery; a present file or symlink where an
+  owned directory should be, or a name claimed twice, is never offered to the runner (published `unconfirmed`,
+  quarantined as unowned, executor off). Containment does not depend on the statement; readiness requires no
+  outstanding reason. `taskOf` is a required dependency.
+- **WK3:** make part 1 of `runnerContract(makeRunner, { label?, part2? })` pass with a `RunnerHarness` over the real
+  runner, implementing `acceptedTask(taskId)` and `handOver(context)` against its own witness double (origin, pin,
+  accepted target), `prepareCall`, `liveGroup` / `goneGroup` / `endGroup`, `actions()`; `isDirectory` false for a
+  symlink; if `on` rejects, take no further guarded action and return `failed{storage}`; `run` receives
+  `deadlineAtMs = admittedAtMs + executionMaxMs`; replace `unavailableRunner()` in `main.ts`; add the
+  `executor-resolve <key>` command; only the executor writes the store.
+- **Service surface:** `GET /health` (only with an executor; same Host/Origin check as `/mcp`) answers
+  `{"executor":"off"|"ready"|"paused"|"drained"}`; `startupWithLockRetry` (six attempts, 7.75 s in total) for a
+  `locked` store; the three tools and the extra schema members exist only with an executor; v1 is byte-identical
+  without one; supply v2 goes through `supply_result` with `responseSha256`.
+- **Config (WS3's env examples follow it):** `WORKER_EXECUTION_DIR` outside `<data>/tasks`; `WORKER_RUN_DIR` apart
+  from both; with the switch off but the directories set, the executor is constructed with `on: false` (hard
+  switch) so recovery still runs.
+- **Not shown by WK2:** a real runner, real processes, a capped filesystem (WK3); timing measured in time (only the
+  sequence of lookups is tested); `main.ts` started as a process.
 

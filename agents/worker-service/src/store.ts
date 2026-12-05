@@ -5,6 +5,11 @@
  *
  * Stored per task: the accept input WITHOUT the task secret (only its sha256), the signed acceptance, each published
  * request `{seq, apiId}`, each supplied result (without the secret), and the signed final result.
+ *
+ * Worker-executor hires (specs/worker-executor-design.md 3.6): `task` is the accepted v2 body WITH its targets — the
+ * basis of the executor's target check for the task's life, also after a restart — and `executor` the commitment the
+ * v2 acceptance made. Supplies are v2 rows (a response digest, no text). Nothing of a hand-over (the order, the grant,
+ * the payment header) is ever written here.
  */
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -12,18 +17,29 @@ import path from "node:path";
 
 import { fsHooks, writeAll } from "../../../packages/runtime/src/fsutil.js";
 import { sha256Hex, type HireBinding, type SupplyResultInput, type TaskBody, type WorkerResult } from "../../../packages/protocol/src/witness.js";
+import type { SupplyResultInputV2, TaskBodyV2 } from "../../../packages/protocol/src/execution-grant.js";
 import type { DelegatedTerms } from "../../../packages/protocol/src/delegated.js";
 import type { StoredChildSupply, StoredRequest } from "./delegated.js";
 
 export const WORKER_TASK_VERSION = "subetha-worker-task-v1";
 
 export type StoredSupply = Omit<SupplyResultInput, "taskSecret">;
+/** A supply of a worker-executor hire (supply v2): outcome, call number, the digest of the response R decrypted. */
+export type StoredSupplyV2 = Omit<SupplyResultInputV2, "taskSecret">;
+
+/** What a worker-executor hire's v2 acceptance committed to (the binary pin and the witness origin). */
+export interface StoredExecutorCommitment {
+  readonly mode: "worker-executor";
+  readonly witnessOrigin: string;
+  readonly deliverySha256: string;
+}
 
 export interface StoredTask {
   readonly version: typeof WORKER_TASK_VERSION;
   readonly taskId: string;
   readonly hire: HireBinding;
-  readonly task: TaskBody;
+  /** The v1 body; for a worker-executor hire (`executor` present) the accepted v2 body with its targets. */
+  readonly task: TaskBody | TaskBodyV2;
   readonly secretSha256: string;
   readonly acceptance: { readonly text: string; readonly signer: string; readonly signature: string };
   readonly acceptedAtMs: number;
@@ -33,9 +49,11 @@ export interface StoredTask {
   /** Published requests, in seq order (a `hire` row only in delegated mode). */
   readonly requests: readonly StoredRequest[];
   /** Supplied results, in seq order (a `child_result` row only in delegated mode). */
-  readonly supplied: readonly (StoredSupply | StoredChildSupply)[];
+  readonly supplied: readonly (StoredSupply | StoredChildSupply | StoredSupplyV2)[];
   /** Delegated mode only (specs/delegated-d.md DH-2): the terms R sent with `accept_task`. */
   readonly delegated?: DelegatedTerms;
+  /** Worker-executor mode only: present exactly when the acceptance is v2. */
+  readonly executor?: StoredExecutorCommitment;
   /** Set when a restart found the brain gone with a request outstanding (design 9 restart rule). */
   readonly restarted?: true;
   /** Set when no more requests may be published (supply timeout, wall time). */
