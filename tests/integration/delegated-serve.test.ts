@@ -23,7 +23,7 @@ import { WitnessTransport } from "../../agents/requester/src/transport-witness.j
 import { canonicalFinalOrder, childTaskIdOf, hireActionSha256, type ChildSupplyInput } from "../../packages/protocol/src/index.js";
 import { readJson } from "../../packages/runtime/src/fsutil.js";
 import { TOOLKIT_VERSION } from "../../packages/toolkit/src/pins.js";
-import { connectDaemon, DaemonCore, socketPathOf, type DaemonClient } from "../../packages/toolkit/src/serve-client.js";
+import { connectDaemon, DaemonCore, socketPathOf, socketPathProblem, type DaemonClient } from "../../packages/toolkit/src/serve-client.js";
 import { MAX_LOG_BYTES, ServeLog, serveLockMessage, startServe, type ServeHandle } from "../../packages/toolkit/src/serve.js";
 import { CANARY, sessionRecorded } from "../fakes.js";
 import { PAY_TO, USDC } from "../helpers.js";
@@ -364,6 +364,22 @@ describe("poc serve: stop and restart (DS-1, DS-2, acceptance test 4)", () => {
     expect(workers.get(CHILD_NAME)!.calls.filter((tool) => tool === "accept_task")).toHaveLength(1);
     expect(root.supplied).toHaveLength(1);
     expect(readTreeEvents(treeFile(path.join(baseDir, taskId, "requester-home"))).map((event) => event.type)).toEqual(["tree_root", "child_bound", "tree_reserved", "child_ended"]);
+  });
+});
+
+describe("poc serve: a data directory path too long for a local socket", () => {
+  it("explains a socket that could not be opened by the path's length, and never refuses a path beforehand", () => {
+    expect(socketPathProblem(socketPathOf("/Users/someone/.subetha-proof-of-call"))).toBeUndefined();
+    const long = socketPathOf(`/private/tmp/${"x".repeat(100)}/data`);
+    const problem = socketPathProblem(long);
+    expect(problem).toContain("probably too long for the service's local socket");
+    expect(problem).toContain(`${Buffer.byteLength(long)} bytes`);
+    expect(problem).toContain("--data-dir");
+    // Shorter than every system's limit: the length is not offered as the reason. Bytes are counted, not characters.
+    const at = (bytes: number): string => `/${"a".repeat(bytes - 1)}`;
+    expect(socketPathProblem(at(103))).toBeUndefined();
+    expect(socketPathProblem(at(104))).toBeDefined();
+    expect(socketPathProblem(`/${"é".repeat(52)}`)).toBeDefined();
   });
 });
 

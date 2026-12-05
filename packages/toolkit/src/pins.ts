@@ -3,7 +3,7 @@
  */
 
 /** The toolkit's version (must equal packages/toolkit/package.json; a test checks it). */
-export const TOOLKIT_VERSION = "0.1.0";
+export const TOOLKIT_VERSION = "0.1.1";
 
 /** Where the zkTLS `delivery` binary's source is (public, MIT; witness decision D2: build from source). */
 export const ROUTER_SOURCE = Object.freeze({

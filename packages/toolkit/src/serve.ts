@@ -26,7 +26,7 @@ import { privateDir } from "../../runtime/src/fsutil.js";
 import { tasksDir } from "./config.js";
 import { prepareRequester } from "./mcp.js";
 import { TOOLKIT_VERSION } from "./pins.js";
-import { MAX_LINE_BYTES, socketPathOf } from "./serve-client.js";
+import { MAX_LINE_BYTES, socketPathOf, socketPathProblem } from "./serve-client.js";
 
 export const LOG_FILE = "serve.log";
 export const MAX_LOG_BYTES = 1024 * 1024;
@@ -249,9 +249,11 @@ export async function runServe(dataDir: string, env: Readonly<Record<string, str
   let handle: ServeHandle;
   try {
     handle = await startServe({ dataDir, core, log, ...(prepared.resolve === undefined ? {} : { resolve: prepared.resolve }) });
-  } catch {
+  } catch (error) {
     opened.budget.close();
-    return die("could not open the local socket in the data directory");
+    const code = typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string" ? ` (${(error as { code: string }).code})` : "";
+    const tooLong = socketPathProblem(socketPathOf(dataDir));
+    return die(`could not open the local socket in the data directory${code}${tooLong === undefined ? "" : `: ${tooLong}`}`);
   }
   log.write(`poc serve ${TOOLKIT_VERSION} running (${prepared.summary}); pid ${process.pid}`);
   let ending = false;

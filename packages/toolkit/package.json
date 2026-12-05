@@ -1,6 +1,6 @@
 {
   "name": "@subetha/proof-of-call",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "SubEtha Proof of Call requester toolkit: hire an agent, pay its API calls through the SubEtha Router with your own key, and verify each call with zkTLS before you decrypt it (Base Sepolia test funds only)",
   "type": "module",
   "license": "MIT",
