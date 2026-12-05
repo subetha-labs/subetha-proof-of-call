@@ -528,7 +528,18 @@ describe("one execution gate for scenario runs and agent tasks", () => {
     expect(run.ok).toBe(true);
     const [first, second] = await Promise.all([tool("call_paid_api", { taskId, apiId: "eth-snapshot" }), tool("call_paid_api", { taskId, apiId: "sol-snapshot" })]);
     await live.idle();
-    expect([first.value.outcome, second.value.outcome]).toEqual(["verified", "verified"]);
+    // Each tool call answers within the tool's waiting time (real milliseconds); a call queued behind the others that
+    // is still running then answers `pending`, as documented. The outcome of each operation is read once the gate is
+    // idle, the way a client reads a pending call.
+    for (const answer of [first, second]) expect(["verified", "pending"]).toContain(answer.value.outcome);
+    const state = (await tool("task_status", { taskId })).value as { operations: { operation: string; state: string; api: string; outcome?: string }[] };
+    const byName = new Map(state.operations.map((op) => [op.operation, op]));
+    // Each operation is the one its own request asked for: the ETH request's operation called the ETH API, the SOL one SOL.
+    expect([byName.get(first.value.operation), byName.get(second.value.operation)]).toEqual([
+      expect.objectContaining({ state: "done", outcome: "verified", api: "GET https://api.example.com/v1/eth/snapshot" }),
+      expect.objectContaining({ state: "done", outcome: "verified", api: "GET https://api.example.com/v1/sol/snapshot" }),
+    ]);
+    expect(new Set([first.value.operation, second.value.operation]).size).toBe(2);
     expect(web.trace.maxActive).toBe(1);
     // Each request took its own number before it was queued: two sessions of the task, one of the run.
     const lines = usage().split("\n").filter((line) => line.includes(" open "));

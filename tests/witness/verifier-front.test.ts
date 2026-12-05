@@ -1284,8 +1284,18 @@ describe("F-5 (as amended): bytes retained per direction with a blocked destinat
       expect(peak).toBeGreaterThanOrEqual(blockedNow);
       expect(peak).toBeLessThanOrEqual(64 * 1024 + (SESSION_SOCKET_HIGH_WATER_MARK - 1) + 64 * 1024);
       expect(peak).toBeLessThanOrEqual(MAX_SESSION_RETAINED_BYTES);
-      // The backlog did not move into the front: megabytes are still the sender's.
-      expect(sender.writableLength).toBeGreaterThan(1024 * 1024);
+      // The backlog did not move into the front, counted on the sockets themselves rather than by the relay's own
+      // figure. What the front's source leg has read, minus the bytes of the destination leg's completed writes
+      // (`bytesWritten - writableLength`; a write still outstanding counts whole in `writableLength`, even if the kernel
+      // has accepted part of it), is what the front holds: exactly what it reports. Everything else is outside it.
+      const sourceLeg = direction === "toVerifier" ? clientLeg : verifierLeg;
+      const completedWrites = destinationLeg.bytesWritten - destinationLeg.writableLength;
+      expect(sourceLeg.bytesRead - completedWrites).toBe(blockedNow);
+      // Megabytes have not entered the front at all. Whether they are still in the sender's own write queue or in the
+      // kernel's buffers between the sender and the front depends on the kernel's buffer autotuning (on macOS loopback
+      // it sometimes takes the whole write, leaving `sender.writableLength` at 0), so the count is what the front has
+      // not read, not where the rest happens to wait.
+      expect(total - sourceLeg.bytesRead).toBeGreaterThan(1024 * 1024);
       // The other direction retains nothing.
       expect(handle.retained()[direction === "toVerifier" ? "fromVerifier" : "toVerifier"]).toBe(0);
 
