@@ -1,7 +1,10 @@
 # Worker-executor mode: design
 
-Status: **Phase 2: design. Draft, revision 4** (after [review 1](reviews/worker-executor-design-review1.md),
-[review 2](reviews/worker-executor-design-review2.md) and [review 3](reviews/worker-executor-design-review3.md); what changed is listed in section 18). Implements
+Status: **Phase 2: design. Revision 5 approved (tasks review round 2,
+[record](reviews/worker-executor-tasks-review2.md)).** Revision 4 was approved at commit `5014229`; revision 5 is
+the correction found by the tasks review ([tasks review 1](reviews/worker-executor-tasks-review1.md), finding 1)
+— the accepted task binds each API's target — confined to the places listed in section 18.4. Earlier rounds: [review 1](reviews/worker-executor-design-review1.md),
+[review 2](reviews/worker-executor-design-review2.md), [review 3](reviews/worker-executor-design-review3.md); what changed is listed in section 18. Implements
 [`worker-executor-requirements.md`](worker-executor-requirements.md) revision 3 as edited by the coordinator (ids in
 brackets: WU-, WM-, WG-, WF-, WW-, WR-, WN-, WC-, WO-, WD-, WT-, WS-, WA-, WX-, WDD-). **Gate: independent review.
 Approval of this design additionally requires recorded passes of the experiments WX-1 and WX-2a (section 15) for
@@ -374,18 +377,20 @@ base64). For **these two tools only**, the worker's response limit and the reque
 otherwise unchanged. `suppliedTextOf` is applied only afterwards, to make the text W's brain sees. That the two
 sides hold byte-identical bodies is recorded by WX-1 and asserted in WET-16.
 
-**Acceptance v2** (text 7.1 with a new first line and two more lines; the v1 text is unchanged for the two
+**Acceptance v2** (text 7.1 with a new first line and three more lines; the v1 text is unchanged for the two
 existing modes) [WW-1, WDD-10]:
 
 ```
 SubEtha Proof of Call - task acceptance v2
-…the ten lines of 7.1, unchanged…
+…the ten lines of 7.1, in the same order; its "task sha256" line is the digest of the v2 task body (3.6)…
 mode: worker-executor
 executor: delivery sha256 <64 hex of the binary W will run>; witness <witness origin>
+targets sha256: <64 hex: the digest of the accepted API targets, 3.6>
 ```
 
-R requires: the first line, `mode: worker-executor`, the witness origin equal to its own, and the binary digest
-equal to a published pin (`packages/toolkit/src/pins.ts`); anything else — a v1 acceptance, a parse error, a
+R requires: the first line, `mode: worker-executor`, the witness origin equal to its own, the binary digest
+equal to a published pin (`packages/toolkit/src/pins.ts`), **and the `task sha256` and `targets sha256` lines
+equal to the digests R computes from the task body it sent**; anything else — a v1 acceptance, a parse error, a
 generic tool error from an old worker — is classified **locally** as "cannot execute" [WC-3].
 
 **Execution statement** (text 7.7, signed by W's identity key) [WW-6]:
@@ -420,6 +425,60 @@ grantee request signed for one origin, presented at another); every row of the g
 `path`, one view with a member of another path refused; every row of the worker-tool table; `responseSha256` over
 a body containing control characters, invalid UTF-8 and a trailing newline (raw bytes, not the sanitised text);
 the two response-size limits at their maximum and one byte over.
+
+### 3.6 Task body v2: the accepted targets (added in revision 5) [WW-4, WT-4]
+
+**Why.** In the two existing modes the worker never needs a Provider address: the task body it accepts
+(`TaskBody`, `packages/protocol/src/witness.ts:459`) holds API ids and descriptions only, its parser rejects
+any other field, and the requester strips the targets before sending it (`agents/requester/src/hire.ts:76-80`).
+In this mode **the worker calls the Provider itself**, and its validation before launch (7.2) must compare the
+order with a target it accepted when it took the task — not with a target that arrives in the same hand-over as
+the order, which a hostile requester could substitute together. So for worker-executor hires, and for them
+only, the accepted task binds each API's target. `TaskBody` v1, its parser, the v1 acceptance and both other
+modes are untouched.
+
+```ts
+interface AcceptedApiTarget { scheme: "https"; host: string; port: 443; path: string; method: "GET" }
+interface TaskBodyV2 {
+  version: "subetha-task-body-v2";
+  taskId: string; instruction: string;                 // as v1
+  apis: { id: string; description: string; target: AcceptedApiTarget }[];   // v1's entries plus the target
+  maxCalls: number;                                    // as v1
+}
+```
+
+- **The target is exactly what the order check compares.** `host` and `path` are the strings a final order
+  carries for its target (the fields `canonicalFinalOrder(…, "exact")` validates and returns,
+  `packages/protocol/src/witness.ts:1242`), under that function's own grammar; `scheme`, `port` and `method` are
+  the constants the mode supports. Comparison is **byte equality** of `host` and `path` and equality of the
+  three constants — no normalisation, no case folding, no default path, no query rewriting at comparison time.
+- **Strict parser** `parseTaskBodyV2`: exactly these keys at each level; every v1 rule for `taskId`,
+  `instruction`, `apis[].id`, `apis[].description`, `maxCalls` and the list's bounds, unchanged; `apis[].id`
+  unique; each `target` with exactly its five keys, the three constants exact, `host` and `path` passing the
+  order's target grammar and its length limits; a v1 body (no `version`, no `target`) is refused by this parser
+  and a v2 body is refused by `parseTaskBody` — neither is ever read as the other.
+- **Canonical text and digests.** `task sha256` (the existing line of the acceptance) = sha256 of the canonical
+  JSON of the parsed `TaskBodyV2` — the same rule as v1, over the v2 body, so the instruction, the ids, the
+  descriptions and the targets are all under W's signature. `targets sha256` = sha256 of the canonical JSON of
+  the array `[[id, scheme, host, port, path, method], …]` **sorted by `id`** — a digest of the targets alone,
+  on its own line, so that a verdict, a report or an audit can show which targets W accepted without the
+  instruction text.
+- **`accept_task` in this mode**: `{ hire, task: TaskBodyV2, taskSecret, executor: { mode: "worker-executor";
+  witnessOrigin } }`. A worker without the capability, or an old worker, rejects the input or answers with a v1
+  acceptance — both end in `mode_unavailable` at R (12).
+- **W persists the accepted v2 body with the task** (the task store's `task` member), for the task's life and
+  in the same durability as the acceptance. The model is given what it is given today — ids and descriptions
+  [WW-3's model-input rule is unchanged]; the targets are used by the executor's validation only.
+- **R produces it in the hire flow**, from the same `HireApi.target` values it will later plan each call with
+  (`agents/requester/src/hire.ts:76-80`), so the accepted target and the target of the order R builds for that
+  API id cannot differ for an honest R; R checks both digests in the acceptance before any quote.
+- **What this discloses, and to whom.** The worker learns, at acceptance, the Provider host and path of every
+  API the task may use — before any call and whether or not a call is made. It must: it is the party that
+  connects. (In the other modes it learns none of them.) Stated in the texts (11.1 line 5, 11.3).
+- Vectors (with the protocol module): the canonical JSON and both digests of a two-API body; `targets sha256`
+  independent of the order of `apis`; each strict-parser refusal (extra key at each level, wrong constant,
+  duplicate id, a host or path the order grammar refuses, a v1 body); the acceptance v2 text with the three
+  added lines; a body differing in one target byte → another `task sha256` and another `targets sha256`.
 
 ## 4. Execution grant: R's side [WG-1, WG-6, WR-2]
 
@@ -744,10 +803,12 @@ In this order; each failure is its fixed refusal of 3.5; nothing is launched or 
 7. The grant's expiry and `deadlines.credentialExpiresAt` are at least `T_admit` away (section 2).
 8. `finalOrderB64` is canonical (`canonicalFinalOrder(…, "exact")`, `packages/protocol/src/witness.ts:1242`); its
    sha256 equals `grant.finalOrderSha256`; the order's `order_id` equals `grant.orderId`.
-9. **Target** [WT-4]: the order's host, port, path and method equal `target`; `target` equals the API the brain
-   asked for at this seq, as described in the task R sent at acceptance (host and path); the method is GET, the
-   port 443. A hand-over whose order or `target` names another host or path is `target_mismatch` — a requester
-   cannot use a hire to make W call something the task did not name.
+9. **Target** [WT-4] (corrected in revision 5): W looks up, in **the task body it accepted and persisted**
+   (3.6), the target of the API id the brain asked for at this seq. The order's host and path must be byte-equal
+   to that accepted target's, and its scheme, port and method the constants (https, 443, GET). The hand-over's
+   `target` must equal the same accepted target as well, but it is **never the basis of the check**: an order
+   and a `target` that agree with each other and not with the accepted target are `target_mismatch`. A requester
+   cannot use a hire to make W call something W did not accept for that API id.
 10. The binary's sha256 equals the committed pin (hashed now, not at start) → `binary_pin`.
 
 Then the reservation is consumed and the execution record published (7.3 step 1), as one step. W cannot check the
@@ -1018,7 +1079,8 @@ Verifier or front can obtain the response body." The state is a constant of the 
    this machine does not run the call. SubEtha's Verifier sees the request (request line, Host and the payment
    header), the status line and the receipt header. {BODY}"
 5. "The worker receives the single-use payment header for this one call and reads the response before this
-   requester does. Whoever operates the worker, and its model provider if it uses one, can see the response."
+   requester does. Whoever operates the worker, and its model provider if it uses one, can see the response.
+   When it accepts the task, the worker is told the Provider host and path of each API the task may use."
 6. "The worker can fail to make the call, use the payment header outside the verified session, or keep the proof.
    Each such call is paid and not verified, costs at most this call's price, and nothing is refunded; over this
    task that can add up to the whole remaining budget. The session cannot be repeated."
@@ -1046,7 +1108,8 @@ For a call that is verified and not attributed the verdict text is "verified; wo
 ### 11.3 Worker service, witness description, run labels
 
 - Worker MCP instructions when `WORKER_EXECUTOR=1` [WD-4]: "… In worker-executor hires this worker runs the paid
-  call itself: for each such call it holds one single-use payment header, for that call only. It never holds a
+  call itself: it is told the Provider host and path of each API of the task when it accepts, and calls nothing
+  else; for each such call it holds one single-use payment header, for that call only. It never holds a
   funding key or a Router credential. It runs one call at a time; an unused reservation lapses after <n> s; a
   finished proof is kept until ten minutes after the task's deadline and its record for one day after it; a
   call that is interrupted is not run again." (the numbers are those of `WORKER_EXECUTOR_BOUNDS_V1`). With `0`:
@@ -1090,19 +1153,19 @@ SIGKILL placed by a test hook **between two named durable steps**, not at an arb
 
 | Id | Test | Requirements | Kind |
 |---|---|---|---|
-| WET-1 | Protocol vectors of 3.2–3.5 (texts, encodings, views, cross-domain refusals, acceptance v2, statement, answer v2); one mutation vector per bound field and the cross-origin replay vectors; the worker-tool table of 3.5 row by row (reservation replay, each refusal code, `execution_not_found`, statement present exactly for admitted executions); `responseSha256` over raw bytes; both response-size limits; the committed session vectors unchanged | WG-1…WG-3, WF-6, WW-1, WW-6, WR-5 | double |
+| WET-1 | Protocol vectors of 3.2–3.5 (texts, encodings, views, cross-domain refusals, acceptance v2, statement, answer v2); one mutation vector per bound field and the cross-origin replay vectors; the worker-tool table of 3.5 row by row (reservation replay, each refusal code, `execution_not_found`, statement present exactly for admitted executions); `responseSha256` over raw bytes; both response-size limits; **the task body v2 vectors of 3.6** (both digests, order independence of `targets sha256`, each strict refusal, v1 and v2 never read as each other); the committed session vectors unchanged | WG-1…WG-3, WF-6, WW-1, WW-6, WR-5 | double |
 | WET-2 | Registration: every refusal of 3.3 with zero accepts, zero capacity, no claim; creation then identical replay before attach, while attached, after the end, after expiry → the same registration, current status, nothing renewed; a different grant → `grant_exists`; **the view for every winner**: grantee attach, payer attach after registration, witness execution after registration, a grantee claim that failed before the dial (no `attachedAtMs`), a grant expiring after a claim; **the post-dial / pre-`101` boundary, for a grantee winner and for a payer winner each**: (i) the gateway process killed after the durable `attached` record and before the `101` is written, (ii) the client closing its socket while the dial is in progress, (iii) the client sending a byte before the `101` — the view then shows `claimed` on the right path, `attachedAtMs` present exactly when the dial had succeeded (i, and ii when the dial completed), a failed end, and never claims a `101`; an unreadable registration or session store → `503`/`500` as B1, never `grant_not_found` — each exactly the row of 3.3, and the v1 view on the old path unchanged in each; a retrieval never re-arms anything; **a grantee cannot read**: both paths without Router credentials, and with a grantee signature in their place → `401`; markers of the grant signature, the token and the owner key in no registration record, session record, error body or gateway log, across registration, attach, every refusal and a restart | WG-4…WG-6, WF-4, WT-2, WT-10, WA-3 | double |
 | WET-3 | Grantee admission: valid grant by another key; grantee key without registration; expired grant; a grantee of another purchase; a second attach; payer attach racing grantee attach; payer registers two grants; payer attaches after granting; execution racing either → at most one accept in total per purchase. The carry-over behaviours of B1 on the grant path (shared front tests): an early byte cancels the attach; a close during the dial cancels it; retained buffering ends the session above 256 KiB per direction; the session record with the three grantee fields survives recovery and a record with one or two of them is unreadable (fail closed). **Indistinguishability**: the complete responses (status, headers, body) are compared byte for byte across — unknown purchase; purchase without registration; registration with another digest; right digest signed by another key; request expiry after the grant's — each of them for a fresh purchase, a purchase with a session in progress, a completed purchase, and after a gateway restart: all identical `404 grant_not_registered`, with zero Router facts reads and zero record reads (counters). Only the registered grantee's signature gets a state-dependent code, and never a view. **S's executor and prover are never started on the grantee path** (spawn counter zero) | WF-1…WF-4, WO-1, WT-1, WT-3, WA-3 | double |
 | WET-4 | Gateway restart between registration and attach → the authenticated grantee gets `final_order_unavailable`, W ends `failed`, R records not verified and sends **no** second registration; the in-memory credentials are gone after each terminal path of 5.1 step 12 (heap marker check) and are never used for another purchase; storage failures of the registration record as RE RT-29 | WG-4, WM-2, 5.1, 5.2 | double, kill |
 | WET-5 | Limits: registrations and grantee sessions held to their deadlines never exceed the pools (address, grantee key, payer, total); **each row of 5.4 by its published number**: the value read from `GET /v1/witness` is the value at which the next request is refused; several principals and addresses registering for one grantee key hit that key's rate and open-registration limits; unauthenticated requests naming a grantee or a payer charge only their address (the key's and the payer's budgets untouched); open registrations released at claim and at expiry; capacity back to full after every exit | WF-5, WT-8, WA-6 | double |
 | WET-6 | Stages and pause: `0` / `restricted` (payer listed or not) / `1`; `withdraw` (purchases already made still register and attach; description withdrawn) and `pause` (new refused; attach in progress continues; drain-complete counts grantee work). **Worker side (7.5)**: with the pause file — no v2 acceptance, no new reservation, an already granted reservation's hand-over still runs to its end, the drain line appears exactly when nothing is live; hard switch — in-flight call failed and cleaned, replays and state reads still answered, `executor_off` for new work | WO-2, WO-4, WF-7 | double |
-| WET-7 | Worker validation: each check of 7.2 violated → its refusal, the binary never started (counter), no connection opened, no record and no statement made. **Hostile target substitution** by a requester holding a valid hire: an order for another host; for another path on the task's host; `target` differing from the order; an order for an API the brain did not ask for at this seq → `target_mismatch`. **Outbound restriction**: a grant naming a witness origin outside the allow-list or other than the acceptance's; a witness double answering the attach with a `3xx` to another host → no second connection (socket counter). **Startup**: the service with a forbidden credential variable set and `WORKER_EXECUTOR=1` refuses to start | WW-2, WW-3, WW-4, WT-4, WS-4 | double |
+| WET-7 | Worker validation: each check of 7.2 violated → its refusal, the binary never started (counter), no connection opened, no record and no statement made. **Hostile target substitution** by a requester holding a valid hire: an order for another host; for another path on the task's host; `target` differing from the order; an order for an API the brain did not ask for at this seq; **an order and a hand-over `target` that agree with each other and name a host or path other than the one accepted for that API id** (the substitution of both together) → `target_mismatch` in every case, decided against the accepted task body the worker persisted, also after a worker restart. **Outbound restriction**: a grant naming a witness origin outside the allow-list or other than the acceptance's; a witness double answering the attach with a `3xx` to another host → no second connection (socket counter). **Startup**: the service with a forbidden credential variable set and `WORKER_EXECUTOR=1` refuses to start | WW-2, WW-3, WW-4, WT-4, WS-4 | double |
 | WET-8 | Reservation and replay boundaries (WA-5's list): two hires competing; hand-over accepted just before expiry and replayed after it during the proof; first hand-over after expiry; replay after the record-retention period; replay after restart; never collected → bundle removed at its bound. **Replay after progress**: identical `execute_call` after `supply_result` moved the brain to the next seq; after the task completed; after the task ended; after a worker restart; with the grant long expired → the retained state each time, nothing launched; a different hand-over → `handover_conflict`. **Reservation**: repeated `reserve_execution` returns the same id and expiry; after expiry `reservation_expired`; **requester side**: a delayed quote leaves less than `MIN_RESERVATION_REMAINING_MS` → refused before signing; a delayed registration leaves less than `T_handover` → nothing handed over (W receives no `execute_call`). **Storage** (on a real size-capped filesystem: a tmpfs on Linux, a size-limited disk image on macOS): startup with the run root on the data directory's filesystem, on an uncapped one, on one larger than the bound, missing, unlistable → the executor not enabled, no v2 acceptance, the named reason. **Contents are judged by reconciliation, not by the filesystem check**: (a) *recoverable crash residue* — the directory of a record with `cleanup: "pending"`, its group gone — on a correctly capped run root → removed, readiness reached, the executor enabled; (b) the same residue on a run root that fails its cap check → still removed, the executor off for the cap reason only; (c) *unexpected contents* — a directory no record names, a stray file, a directory named by two records → nothing deleted, quarantine, the executor off until resolved; (d) residue with the run root unlistable → cleanup stays outstanding, retried at the next start; a fake executor that writes without pause, faster than the poll → its write fails at the filesystem's size and the call ends `failed{storage}`, **the filesystem's usage never above its size** (the claim tested is the filesystem's cap, not the poll); a slower writer is stopped by the poll at 90%; a fake executor writing one large file outside the run root is stopped by the per-file limit; `gated-supervise.mjs` without `--fsize-kib` produces the command line and behaviour of C1's tests unchanged; the data directory: a reservation refused when `used + CALL_DATA_RESERVE` would exceed the budget, with temporary files and quarantine records counted, usage sampled during bundle publication and record updates never above `EXEC_DIR_BYTES_MAX`; an oversized bundle refused before any write. The override: no storage maximum in the description; start refused with a non-loopback listener or a non-loopback witness origin. **Retention** (fake clock): at `bundleRetainUntilMs` + 1 ms the state is answered without `bundle` and at `recordRetainUntilMs` + 1 ms every tool answers as 3.5's expiry rows say — **before the collector has run** (collector paused) and after; the files are gone within `DELETION_GRACE_MS`; an expiry that passes while the service is down; `execute_call` after expiry never reaches first admission; a seq cannot be reserved again after its record was collected; the record limit | WW-8, WW-9, WW-10, WR-6, WA-5 | double, real processes |
 | WET-9 | Worker crash at each state of 7.4 (real SIGKILL of the worker service): the table's outcome; no second session; **no proof started after a restart** (prover spawn counter); no process of the dead instance alive; run directory gone. Kill points, each its own case: after the record `admitted` and before the run directory; after `attach_sent`; during the session; after `session_done`; during the proof; **after the bundle's rename and before `bundle_ready`**; **after `bundle_ready` and before the run directory's removal**; **after a `failed` record and before removal**; after removal and before `cleanup: "done"`. **All kill points are run on the required size-capped run root** (tmpfs on Linux, a size-limited disk image on macOS), with the filesystem checks passing: the restart must clean the residue and reach readiness — the executor enabled again and a new reservation granted — not merely avoid harm. The same kill points with `WORKER_EXECUTOR=0` set for the restart (the hard switch during an execution): the residue is cleaned all the same, the executor stays off. After each restart: no order file and no session plaintext anywhere under the worker's directories (marker search), only bundle, statement and record retained. Ambiguous identity and an unowned run directory → `cleanup: "unconfirmed"`, nothing deleted, `executor_off`. **Containment before collection**: an `"unconfirmed"` execution taken past `bundleRetainUntilMs` and `recordRetainUntilMs` (fake clock), with collector passes and a restart in between → requester access ended, but the run directory, its files, the supervisor identities and a quarantine record are all still there and counted in `used`; the executor still off; `executor-resolve` with the group really gone completes cleanup and re-enables; with it still alive changes nothing. **The slot**: a fake executor whose group outlives the terminal publication → `bundle_ready` / `failed` is answered, yet a reservation for another call is refused until the group is confirmed gone and the directory removed. **Startup order**: a second instance does not start; no tool is served and no file is collected before reconciliation has finished (hook between the steps) | WW-5, WW-7, WW-9, WS-3 | kill |
 | WET-10 | Markers: the credential's marker in no model input, no log, no file left on the worker; the payload's marker in no log and no retained artifact (it may be in the model input); the same searches after each kill point of WET-9; run directory `0700`, order file and records `0600` | WW-3, WW-7, WS-1, WS-2, WA-1 | double + real binary |
 | WET-11 | The case table of WA-2: both predicates per case, including statement cases, grant-view cases, a grant naming an unpinned key, and collusion (no text says more than "the key"). Grant-view cases, each "verified; not attributed" with its reason: path `payer`; path `witness-executor`; path `grantee` with another `grantSha256`; another `attachedBy`; no `attachedAtMs` (failed before the dial); and the positive boundary — a grantee claim with `attachedAtMs` and a failed end (`interrupted`, `peer_closed`) **satisfies the attachment predicate**, so a call with a verified bundle and a valid statement is attributed, and the report's wording says "authenticated and connected", never "opened the session" or "received"; a view from another origin; unreadable. Not-verified cases (wrong, missing, foreign bundle; wrong Router digest or status; failed proof; failed decryption) are never attributed. **Audit**: each saved file removed or altered in turn (grant text, signature, view, statement, bundle byte) fails the predicate it belongs to | WM-6, WR-3, WR-4, WR-7, WD-3, WT-5, WT-6, WA-2 | double |
 | WET-12 | R crash at each boundary (before the grant; after it; after registration; after the hand-over latch; while collecting; before verify): resume as section 10; no second purchase, grant, or attach by R; an unknown attach outcome is recorded `attach_outcome_unknown` until a view resolves it. **Money, with the mode on** (the existing budget and policy tests re-run through this transport): a quote over the per-call maximum, another recipient, another asset, a target outside the mandate → refused before signing exactly as in the other modes; the ledger reserves before signing; every paid-not-verified outcome of section 10 charges that call once; **a worker that fails every call** exhausts at most the mandate's budget and the task ends there — the sum of charges never exceeds it, no call is repeated, nothing is refunded | WR-1, WR-2, WM-4, WT-7 | kill + double |
-| WET-13 | No downgrade and old workers: a new worker with `WORKER_EXECUTOR=0`; **a worker service built from `deac26f`**; a witness without the mode; no reservation → refused before any quote; nothing run in another mode; the old worker then completes a hire in an existing mode; the witness's description withdrawn between hire and call → `mode_unavailable` from `reserve`, nothing asked of W, nothing quoted | WC-2, WC-3, WW-1, WR-8, WT-9, WA-4 | double + the real old worker |
+| WET-13 | No downgrade and old workers: a new worker with `WORKER_EXECUTOR=0`; **a worker service built from `deac26f`**; a witness without the mode; no reservation → refused before any quote; nothing run in another mode; the old worker then completes a hire in an existing mode; the old worker given a v2 task body (it rejects the input, or answers v1: both `mode_unavailable`); an acceptance whose `task sha256` or `targets sha256` differs from R's own → refused before any quote; the witness's description withdrawn between hire and call → `mode_unavailable` from `reserve`, nothing asked of W, nothing quoted | WC-2, WC-3, WW-1, WR-8, WT-9, WA-4 | double + the real old worker |
 | WET-14 | Disclosures: the lines of 11.1 before signing; `{BODY}` in each of the three states in **every** text that speaks of body privacy — this mode's lines, non-claims and witness description, the worker's description, **the requester-executor mode's revised texts** (its pre-signing lines, non-claims and witness description), the README and toolkit README, and the label of every cited run (evidence files are scanned); "verified; worker not attributed" wording; forbidden phrases; the worker's instructions by `WORKER_EXECUTOR`, with the published bounds | WD-1…WD-7 | double |
 | WET-15 | With the mode off: the whole existing suite; requester-executor clients parse every session view, including one of a grantee-attached purchase read on the old path | WF-6, WA-7 | double |
 | WET-16 | Local end to end with the real binary on the worker side, the real front, the real worker service and a real local Router: verified and attributed; W's raw response bytes equal R's `response.bin` (`responseSha256`); **maximum-size bundle** (padded to 256 KiB by a fixture response) returned through `execution_state` **and** through a replayed `execute_call`, through the real MCP framing, the client parser and the reverse proxy configuration of the deployment (Caddy with the worker's route); the timestamps of WX-2b | WA-1, WR-5, WX-2b | local real |
@@ -1146,7 +1209,7 @@ run in this mode (WA-10b) comes after WA-8.
 **Reused:** the child runner's flow (`agents/requester/src/child-runner.ts`): R hires W2 by ENS under a child
 mandate and runs W2's calls through `planCall` with the child home's transport. **Changes:** the child home's
 transport is a `WorkerExecutorTransport` bound to **W2's** MCP connection and W2's pinned address, so
-reservation, grant, hand-over and collection all go to W2; `mode.json` is inherited (already so); W2's acceptance
+reservation, grant, hand-over and collection all go to W2; `mode.json` is inherited (already so); the child's task body is v2 with the child APIs' targets (3.6); W2's acceptance
 must be v2 — a child whose acceptance is not is ended `child_unresolved`-like with a new reason
 `child_mode_unavailable`, before anything is paid, and supplied to W1 as today's child result; W1's deadline
 extension while a child runs is unchanged; the delegated terms gain nothing. W1 receives only the child result
@@ -1364,6 +1427,12 @@ be established (for example the source analysis cannot be completed). Absence of
 
 ## 16. Files, for task splitting
 
+**Superseded where they differ by [`worker-executor-tasks.md`](worker-executor-tasks.md)** (revision 5): that
+document is the authority on which task owns which file and when it may start. In particular the blanket
+sentence below ("start after … are merged") is replaced there by per-file ordering with an early first wave on
+files no requester-executor task owns, and the new protocol pieces live in `execution-grant.ts` rather than in
+`witness.ts` / `types.ts`. What follows is kept as the design's own map of parts to files.
+
 Worker-executor tasks start after the requester-executor tasks **A1, B1, B2, B4, C1, C2 and C3** are merged (A1:
 the protocol file this increment adds to; B1/B2: the front and stores it extends; B4: the deployment files; C1:
 the supervisor and forwarder it reuses; C2/C3: the requester files it edits). The files below that those tasks,
@@ -1436,6 +1505,25 @@ shows which). The provider's behaviour for a credential presented outside the se
 verified in the requirements and in the RE design.
 
 ## 18. Revisions 2 and 3: what changed, the requirement sentences affected, coverage
+
+### 18.4 Revision 5: the complete list of changes since the approved revision 4 (`5014229`)
+
+One correction — the accepted task binds each API's target — and one cross-reference. Nothing else was changed.
+
+| Place | Change |
+|---|---|
+| Status line | States that revision 4 is the approved one and revision 5 awaits re-confirmation |
+| 3.5, "Acceptance v2" | The acceptance has three added lines, not two: `targets sha256` is new; its `task sha256` line is the digest of the v2 task body; R additionally requires both digests to equal its own |
+| **3.6 (new)** | Task body v2 for worker-executor hires only: shape, strict parser, canonical text, the two digests, `accept_task`'s input, persistence by W, production by R, the disclosure consequence, vectors |
+| 7.2 step 9 | The order is compared with the **accepted** target of the brain's requested API id; the hand-over's `target` is never the basis of the check |
+| 11.1 line 5; 11.3 worker instructions | One sentence each: the worker is told the Provider host and path of each API of the task at acceptance |
+| 13, WET-1, WET-7, WET-13 | Vectors of 3.6; substitution of order and `target` together; an old worker given a v2 body |
+| 14.2 | A sub-worker's task body is v2 as well (S3) |
+| 16, first paragraph | The tasks document supersedes this section's ordering where they differ |
+| 3.6, the type's name (after tasks review 2) | **A naming edit only**: the target type is called `AcceptedApiTarget`, because `ApiTarget` already exists in `packages/protocol/src/types.ts`. No field, rule or text changed |
+
+Not changed: v1 `TaskBody`, the v1 acceptance, the other two modes, the grant, the witness, the wire contract of
+3.1–3.4, the tool shapes of 3.5 (`ExecuteCallInput.target` stays), storage, recovery, thresholds, experiments.
 
 ### 18.0 Review 2, finding by finding (revision 3)
 

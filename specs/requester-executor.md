@@ -13,6 +13,7 @@ enabled.
 | 2. Design | [`requester-executor-design.md`](requester-executor-design.md) | Draft; its review opens when phase 1 has passed |
 | 3. Tasks | [`requester-executor-tasks.md`](requester-executor-tasks.md) | Draft; its review opens when phase 2 has passed |
 | 4. Execution | (the tasks document's execution record) | Not started |
+| Next increment, phase 3 | [`worker-executor-tasks.md`](worker-executor-tasks.md) — tasks of worker-executor mode, run alongside this increment's tasks (task ids prefixed `W`; shared files ordered after their owners here) | Draft, open for its independent review |
 | Next increment, phase 2 | [`worker-executor-design.md`](worker-executor-design.md) — design of worker-executor mode (S1 in full; S2, S3 in outline; experiments WX-1…WX-4) | Draft, open for its independent review; approval needs recorded passes of WX-1 and WX-2 |
 | Next increment, phase 1 | [`worker-executor-requirements.md`](worker-executor-requirements.md) — the hired worker runs the session and the proof (worker-executor mode), built on this increment | Draft requirements, open for their independent review |
 
