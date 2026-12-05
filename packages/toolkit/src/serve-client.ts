@@ -12,6 +12,18 @@ import type { Result } from "../../../agents/requester-mcp/src/core.js";
 import type { ToolkitCore } from "../../../agents/requester-mcp/src/tools.js";
 
 export const SOCKET_FILE = "serve.sock";
+
+/**
+ * A Unix domain socket's path has a small fixed limit (the kernel's `sun_path`: 104 bytes on macOS and the BSDs, 108
+ * on Linux). The socket lives in the data directory, so a long data directory path cannot hold one. This is only an
+ * explanation for a socket that could NOT be opened: it never refuses a path beforehand (the exact boundary depends
+ * on the system). Returns what to tell the user when the path is long enough to be the likely reason, else
+ * `undefined`.
+ */
+export function socketPathProblem(socketPath: string): string | undefined {
+  const bytes = Buffer.byteLength(socketPath);
+  return bytes < 104 ? undefined : `the data directory path is probably too long for the service's local socket (${socketPath} is ${bytes} bytes; local socket paths are limited to about 104 bytes on macOS and 108 on Linux): choose a shorter data directory (--data-dir, or POC_DATA_DIR)`;
+}
 /** One request or answer line at most (a task status or a result is far smaller). */
 export const MAX_LINE_BYTES = 4 * 1024 * 1024;
 /** The longest a request may take: task_status waits up to 50 s. */
