@@ -24,7 +24,7 @@ import { HireBudget, type OpenResult } from "../../../agents/requester-mcp/src/b
 import { callSecretsOf, containsSecret, RequesterCore, type DelegatedOption, type Result } from "../../../agents/requester-mcp/src/core.js";
 import { privateDir } from "../../runtime/src/fsutil.js";
 import { tasksDir } from "./config.js";
-import { prepareRequester } from "./mcp.js";
+import { prepareRequester, type NewWorkGate } from "./mcp.js";
 import { TOOLKIT_VERSION } from "./pins.js";
 import { MAX_LINE_BYTES, socketPathOf, socketPathProblem } from "./serve-client.js";
 
@@ -95,6 +95,8 @@ export interface ServeOptions {
   readonly dataDir: string;
   readonly core: RequesterCore;
   readonly resolve?: EnsResolutionPort;
+  /** `prepareRequester`'s gate for new work (absent: new work is not gated, as in tests that build their own core). */
+  readonly newWork?: NewWorkGate;
   readonly log: ServeLog;
 }
 
@@ -106,8 +108,16 @@ export interface ServeHandle {
   stop(): Promise<void>;
 }
 
+const NEW_WORK_OPS: ReadonlySet<string> = new Set(["list_providers", "create_mandate", "hire_worker", "submit"]);
+
 /** The requests the socket answers. Every answer is the core's guarded `Result`. */
-export async function answer(core: RequesterCore, resolve: EnsResolutionPort | undefined, op: string, args: Record<string, unknown>): Promise<Result<unknown>> {
+export async function answer(core: RequesterCore, resolve: EnsResolutionPort | undefined, op: string, args: Record<string, unknown>, newWork?: NewWorkGate): Promise<Result<unknown>> {
+  // New work needs the witness catalogue; while it is not known it is refused here, and everything about existing
+  // tasks is answered as always.
+  if (newWork !== undefined && NEW_WORK_OPS.has(op)) {
+    const ready = await newWork.ready();
+    if (!ready.ok) return core.guarded<unknown>(ready);
+  }
   switch (op) {
     case "ping":
       return { ok: true, value: { service: "poc-serve", version: TOOLKIT_VERSION } };
@@ -177,7 +187,7 @@ export async function startServe(options: ServeOptions): Promise<ServeHandle> {
         void (async () => {
           let result: Result<unknown>;
           try {
-            result = stopping && op !== "ping" && op !== "task_status" && op !== "get_result" ? { ok: false, error: "stopping", detail: "The requester service is stopping." } : await answer(core, options.resolve, op, args);
+            result = stopping && op !== "ping" && op !== "task_status" && op !== "get_result" ? { ok: false, error: "stopping", detail: "The requester service is stopping." } : await answer(core, options.resolve, op, args, options.newWork);
           } catch {
             result = { ok: false, error: "requester_error", detail: "The requester service could not answer this request." };
           }
@@ -248,7 +258,7 @@ export async function runServe(dataDir: string, env: Readonly<Record<string, str
   if (seam === undefined) log.write("ENS is not configured: hires by ENS name (and their resumption) are refused until it is");
   let handle: ServeHandle;
   try {
-    handle = await startServe({ dataDir, core, log, ...(prepared.resolve === undefined ? {} : { resolve: prepared.resolve }) });
+    handle = await startServe({ dataDir, core, log, newWork: prepared.newWork, ...(prepared.resolve === undefined ? {} : { resolve: prepared.resolve }) });
   } catch (error) {
     opened.budget.close();
     const code = typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string" ? ` (${(error as { code: string }).code})` : "";

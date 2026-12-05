@@ -2,33 +2,72 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 
 import { ensHireSeam, ensResolutionFromEnv, type EnsHireSeam, type EnsResolutionPort, type EnsSeamDeps } from "../../../agents/requester/src/hire-ens.js";
 import { routerFromAccess } from "../../../agents/requester/src/router.js";
-import type { RequesterTransport } from "../../../agents/requester/src/transport-local.js";
-import { WitnessTransport } from "../../../agents/requester/src/transport-witness.js";
 import { ceilingFromEnv, HireBudget } from "../../../agents/requester-mcp/src/budget.js";
-import { RequesterCore, type CoreDeps } from "../../../agents/requester-mcp/src/core.js";
-import { exitWith, lockMessage, toolkitServerFor } from "../../../agents/requester-mcp/src/tools.js";
-import { ensEnvOf, readConfig, readFundingKey, readRouterAccess, privateFileTrouble, tasksDir, type PocConfig } from "./config.js";
+import { RequesterCore, type CoreDeps, type Provider, type Result } from "../../../agents/requester-mcp/src/core.js";
+import { exitWith, lockMessage, toolkitServerFor, type ToolkitCore } from "../../../agents/requester-mcp/src/tools.js";
+import { ensEnvOf, executionModeOf, readConfig, readFundingKey, readRouterAccess, privateFileTrouble, tasksDir, type PocConfig } from "./config.js";
 import { platformRefusal, trustedLab } from "./delivery.js";
+import { MODE_DETAIL_TEXT, modeDecision, transportForHome, type ModeDeps } from "./mode.js";
 import { DEFAULT_CEILINGS, INBOUND, TOOLKIT_VERSION } from "./pins.js";
 import { connectDaemon, DaemonCore } from "./serve-client.js";
-import { fetchWitnessDescription, providersOfCatalogue } from "./witness-client.js";
+import { fetchWitnessDescription, providersOfCatalogue, type ModeAdvertisement } from "./witness-client.js";
 
 /** Everything a requester core needs except the data directory it owns. */
 export interface PreparedRequester {
   readonly config: PocConfig;
   readonly deps: Omit<CoreDeps, "budget" | "baseDir">;
   readonly resolve?: EnsResolutionPort;
+  /** Whether new work (listing the paid APIs, a mandate, a hire) can be taken now. Existing tasks never ask it. */
+  readonly newWork: NewWorkGate;
   readonly summary: string;
+}
+
+/** How long a usable description answers the gate before it is read again (new hires and paid calls), ms. */
+export const DESCRIPTION_FRESH_MS = 30_000;
+/** After a failed read the refusal is repeated without asking the witness: 2 s, doubling per failure, at most 30 s. */
+export const DESCRIPTION_RETRY_MIN_MS = 2_000;
+export const DESCRIPTION_RETRY_MAX_MS = 30_000;
+
+/** The refusal of new work while the witness catalogue is not known. */
+export const NEW_WORK_REFUSED = "witness_description_unavailable";
+export function newWorkRefusal(reason: string): string {
+  return `${reason}. New hires are refused until the witness description can be read and used; tasks that already exist are still recovered, verified and audited.`;
+}
+
+export interface NewWorkGate {
+  /** Reads the description again when the catalogue is not known yet. Never throws. */
+  ready(): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: typeof NEW_WORK_REFUSED; readonly detail: string }>;
+}
+
+/**
+ * The requester core as the tools see it, with new work behind the gate: `list_providers`, `create_mandate` and
+ * `hire_worker` are refused with `witness_description_unavailable` while the catalogue is not known; everything
+ * about existing tasks (status, result, audit) goes straight to the core.
+ */
+export function gatedCore(core: RequesterCore, gate: NewWorkGate): ToolkitCore {
+  const through = async <T>(work: () => Result<T> | Promise<Result<T>>): Promise<Result<T>> => {
+    const ready = await gate.ready();
+    return ready.ok ? work() : core.guarded<T>(ready);
+  };
+  return {
+    listProviders: () => through<unknown>(() => core.listProviders()),
+    createMandate: (input) => through<unknown>(() => core.createMandate(input)),
+    hireEns: (input) => through<unknown>(() => core.hireEns(input)),
+    waitStatus: (taskId, waitSeconds) => core.waitStatus(taskId, waitSeconds),
+    getResult: (taskId) => core.getResult(taskId),
+    auditTask: (taskId) => core.auditTask(taskId),
+    guarded: (result) => core.guarded(result),
+  };
 }
 
 /**
  * The checks and wiring shared by `poc mcp` and `poc serve`: the configuration written by `poc setup`, re-checked
  * against what setup trusted (the witness describes itself with the same origin and Router recipient, the delivery
  * binary has the same sha256, the key and access files are still private), the ceilings, the witness catalogue, the
- * Router client (the key is read from its file at signing time only), the witness transport and the ENS seam.
- * `die` never returns.
+ * Router client (the key is read from its file at signing time only), the transport of each task's execution mode
+ * (`transportForHome`), the mode of new tasks (`modeFor`) and the ENS seam. `die` never returns.
  */
-export async function prepareRequester(dataDir: string, env: Readonly<Record<string, string | undefined>>, die: (reason: string) => never, options: { readonly log?: (line: string) => void } = {}): Promise<PreparedRequester> {
+export async function prepareRequester(dataDir: string, env: Readonly<Record<string, string | undefined>>, die: (reason: string) => never, options: { readonly log?: (line: string) => void; readonly fetch?: typeof fetch; readonly now?: () => number; readonly mode?: Pick<ModeDeps, "srsPin" | "deliveryPins" | "platform" | "now" | "request"> } = {}): Promise<PreparedRequester> {
   const refusal = platformRefusal();
   if (refusal !== undefined) return die(refusal);
   const config = readConfig(dataDir);
@@ -45,11 +84,74 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
   const maxPerCall = ceilingFromEnv("REQUESTER_MAX_PER_CALL_ATOMIC", env["REQUESTER_MAX_PER_CALL_ATOMIC"], DEFAULT_CEILINGS.maxPerCallAtomic);
   if (!maxPerCall.ok) return die(maxPerCall.reason);
 
-  const described = await fetchWitnessDescription(config.witnessOrigin);
-  if (!described.ok) return die(`could not read the witness description (${described.reason})`);
-  if (described.value.routerRecipient !== config.witness.routerRecipient) return die("the witness's Router recipient differs from the one trusted at setup; nothing is served. Run poc setup again to review it.");
-  const catalogue = providersOfCatalogue(described.value, maxPerCall.value);
-  if (!catalogue.ok) return die(`the witness catalogue cannot be used (${catalogue.reason})`);
+  // The witness description gives what NEW work needs: the catalogue of paid APIs, checked against the Router
+  // recipient trusted at setup. Tasks that already exist need none of it (their mandate, their mode and their call
+  // records are on disk, and payments are pinned to the configured recipient), so a description that cannot be read
+  // or used does not stop the start: existing tasks are recovered, verified and audited (requirement C-2), and new
+  // hires are refused until a later read succeeds. A readable description that names ANOTHER Router recipient is
+  // not unavailability: nothing is served, as before.
+  const say = options.log ?? ((line: string): void => void process.stderr.write(`${line}\n`));
+  const providers: Provider[] = [];
+  let leftOut = 0;
+  let lastAdvertisement: ModeAdvertisement | undefined;
+  type Load = { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly recipientChanged?: true };
+  const load = async (): Promise<Load> => {
+    const described = await fetchWitnessDescription(config.witnessOrigin, options.fetch);
+    if (!described.ok) return { ok: false, reason: `the witness description cannot be read (${described.reason})` };
+    if (described.value.routerRecipient !== config.witness.routerRecipient) return { ok: false, recipientChanged: true, reason: "the witness's Router recipient differs from the one trusted at setup; run poc setup again to review it" };
+    lastAdvertisement = described.value.executionModes;
+    const catalogue = providersOfCatalogue(described.value, maxPerCall.value);
+    if (!catalogue.ok) return { ok: false, reason: `the witness catalogue cannot be used (${catalogue.reason})` };
+    // The core reads this array at every use: filling it is what makes the paid APIs known to it.
+    providers.splice(0, providers.length, ...catalogue.providers);
+    leftOut = catalogue.leftOut.length;
+    return { ok: true };
+  };
+  const clock = options.now ?? Date.now;
+  const first = await load();
+  if (!first.ok && first.recipientChanged === true) return die("the witness's Router recipient differs from the one trusted at setup; nothing is served. Run poc setup again to review it.");
+  // ONE gate for everything that could lead to a new purchase: new hires (the tools) and every paid call's `reserve`
+  // (the transports, also of resumed tasks and of sub-workers). Its answer is the last read of the description — it
+  // was readable, its catalogue usable, its Router recipient the trusted one — and is never a snapshot kept for
+  // good: a good answer is used for DESCRIPTION_FRESH_MS, then read again; a refusal is repeated without asking the
+  // witness for a wait that doubles from DESCRIPTION_RETRY_MIN_MS up to DESCRIPTION_RETRY_MAX_MS, then read again.
+  // Overlapping requests share one read. Nothing here needs a restart.
+  let last: Load = first;
+  let readAt = clock();
+  let failures = first.ok ? 0 : 1;
+  let pending: Promise<Load> | undefined;
+  const current = async (): Promise<Load> => {
+    const wait = last.ok ? DESCRIPTION_FRESH_MS : Math.min(DESCRIPTION_RETRY_MAX_MS, DESCRIPTION_RETRY_MIN_MS * 2 ** Math.min(failures - 1, 10));
+    if (clock() - readAt < wait) return last;
+    pending ??= load()
+      .then((result) => {
+        if (result.ok && !last.ok) say(`poc: the witness description is usable again: ${providers.length} paid API(s); new hires and paid calls are accepted`);
+        if (!result.ok && last.ok) say(`poc: ${newWorkRefusal(result.reason)}`);
+        // A catalogue that is no longer vouched for is not offered: the core knows no paid API until a good read.
+        if (!result.ok) providers.splice(0, providers.length);
+        failures = result.ok ? 0 : failures + 1;
+        last = result;
+        readAt = clock();
+        return result;
+      })
+      .finally(() => {
+        pending = undefined;
+      });
+    return pending;
+  };
+  const newWork: NewWorkGate = {
+    async ready() {
+      const now = await current();
+      return now.ok ? { ok: true } : { ok: false, error: NEW_WORK_REFUSED, detail: newWorkRefusal(now.reason) };
+    },
+  };
+  /** The same gate as a transport's pre-quote check: no quote, signature or purchase while it refuses. */
+  const spendGate = async (): Promise<{ ok: true } | { ok: false; reason: typeof NEW_WORK_REFUSED }> => {
+    const now = await current();
+    if (now.ok) return { ok: true };
+    say(`poc: paid call refused before any quote: ${NEW_WORK_REFUSED} (${now.reason}). Nothing was quoted or signed. Calls that were already paid are still recovered, proved and verified.`);
+    return { ok: false, reason: NEW_WORK_REFUSED };
+  };
 
   // The key is read from its file each time something is signed, and dropped after. An inbound offer is signed only
   // when it pays the Router recipient trusted at setup, on Base Sepolia, in test USDC (checked before the key is read).
@@ -57,7 +159,14 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
   const router = routerFromAccess({ baseUrl: config.routerUrl, principalId: access.access.principalId, token: access.access.token }, readKey, { payTo: config.witness.routerRecipient, network: INBOUND.network, asset: INBOUND.asset });
   const signText = (text: string): Promise<string> => router.signPersonal!(text);
 
-  const transportFor = (home: string): RequesterTransport => new WitnessTransport({ home, witnessOrigin: config.witnessOrigin, access: access.access, signText });
+  // The transport of each task is the one of the mode recorded in its home (requester-executor design 7): never the
+  // other one, whatever the witness says now. A refusal for the mode is said on standard error (or in the service log).
+  const transportFor = transportForHome({ ...options.mode, config, access: access.access, signText, log: say, spendGate, ...(options.fetch === undefined ? {} : { fetch: options.fetch }), ...(env["PATH"] === undefined ? {} : { pathEnv: env["PATH"] }) });
+  // New tasks are created in the configured mode. The server starts whatever the witness says about it; what a
+  // requester-executor task will meet right now is only stated.
+  const mode = executionModeOf(config);
+  const offered = modeDecision({ mode, acceptance: config.acceptance === true, payer: config.payerAddress, advertisement: lastAdvertisement });
+  const apis = first.ok ? `${providers.length} paid API(s)${leftOut === 0 ? "" : `, ${leftOut} above the per-call ceiling left out`}` : `no paid APIs yet: ${newWorkRefusal(first.reason)}`;
   // ENS settings are checked before the data directory is taken; an invalid one refuses to start.
   const ens = toolkitEns(config, env, { router, lab: lab.lab, transportFor, requester: config.payerAddress, ...(options.log === undefined ? {} : { log: options.log }) });
   if (!ens.ok) return die(ens.reason);
@@ -66,7 +175,7 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
     deps: {
       router,
       lab: lab.lab,
-      providers: catalogue.providers,
+      providers,
       limits: { maxTotalAtomic: maxTotal.value, maxPerCallAtomic: maxPerCall.value, maxCalls: 6, maxExpiryMinutes: 60 },
       inbound: { network: INBOUND.network, asset: INBOUND.asset },
       trust: "mozilla",
@@ -75,18 +184,20 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
         throw new Error("local workers are not part of the toolkit");
       },
       transportFor,
+      modeFor: () => mode,
       ...(ens.seam === undefined ? {} : { hireEns: ens.seam }),
       secrets: [access.access.token],
       parties: { requester: config.payerAddress, routerInbound: config.witness.routerRecipient },
       ...(config.childNames === undefined ? {} : { childNames: config.childNames }),
     },
     ...(ens.resolve === undefined ? {} : { resolve: ens.resolve }),
-    summary: `witness ${config.witnessOrigin}, payer ${config.payerAddress}, ${catalogue.providers.length} paid API(s)${catalogue.leftOut.length === 0 ? "" : `, ${catalogue.leftOut.length} above the per-call ceiling left out`}, ENS ${ens.seam === undefined ? "not configured" : "on"}`,
+    newWork,
+    summary: `witness ${config.witnessOrigin}, payer ${config.payerAddress}, ${apis}, ENS ${ens.seam === undefined ? "not configured" : "on"}, new tasks in ${mode} mode${offered.ok ? "" : ` (${MODE_DETAIL_TEXT[offered.detail]}: paid calls of such tasks are refused ${offered.reason} until that changes; they are never run in the other mode)`}`,
   };
 }
 
 /**
- * `poc mcp` (requirements P-1): the requester MCP server over stdio, configured for the witness transport. Everything
+ * `poc mcp` (requirements P-1): the requester MCP server over stdio, against the configured witness. Everything
  * comes from `<data dir>/config.json` written by `poc setup`; nothing secret is taken from the command line. Standard
  * output carries the MCP protocol only: every message of this module goes to standard error.
  *
@@ -122,7 +233,7 @@ export async function runMcp(dataDir: string, env: Readonly<Record<string, strin
   const opened = HireBudget.open(baseDir);
   if (!opened.ok) return die(lockMessage(opened, "the toolkit's data directory"));
   const core = new RequesterCore({ ...prepared.deps, budget: opened.budget, baseDir });
-  const server = toolkitServerFor(core, TOOLKIT_VERSION, prepared.resolve === undefined ? {} : { resolve: prepared.resolve });
+  const server = toolkitServerFor(gatedCore(core, prepared.newWork), TOOLKIT_VERSION, prepared.resolve === undefined ? {} : { resolve: prepared.resolve });
   const transport = new StdioServerTransport();
   exitWith(core, transport);
   await server.connect(transport);

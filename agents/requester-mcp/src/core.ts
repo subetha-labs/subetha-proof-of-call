@@ -24,6 +24,7 @@ import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { auditAnyTask } from "../../requester/src/audit-children.js";
 import { isDelegatedVerdict, type TaskVerdictDelegated } from "../../requester/src/child-verdict.js";
 import { BudgetTree, childHomeOf, readHireSeqs, TreeCorruptError } from "../../requester/src/budget-tree.js";
+import { writeTaskModeOnce, type ExecutionMode } from "../../requester/src/child-runner.js";
 import { childPortsOf, type EnsHireSeam } from "../../requester/src/hire-ens.js";
 import { readHire, rootTermsOf, unfinishedHire, type EnsWorker, type HireApi, type HireDelegation } from "../../requester/src/hire.js";
 import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
@@ -90,6 +91,13 @@ export interface CoreDeps {
    */
   readonly transportFor?: (home: string) => RequesterTransport;
   /**
+   * Requester-executor design 7 (E-9): the execution mode of a task created now. When given, it is recorded in the
+   * new task's home as `mode.json` (`{ "version": "subetha-task-mode-v1", "mode": … }`, 0600, fsynced) before the
+   * mandate is written there, and never rewritten; sub-workers' homes copy it. Absent (the local requester server):
+   * no record is written.
+   */
+  readonly modeFor?: () => ExecutionMode;
+  /**
    * Witness design 6.2/6.4: hiring an ENS-named worker (`ensHireSeam` from agents/requester/src/hire-ens.ts: lane W's
    * resolver and pinned transport plugged into `hireWorker`). Absent when no ENS RPC is configured; `hireEns` then
    * answers `ens_worker_not_available` and nothing is committed, started or spent.
@@ -120,6 +128,9 @@ export interface DelegatedOption {
 
 const TASK_RECORD_VERSION = "subetha-requester-task-v1";
 const API_ID = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The mode of a task (`<home>/mode.json`): defined with the mode record in agents/requester/src/child-runner.ts. */
+export type { ExecutionMode };
 
 export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string; readonly detail: string };
 
@@ -397,6 +408,19 @@ export class RequesterCore {
     return `${prefix}-${(this.#deps.newId ?? (() => randomBytes(6).toString("hex")))()}`;
   }
 
+  /**
+   * Records the new task's execution mode in its home (E-9), before the mandate exists there: a home that has a
+   * mandate has its mode. Throws when the record cannot be written or is not the mode asked for (the task is then
+   * not created). Without a `modeFor` dependency nothing is written.
+   */
+  #recordMode(home: string): void {
+    const modeFor = this.#deps.modeFor;
+    if (modeFor === undefined) return;
+    const mode = modeFor();
+    const recorded = writeTaskModeOnce(home, mode);
+    if (recorded.state !== "recorded" || recorded.mode !== mode) throw new Error("the task's execution mode could not be recorded");
+  }
+
   /** Why nothing can be hired right now, if so. */
   #hiringOff(): { readonly ok: false; readonly error: string; readonly detail: string } | undefined {
     const off = (error: string, detail: string): { readonly ok: false; readonly error: string; readonly detail: string } => ({ ok: false, error, detail });
@@ -509,6 +533,7 @@ export class RequesterCore {
     try {
       const dir = privateDir(path.join(this.#deps.baseDir, id));
       dirs = { home: privateDir(path.join(dir, "requester-home")), handoffDir: privateDir(path.join(dir, "handoff")), workDir: privateDir(path.join(dir, "worker-home")), reportFile: path.join(dir, "report.html") };
+      this.#recordMode(dirs.home);
       writePrivateJson(path.join(dirs.home, "mandate.json"), parsed.value);
       appendLedger(path.join(dirs.home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, this.#now);
       writePrivateJson(path.join(dirs.handoffDir, "agent-task.json"), envelope.value);
@@ -614,6 +639,7 @@ export class RequesterCore {
       const dir = privateDir(path.join(this.#deps.baseDir, id));
       // No worker runs here: `workDir` is never created for an ENS hire.
       dirs = { home: privateDir(path.join(dir, "requester-home")), handoffDir: privateDir(path.join(dir, "handoff")), workDir: path.join(dir, "worker-home"), reportFile: path.join(dir, "report.html") };
+      this.#recordMode(dirs.home);
       writePrivateJson(path.join(dirs.home, "mandate.json"), parsed.value);
       appendLedger(path.join(dirs.home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, this.#now);
     } catch {

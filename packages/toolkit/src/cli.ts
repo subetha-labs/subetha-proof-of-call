@@ -3,7 +3,8 @@
  *
  *   poc setup   check prerequisites, record the funding key file, the Router access file, the delivery binary and the
  *               SRS, read and show the witness identity, write the configuration
- *   poc mcp     the requester MCP server over stdio (calls run on SubEtha's witness)
+ *   poc mcp     the requester MCP server over stdio (each task's paid calls run in the execution mode the task was
+ *               created in: on this machine through the witness's Verifier front, or on SubEtha's executor)
  *   poc audit <taskId>   read-only audit of a finished task from the saved evidence
  *   poc fetch-srs        download the BN254 SRS (size and sha256 checked), only when asked
  *   poc serve            the requester as a service (and its submit / status / result requests)
@@ -12,6 +13,7 @@
  * argument that looks like a private key is refused before anything else happens.
  */
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 
 import { privateDir } from "../../runtime/src/fsutil.js";
 import { runAudit } from "./audit.js";
@@ -20,17 +22,17 @@ import { runMcp } from "./mcp.js";
 import { TOOLKIT_VERSION } from "./pins.js";
 import { runServe } from "./serve.js";
 import { connectDaemon } from "./serve-client.js";
-import { setup } from "./setup.js";
+import { setup, type ModeSelection } from "./setup.js";
 import { defaultSrsFile, runFetchSrs } from "./srs.js";
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs", "ens-rpc-url", "ens-universal-resolver", "child-names"],
+  setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs", "ens-rpc-url", "ens-universal-resolver", "child-names", "mode"],
   mcp: ["data-dir"],
   audit: ["data-dir"],
   "fetch-srs": ["data-dir", "out"],
   serve: ["data-dir", "name", "task", "apis", "per-call", "total", "max-calls", "expires-min", "max-children", "child-names", "wait"],
 });
-const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build", "use-packaged-delivery"], mcp: [], audit: [], "fetch-srs": [], serve: ["delegated"] });
+const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build", "use-packaged-delivery", "acknowledge-executor-plaintext", "acceptance"], mcp: [], audit: [], "fetch-srs": [], serve: ["delegated"] });
 const SERVE_SUBCOMMANDS = ["submit", "status", "result"];
 
 export const USAGE = [
@@ -40,6 +42,7 @@ export const USAGE = [
   "            [--delivery-bin <path> [--pinned-build] | --use-packaged-delivery] [--srs <path>]",
   "            [--ens-rpc-url <https Sepolia RPC>] [--ens-universal-resolver <address>]",
   "            [--router-url <https origin>] [--child-names <ens,…>] [--data-dir <dir>]",
+  "            [--mode requester-executor [--acceptance] | --mode witness-executor --acknowledge-executor-plaintext]",
   "  poc fetch-srs [--out <file>] [--data-dir <dir>]   download the BN254 SRS (134,283,392 bytes, sha256 checked)",
   "  poc mcp [--data-dir <dir>]",
   "  poc audit <taskId> [--data-dir <dir>]",
@@ -53,6 +56,12 @@ export const USAGE = [
   "pinned), or your own build with --delivery-bin. Setup keeps the choice of the last setup; --use-packaged-delivery",
   "switches back to the npm package. The SRS: poc fetch-srs writes <data dir>/srs/bn254_g1.dat and setup finds it",
   "there; setup itself downloads nothing.",
+  "Execution mode: setup selects requester-executor (this machine runs the TLS session and the proof of each paid",
+  "call; about 2 GiB of free memory) when the witness offers it. When it does not, setup stops; it never selects the",
+  "other mode on its own. witness-executor (SubEtha's executor will see the request and the response in plaintext) is",
+  "selected only with --mode witness-executor --acknowledge-executor-plaintext. --acceptance is for a payer on the",
+  "witness's published acceptance list while the mode is in restricted acceptance. A task keeps the mode it was",
+  "created in; a call is never run in the other mode.",
   "While poc serve runs, poc mcp on the same data directory is its front end (local socket only).",
   "Sub-workers (delegated mode) need their names in the configuration: poc setup --child-names <ens,…>.",
   "The funding key and the Router token are read from files (chmod 600), never from the command line.",
@@ -121,7 +130,15 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
   const dataDir = dataDirGiven ? defaultDataDir({ POC_DATA_DIR: parsed.values["data-dir"] }) : defaultDataDir(env);
   if (parsed.command === "setup") {
     const value = (flag: string, ...names: string[]): string | undefined => parsed.values[flag] ?? names.map((name) => env[name]).find((entry) => entry !== undefined && entry.trim() !== "");
+    // The mode comes from the flags only, never from the environment. Typing the acknowledged choice is offered
+    // only when both ends are a terminal; otherwise setup is non-interactive and stops without the flags.
+    const selection = setupSelection(parsed.values, parsed.flags, process.stdin.isTTY === true && process.stdout.isTTY === true ? askLine : undefined);
+    if (!selection.ok) {
+      process.stderr.write(`${selection.message}\n`);
+      return 2;
+    }
     const done = await setup({
+      selection: selection.selection,
       dataDir,
       dataDirGiven,
       ...optional("witnessOrigin", value("witness", "SUBETHA_WITNESS_ORIGIN")),
@@ -167,6 +184,29 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
   }
   const audited = await runAudit(dataDir, parsed.positional[0], env, (line) => void process.stdout.write(`${line}\n`));
   return audited ? 0 : 1;
+}
+
+/**
+ * The mode selection of one `poc setup` run, from its flags. Always a selection, also when no mode flag was given:
+ * setup then applies its mode rule (requester-executor when offered, else it stops) rather than skipping it.
+ */
+export function setupSelection(values: Readonly<Record<string, string>>, flags: ReadonlySet<string>, ask?: (question: string) => Promise<string>): { readonly ok: true; readonly selection: ModeSelection } | { readonly ok: false; readonly message: string } {
+  const mode = values["mode"];
+  if (mode !== undefined && mode !== "requester-executor" && mode !== "witness-executor") return { ok: false, message: "poc setup: --mode must be requester-executor or witness-executor" };
+  return {
+    ok: true,
+    selection: { ...(mode === undefined ? {} : { mode }), acknowledgeExecutorPlaintext: flags.has("acknowledge-executor-plaintext"), acceptance: flags.has("acceptance"), ...(ask === undefined ? {} : { ask }) },
+  };
+}
+
+/** One line typed at the terminal (interactive setup only). */
+async function askLine(question: string): Promise<string> {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await terminal.question(question);
+  } finally {
+    terminal.close();
+  }
 }
 
 /** `poc serve submit|status|result`: one request to the running service over its local socket. */

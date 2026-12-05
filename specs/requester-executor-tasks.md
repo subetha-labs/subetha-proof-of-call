@@ -1029,7 +1029,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | B4 | | | | | |
 | C1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From C1" below |
 | C2 | | | | | |
-| C3 | | | | | |
+| C3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From C3" below. Full suite on the integrated tree: 1769 passed, 1 skipped, 1 failed under load (`tests/live-mcp.test.ts`, passes alone) |
 | ZR0 | (Router) | | | | conclusion: rely on it / do not rely on it |
 | ZR1 | (Router) | | | | |
 | ZR2 | (Router) | | | | |
@@ -1181,3 +1181,36 @@ From B3 (evidence `evidence/requester-executor-b3-caddy.md`; reviews `specs/revi
 - **F1 repeats on the real instance:** section A (pre-101 FIN and reset), a configuration-changing reload with a
   stream attached, the real binary's full session, `witness/src/main.ts` address handling behind Caddy, more than
   one stream at a time.
+
+From C3 (reviews `specs/reviews/requester-executor-c3-review{1,2,3}.md`):
+
+- **Mode record:** `<home>/mode.json` = exactly `{ "version": "subetha-task-mode-v1", "mode": … }`, written before
+  `mandate.json` for every task the toolkit creates (also witness-executor), copied to children first
+  (`TreeCorruptError`: `root_mode_unreadable`, `child_mode_differs`, `child_mode_missing`). Absent = witness-executor
+  unless the home shows traces only requester-executor leaves (then refused, `mode_unreadable`); unreadable = neither
+  mode. Limit: a record removed before the first call left any trace is not detected. Exports in
+  `agents/requester/src/child-runner.ts` (`readTaskMode`, `writeTaskModeOnce`, `ExecutionMode`, …).
+- **Setup:** `SetupInput.selection` is required; `--mode`, `--acknowledge-executor-plaintext`, `--acceptance`; a
+  mode stop exits 1; the texts are in `packages/toolkit/src/setup.ts`. **Until the public witness publishes the
+  mode, a plain `poc setup` of this toolkit stops** unless the two witness-executor flags are given (F2, D1: release
+  notes and README).
+- **Spending gate (both modes, roots and children):** every transport from `transportForHome` refuses in
+  `reserve` with `witness_description_unavailable` unless the description was read (≤ 30 s old), its catalogue is
+  usable and its Router recipient equals the configured one; that one sequence ends `failed` unpaid and the task
+  goes on. Already-paid calls (`start` / `collect` / `resume`) are not gated. The requester starts and recovers
+  without a usable description; new hires are refused meanwhile; read failures back off 2…30 s. New for the old
+  mode: a witness-executor paid call depends on a description at most 30 s old.
+- **Preflight before every requester-executor purchase:** gate, path check (`=` refused), binary sha256 and
+  `capabilities`, SRS pin, fresh description → `modeDecision`. Reserve reasons: `mode_unavailable`,
+  `delivery_binary_changed`, `delivery_binary_unusable`, `srs_unusable`, `delivery_path_unsupported`,
+  `mode_unreadable`, `witness_description_unavailable`.
+- **Bundle:** `build.mjs` ships `dist/gated-supervise.mjs` beside `poc.mjs` (in `files`); F2 checks the packed
+  layout.
+- **CZ1:** `modeDecision` implements the profile rows, but nothing passes `profileRestricted` at run time yet, and
+  a witness-executor home reads no description for the profile before quoting; decide whether `--acceptance` may
+  accompany `--mode witness-executor`. **E1/E3:** homes need `mode.json`; the preflight fetches
+  `GET /v1/witness`; `transportForHome({ config, access, signText, fetch?, … })`.
+- **Not shown by C3:** `main()` exit code and the TTY prompt end to end; `runServe` / `runMcp` as processes; a
+  populated `resumeTasks()` through the production seam (the restart tests resume `hireWorker` directly); the
+  bundle starting the supervisor in a real session; an `npm pack` layout; Linux.
+

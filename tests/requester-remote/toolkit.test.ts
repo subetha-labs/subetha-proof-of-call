@@ -324,7 +324,10 @@ describe("delivery binary (D2: public source, built by the user)", () => {
 
 describe("poc setup", () => {
   // No binary package is installed unless a test says so (the default would look next to this checkout).
-  const base = () => ({ dataDir: path.join(dir, "data"), dataDirGiven: true, requirePinned: false, platform: "darwin-arm64", nodeVersion: "v22.12.0", now: () => 1_000, packagedDelivery: () => undefined as string | undefined });
+  // The description of these tests states no execution modes (a witness before the modes existed), so every setup here
+  // makes the explicit, acknowledged choice of witness-executor; mode selection itself is tested in
+  // requester-executor-toolkit.test.ts.
+  const base = () => ({ dataDir: path.join(dir, "data"), dataDirGiven: true, requirePinned: false, platform: "darwin-arm64", nodeVersion: "v22.12.0", now: () => 1_000, packagedDelivery: () => undefined as string | undefined, selection: { mode: "witness-executor" as const, acknowledgeExecutorPlaintext: true } });
 
   it("shows the witness identity and the payer address, prints no key or token, and writes nothing while incomplete", async () => {
     const lines: string[] = [];

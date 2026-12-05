@@ -1,5 +1,5 @@
-import { isChecksumAddress, isWitnessOrigin } from "../../protocol/src/index.js";
-import { RequesterCore, type Provider } from "../../../agents/requester-mcp/src/core.js";
+import { isChecksumAddress, isWitnessOrigin, SESSION_PATH_PREFIX, SESSION_UPGRADE_TOKEN } from "../../protocol/src/index.js";
+import { RequesterCore, type ExecutionMode, type Provider } from "../../../agents/requester-mcp/src/core.js";
 
 /**
  * `GET <witness>/v1/witness` (design 4.1, requirements Q-8): the witness's public description, read by `poc setup`
@@ -16,6 +16,148 @@ export interface WitnessDescription {
   readonly admission: string;
   readonly catalogue: { readonly version: string; readonly profiles: readonly unknown[] };
   readonly disclosures: Readonly<Record<string, string>>;
+  /**
+   * What the description says about execution modes and restricted membership (requester-executor design 7). A
+   * description that says it wrongly is still a description (`poc mcp` starts whatever the witness says); only the
+   * capability is then unavailable.
+   */
+  readonly executionModes: ModeAdvertisement;
+}
+
+/** The one published allow-list (design 7, "publication contract for restricted membership"). */
+export interface RestrictedMembership {
+  /** `["requester-executor"]` while the mode is in restricted acceptance, else empty. */
+  readonly modes: readonly ExecutionMode[];
+  /** Router profile ids whose sessions and executions need a payer on the list, whatever the mode's stage. */
+  readonly profiles: readonly string[];
+  /** EIP-55 payer addresses: the one list for both restrictions. */
+  readonly payers: readonly string[];
+}
+
+/** The published limits of the Verifier front (`verifierSessions`, requirement F-6). Durations in ms, sizes in bytes. */
+export interface VerifierSessionLimits {
+  readonly path: string;
+  readonly upgrade: string;
+  readonly maxLifetimeMs: number;
+  readonly idleMs: number;
+  readonly maxBytesEachWay: number;
+  readonly maxBufferedBytes: number;
+  readonly signatureMaxAheadMs: number;
+  readonly concurrent: { readonly total: number; readonly perAddress: number; readonly perPayer: number };
+  readonly pending: { readonly total: number; readonly perAddress: number; readonly perPrincipal: number };
+  readonly authenticationBudgetMs: number;
+  readonly attachesPerMinute: { readonly perAddress: number; readonly perPrincipal: number };
+}
+
+export type ModeAdvertisementProblem = "modes_omitted" | "modes_malformed" | "restricted_malformed" | "verifier_sessions_malformed";
+
+/**
+ * `ok: true`: the description states its modes consistently. `modes` are the generally available ones;
+ * `restricted` is present exactly when the description publishes a restriction; `verifierSessions` is present when
+ * published (always when `requester-executor` is offered, generally or restricted).
+ * `ok: false`: the statement is omitted or malformed. Nothing of it is used: `requester-executor` is unavailable and
+ * no payer counts as listed.
+ */
+export type ModeAdvertisement =
+  | { readonly ok: true; readonly modes: readonly ExecutionMode[]; readonly restricted?: RestrictedMembership; readonly verifierSessions?: VerifierSessionLimits }
+  | { readonly ok: false; readonly reason: ModeAdvertisementProblem };
+
+const PROFILE_ID = /^[A-Za-z0-9._-]{1,64}$/;
+const MAX_LISTED = 64;
+const isMode = (value: unknown): value is ExecutionMode => value === "witness-executor" || value === "requester-executor";
+const distinct = (values: readonly unknown[]): boolean => new Set(values).size === values.length;
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+
+function parseVerifierSessionLimits(value: unknown): VerifierSessionLimits | undefined {
+  if (!isRecord(value)) return undefined;
+  const group = (raw: unknown, names: readonly string[]): Record<string, number> | undefined => {
+    if (!isRecord(raw)) return undefined;
+    const out: Record<string, number> = {};
+    for (const name of names) {
+      const entry = raw[name];
+      if (!isCount(entry)) return undefined;
+      out[name] = entry;
+    }
+    return out;
+  };
+  const top = group(value, ["maxLifetimeMs", "idleMs", "maxBytesEachWay", "maxBufferedBytes", "signatureMaxAheadMs", "authenticationBudgetMs"]);
+  const concurrent = group(value["concurrent"], ["total", "perAddress", "perPayer"]);
+  const pending = group(value["pending"], ["total", "perAddress", "perPrincipal"]);
+  const attaches = group(value["attachesPerMinute"], ["perAddress", "perPrincipal"]);
+  // The route and the upgrade token are the ones this toolkit speaks; a witness that names others is not usable.
+  if (value["path"] !== `${SESSION_PATH_PREFIX}{paymentId}` || value["upgrade"] !== SESSION_UPGRADE_TOKEN || top === undefined || concurrent === undefined || pending === undefined || attaches === undefined) return undefined;
+  return {
+    path: value["path"],
+    upgrade: value["upgrade"],
+    maxLifetimeMs: top["maxLifetimeMs"]!,
+    idleMs: top["idleMs"]!,
+    maxBytesEachWay: top["maxBytesEachWay"]!,
+    maxBufferedBytes: top["maxBufferedBytes"]!,
+    signatureMaxAheadMs: top["signatureMaxAheadMs"]!,
+    concurrent: { total: concurrent["total"]!, perAddress: concurrent["perAddress"]!, perPayer: concurrent["perPayer"]! },
+    pending: { total: pending["total"]!, perAddress: pending["perAddress"]!, perPrincipal: pending["perPrincipal"]! },
+    authenticationBudgetMs: top["authenticationBudgetMs"]!,
+    attachesPerMinute: { perAddress: attaches["perAddress"]!, perPrincipal: attaches["perPrincipal"]! },
+  };
+}
+
+/**
+ * The Router profile ids a catalogue marks restricted: the `profileId` of every `inbound` entry carrying
+ * `restricted: true` (design 14.4; the same reading as the witness's own). `undefined`: a mark without a usable id.
+ */
+function restrictedMarks(profiles: readonly unknown[]): Set<string> | undefined {
+  const found = new Set<string>();
+  for (const profile of profiles) {
+    const inbound = isRecord(profile) ? profile["inbound"] : undefined;
+    if (!Array.isArray(inbound)) continue;
+    for (const entry of inbound as readonly unknown[]) {
+      if (!isRecord(entry) || entry["restricted"] !== true) continue;
+      const id = entry["profileId"];
+      if (typeof id !== "string" || !PROFILE_ID.test(id)) return undefined;
+      found.add(id);
+    }
+  }
+  return found;
+}
+
+/**
+ * Design 7's schema, read strictly from a description's own members: `modes` (always present), `modesRestricted`
+ * and `restricted: { modes, profiles, payers }` (present together, exactly when a restriction applies) and
+ * `verifierSessions`. Any disagreement among them, or with the catalogue's restricted marks, is `ok: false`.
+ */
+export function parseModeAdvertisement(description: Readonly<Record<string, unknown>>, catalogueProfiles: readonly unknown[]): ModeAdvertisement {
+  const modes = description["modes"];
+  if (modes === undefined) return { ok: false, reason: "modes_omitted" };
+  if (!Array.isArray(modes) || modes.length > 2 || !modes.every(isMode) || !distinct(modes)) return { ok: false, reason: "modes_malformed" };
+
+  const marks = restrictedMarks(catalogueProfiles);
+  if (marks === undefined) return { ok: false, reason: "restricted_malformed" };
+  const rawRestricted = description["restricted"];
+  const rawModesRestricted = description["modesRestricted"];
+  let restricted: RestrictedMembership | undefined;
+  if (rawRestricted !== undefined || rawModesRestricted !== undefined) {
+    // The two keys are published together or not at all, and say the same.
+    if (!isRecord(rawRestricted) || !Array.isArray(rawModesRestricted)) return { ok: false, reason: "restricted_malformed" };
+    const { modes: restrictedModes, profiles, payers } = rawRestricted as { modes?: unknown; profiles?: unknown; payers?: unknown };
+    const listed = (value: unknown, each: (entry: unknown) => boolean): value is string[] => Array.isArray(value) && value.length <= MAX_LISTED && value.every(each) && distinct(value);
+    if (!listed(restrictedModes, (entry) => entry === "requester-executor")) return { ok: false, reason: "restricted_malformed" };
+    if (!listed(profiles, (entry) => typeof entry === "string" && PROFILE_ID.test(entry))) return { ok: false, reason: "restricted_malformed" };
+    if (!listed(payers, (entry) => isChecksumAddress(entry))) return { ok: false, reason: "restricted_malformed" };
+    if (rawModesRestricted.length !== restrictedModes.length || rawModesRestricted.some((entry, index) => entry !== restrictedModes[index])) return { ok: false, reason: "restricted_malformed" };
+    // Published exactly when a restriction applies; a mode is never both generally available and restricted.
+    if (restrictedModes.length === 0 && profiles.length === 0) return { ok: false, reason: "restricted_malformed" };
+    if (restrictedModes.some((mode) => (modes as readonly string[]).includes(mode))) return { ok: false, reason: "restricted_malformed" };
+    restricted = { modes: restrictedModes as ExecutionMode[], profiles, payers };
+  }
+  // The catalogue's marks and the published profile list are the same set.
+  const published = restricted?.profiles ?? [];
+  if (marks.size !== published.length || published.some((profile) => !marks.has(profile))) return { ok: false, reason: "restricted_malformed" };
+
+  const rawSessions = description["verifierSessions"];
+  const verifierSessions = rawSessions === undefined ? undefined : parseVerifierSessionLimits(rawSessions);
+  const offered = modes.includes("requester-executor") || restricted?.modes.includes("requester-executor") === true;
+  if ((rawSessions !== undefined && verifierSessions === undefined) || (offered && verifierSessions === undefined)) return { ok: false, reason: "verifier_sessions_malformed" };
+  return { ok: true, modes: [...modes], ...(restricted === undefined ? {} : { restricted }), ...(verifierSessions === undefined ? {} : { verifierSessions }) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -37,7 +179,15 @@ export function parseWitnessDescription(value: unknown, expectedOrigin: string):
   }
   return {
     ok: true,
-    value: { origin: value["origin"], routerRecipient: value["routerRecipient"], executorVersion: value["executorVersion"], admission: value["admission"], catalogue: { version: catalogue["version"], profiles: catalogue["profiles"] }, disclosures },
+    value: {
+      origin: value["origin"],
+      routerRecipient: value["routerRecipient"],
+      executorVersion: value["executorVersion"],
+      admission: value["admission"],
+      catalogue: { version: catalogue["version"], profiles: catalogue["profiles"] },
+      disclosures,
+      executionModes: parseModeAdvertisement(value, catalogue["profiles"]),
+    },
   };
 }
 

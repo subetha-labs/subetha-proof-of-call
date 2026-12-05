@@ -6,6 +6,7 @@ import { privateKeyToAccount } from "viem/accounts";
 
 import { isChecksumAddress, isEnsName, isWitnessOrigin } from "../../protocol/src/index.js";
 import { readJson } from "../../runtime/src/fsutil.js";
+import type { ExecutionMode } from "../../../agents/requester-mcp/src/core.js";
 
 /**
  * The toolkit's local configuration (`<data dir>/config.json`, 0600). It holds paths and public values only: the
@@ -58,6 +59,23 @@ export interface PocConfig {
    * allowed names). Configuration only, never a constant in code. Optional: without it a delegated hire is refused.
    */
   readonly childNames?: readonly string[];
+  /**
+   * Who runs the TLS session and the proof of the paid calls of tasks created from now on (requester-executor design
+   * 7): chosen at setup, never changed by anything else. A configuration without the field (written before the modes
+   * existed) is `witness-executor`: the mode its user set up under. Existing tasks keep the mode recorded in their
+   * own home (`mode.json`).
+   */
+  readonly executionMode?: ExecutionMode;
+  /**
+   * Set only by `poc setup --mode requester-executor --acceptance` for a payer on the witness's published acceptance
+   * list: this user takes part in restricted acceptance. Never a default.
+   */
+  readonly acceptance?: true;
+}
+
+/** The mode of the tasks this configuration creates. */
+export function executionModeOf(config: Pick<PocConfig, "executionMode">): ExecutionMode {
+  return config.executionMode ?? "witness-executor";
 }
 
 /** 1 to 16 distinct ENS names (the delegated terms' bound). */
@@ -114,7 +132,9 @@ export function parseConfig(value: unknown): PocConfig | undefined {
     typeof witness["seenAtMs"] === "number" &&
     (value["ensRpcUrl"] === undefined || (typeof value["ensRpcUrl"] === "string" && value["ensRpcUrl"].length <= 2048)) &&
     (value["ensUniversalResolver"] === undefined || (typeof value["ensUniversalResolver"] === "string" && /^0x[0-9a-fA-F]{40}$/.test(value["ensUniversalResolver"]))) &&
-    (value["childNames"] === undefined || childNamesValid(value["childNames"]));
+    (value["childNames"] === undefined || childNamesValid(value["childNames"])) &&
+    (value["executionMode"] === undefined || value["executionMode"] === "witness-executor" || value["executionMode"] === "requester-executor") &&
+    (value["acceptance"] === undefined || value["acceptance"] === true);
   return ok ? (value as unknown as PocConfig) : undefined;
 }
 
