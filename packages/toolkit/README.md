@@ -25,7 +25,7 @@ Requirements: Node.js 22 or later, on macOS arm64 or Linux arm64 (glibc). Other 
 1. **Install the package.**
 
    ```sh
-   npm install -g @subetha/proof-of-call@0.1.1
+   npm install -g @subetha/proof-of-call@0.1.2
    poc --version
    ```
 
@@ -39,7 +39,7 @@ Requirements: Node.js 22 or later, on macOS arm64 or Linux arm64 (glibc). Other 
    | macOS arm64 | `fb330265653d23a8cfbfef05500b408d9e488a7f5d0ba84f2f23f77ac976c92e` | `9f111c3d2c604d39d72916421ae51752154847a3` (`main`) |
    | Linux arm64 (glibc) | `adf6ab438ca36f4fadbc50f17df35b0511bdfeeebabd794d022b080e5caa522d` | `1213cc51b74f4f46e258ab5f0ae769812bee4bb9` (`9f111c3` plus the Linux build scripts) |
 
-   Without a global install, every command also runs as `npx @subetha/proof-of-call@0.1.1 <command>`. Use the same
+   Without a global install, every command also runs as `npx @subetha/proof-of-call@0.1.2 <command>`. Use the same
    package spec each time: the configuration records the absolute path of the binary and its sha256, and `poc mcp`
    and `poc serve`, when they start on their own, refuse to start when the file at that path is gone or has another
    sha256 (run `poc setup` again then).
@@ -129,7 +129,7 @@ Requirements: Node.js 22 or later, on macOS arm64 or Linux arm64 (glibc). Other 
    ```sh
    claude mcp add subetha-requester -- poc mcp
    # without a global install:
-   claude mcp add subetha-requester -- npx -y @subetha/proof-of-call@0.1.1 mcp
+   claude mcp add subetha-requester -- npx -y @subetha/proof-of-call@0.1.2 mcp
    ```
 
 ### Alternative: your own build of the `delivery` binary
@@ -165,8 +165,8 @@ pinned build.
 ```sh
 git clone https://github.com/subetha-labs/subetha-proof-of-call.git && cd subetha-proof-of-call
 npm ci
-cd packages/toolkit && npm pack        # builds dist/poc.mjs and writes subetha-proof-of-call-0.1.1.tgz
-npm install -g ./subetha-proof-of-call-0.1.1.tgz
+cd packages/toolkit && npm pack        # builds dist/poc.mjs and writes subetha-proof-of-call-0.1.2.tgz
+npm install -g ./subetha-proof-of-call-0.1.2.tgz
 ```
 
 ## Commands

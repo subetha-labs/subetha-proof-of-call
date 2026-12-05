@@ -1,3 +1,5 @@
+**Superseded by the fifth draft, [VIDEO-SCRIPT-v5.draft.md](VIDEO-SCRIPT-v5.draft.md) (2026-12-05). Kept unchanged below for reference.**
+
 # Demo video, fourth draft: an ENS-named worker, SubEtha's witness, the requester's own audit
 
 Status: **draft, not approved.** Written 2026-12-05 from the development session's brief and the records on
