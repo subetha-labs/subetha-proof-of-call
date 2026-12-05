@@ -29,6 +29,7 @@ import { childPortsOf, ensHireSeam, hireEns, resolveForHire, type EnsResolutionP
 import { readHire, rootTermsOf, type HireApi, type HireDelegation } from "../../agents/requester/src/hire.js";
 import { appendLedger, readLedger, summarize, type LedgerLine } from "../../agents/requester/src/ledger.js";
 import { loadMandate } from "../../agents/requester/src/plan-call.js";
+import { formatUnits6 } from "../../agents/requester/src/report.js";
 import type { RouterPort } from "../../agents/requester/src/router.js";
 import { decideTaskVerdict, recordedCalls } from "../../agents/requester/src/task-verdict.js";
 import { callDirFor, readExecution, type RequesterTransport } from "../../agents/requester/src/transport-local.js";
@@ -73,6 +74,12 @@ export interface HireConfig {
   readonly trust: "mozilla" | "lab-fixture-ca";
   /** The nested option (variant D, specs/delegated-d.md DU-1). Absent: off (the default). */
   readonly delegated?: DelegatedHireConfig;
+  /**
+   * What the operator says runs behind a worker's name (`HIRE_WORKER_NOTES`), by normalized ENS name. Shown as
+   * `worker.operatorNote`, only for names SubEtha operates, always with `OPERATOR_NOTE_LABEL`: the requester cannot
+   * check it.
+   */
+  readonly workerNotes?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -141,6 +148,27 @@ function namesOf(env: Env, name: string): string[] | undefined {
   return out;
 }
 
+/** One operator note: plain printable ASCII, 1 to 120 characters (and no `;`, which separates the pairs). */
+const NOTE_TEXT = /^[\x20-\x3a\x3c-\x7e]{1,120}$/;
+
+/** `HIRE_WORKER_NOTES`: `name=text;name=text` (normalized ENS names, each once). */
+function workerNotesOf(env: Env): Record<string, string> | undefined {
+  const text = value(env, "HIRE_WORKER_NOTES");
+  if (text === undefined) return undefined;
+  const bad = new ConfigError("HIRE_WORKER_NOTES must be name=text pairs separated by ';': each name a normalized ENS name listed once, each text 1 to 120 printable ASCII characters");
+  const out: Record<string, string> = {};
+  for (const entry of text.split(";").map((part) => part.trim()).filter((part) => part !== "")) {
+    const at = entry.indexOf("=");
+    if (at <= 0) throw bad;
+    const name = entry.slice(0, at).trim();
+    const note = entry.slice(at + 1).trim();
+    if (normalizeEnsName(name) !== name || !ENS_NAME.test(name) || !NOTE_TEXT.test(note) || Object.hasOwn(out, name)) throw bad;
+    out[name] = note;
+  }
+  if (Object.keys(out).length === 0 || Object.keys(out).length > 16) throw bad;
+  return out;
+}
+
 /**
  * `/hire`'s configuration, or `undefined` when it is off (`HIRE_ENABLED` is not `1`; off by default). Throws a
  * `ConfigError` naming a variable (never its value) when it is on and incomplete.
@@ -149,6 +177,8 @@ function namesOf(env: Env, name: string): string[] | undefined {
  *   HIRE_DEFAULT_NAME                 the name pre-filled on the page; must be sponsored
  *   HIRE_SPONSORED_NAMES              comma-separated sponsor allowlist (default: HIRE_DEFAULT_NAME)
  *   HIRE_OPERATED_NAMES               names whose worker SubEtha operates (default: the sponsored names)
+ *   HIRE_WORKER_NOTES                 what the operator says runs each worker: name=text;name=text (optional; shown as
+ *                                     worker.operatorNote for operated names, labelled as not verified by the requester)
  *   HIRE_NOCALL_NAME                  ENS name of the labelled no-call worker (optional; else a local labelled worker)
  *   HIRE_WITNESS_ORIGIN               the witness origin (default: WITNESS_ORIGIN)
  *   HIRE_MAX_CALLS                    paid calls per hire (default 2, at most 4)
@@ -193,6 +223,7 @@ export function hireConfigOf(env: Env, live: { readonly publicOrigin: string; re
   const perIpPerHour = intOf(env, "HIRE_PER_IP_PER_HOUR", 3, 1, 1000);
   const resolvesPerIpPerHour = intOf(env, "HIRE_RESOLVES_PER_IP_PER_HOUR", 30, 1, 100_000);
   const delegated = delegatedConfigOf(env, { defaultName: normalized, sponsoredNames, maxCalls, perCallMaxAtomic, totalMaxAtomic });
+  const workerNotes = workerNotesOf(env);
   return {
     defaultName: normalized,
     sponsoredNames,
@@ -212,6 +243,7 @@ export function hireConfigOf(env: Env, live: { readonly publicOrigin: string; re
     retain: intOf(env, "HIRE_RETAIN", 50, 1, 10_000),
     trust: live.trust,
     ...(delegated === undefined ? {} : { delegated }),
+    ...(workerNotes === undefined ? {} : { workerNotes }),
   };
 }
 
@@ -244,6 +276,8 @@ export const HIRE_DISCLOSURES = Object.freeze({
   sponsoredRequester: "Sponsored requester; team test funds. On /hire the requester that pays, approves each call and keeps the record is operated by SubEtha, with the team's Base Sepolia test USDC. You need no wallet.",
   commonOperator:
     "Common operator: SubEtha runs the witness (gateway, executor, Router and Verifier), this sponsored requester, and the demonstration worker(s) named as operated by SubEtha. What this page shows is the protocol and the record, not independence of those parties.",
+  workerKind:
+    "What runs behind a worker's name (an LLM agent, a script) is the operator's statement. Where SubEtha operates the worker and has declared it, it is shown as worker.operatorNote. The requester cannot check it: it sees the worker's signatures and the calls it paid for and verified itself, not the program behind the endpoint.",
   executorSeesPlaintext: "SubEtha's executor sees the request and the response in plaintext: it runs the TLS client. The requester decrypts its own copy, but that hides nothing from SubEtha.",
   verifierSees: "The Verifier sees the full GET request, including its payment header, and the status line and receipt header. It does not see the response body through the protocol.",
   trust: "Call verification trusts SubEtha as the witness and, in proxy mode, its provider-facing network path. It is a statement to a requester who trusts SubEtha, not a portable or trustless proof.",
@@ -256,6 +290,20 @@ export const HIRE_DISCLOSURES = Object.freeze({
 
 /** The `nonClaims` of a `/hire` view: the task list plus the witness, ENS signature and common-operator lines. */
 export const HIRE_NON_CLAIMS: readonly string[] = taskNonClaims({ ensWorker: true, commonOperator: true });
+
+/** Said with every `worker.operatorNote` (page, API, no-JavaScript view). */
+export const OPERATOR_NOTE_LABEL =
+  "Declared by the operator (SubEtha), as configured when this hire started. Not verified by the requester: it cannot check what runs behind a worker's endpoint.";
+
+/** What a reader of a hire's public view can check alone, and what stays the requester's word. */
+export const OUTSIDER_CHECK_SCOPE =
+  "What an outsider can check from this page alone: the worker's signatures (and each sub-worker's), the ENS records at the pinned block, the two payment transactions of each paid call on the explorer, and that the published response hash (responseSha256) is the same every time the hire is read. What stays the requester's word: each call's verified verdict and the quote matches, because the response body and the proof bundle are not published. A requester running the toolkit checks those itself, and poc audit re-checks them from its own files.";
+
+/** `"11000"` -> `"0.011 test USDC"` (6 decimals), for reading beside an amount in the smallest unit; never used in a decision. */
+export function testUsdc(atomic: unknown): string | undefined {
+  const units = typeof atomic === "bigint" ? formatUnits6(atomic.toString()) : typeof atomic === "string" ? formatUnits6(atomic) : undefined;
+  return units === undefined ? undefined : `${units} test USDC`;
+}
 
 export const LOCAL_NOCALL_LABEL =
   "Local labelled no-call worker (no ENS name, no signature, run by this service): it hands in the hired worker's answer and claims word for word, without asking for any paid call.";
@@ -428,12 +476,16 @@ export interface RecentHire {
   /** A nested hire (variant D). */
   readonly nested?: true;
   /**
-   * `verifiedCalls` and `paidCalls` are the hired worker's own calls. A nested hire also has `tree`: the whole hire,
-   * its sub-workers' calls included (`subWorkerVerifiedCalls` of them verified by the requester itself).
+   * `reservedCalls`, `paidCalls` and `verifiedCalls` count the WHOLE hire. For a plain hire that is the hired worker's
+   * calls. A nested hire counts its sub-workers' calls too (the figures of `tree`, each sub-worker call verified by
+   * the requester itself), and gives the hired worker's own calls under `own`.
    */
   readonly result?: {
+    readonly reservedCalls: number;
     readonly verifiedCalls: number;
     readonly paidCalls: number;
+    /** A nested hire only: the hired worker's own calls (it may make none: its sub-worker makes them). */
+    readonly own?: { readonly reservedCalls: number; readonly paidCalls: number; readonly verifiedCalls: number };
     readonly matchedQuotes: number;
     readonly claims: number;
     readonly answerSigned: boolean;
@@ -461,6 +513,37 @@ interface JobMeta {
   readonly noCallName?: string;
   /** A nested hire (variant D): the sub-worker names and count its terms allowed. No contrast is run for it. */
   readonly delegated?: { readonly childNames: readonly string[]; readonly maxChildren: number };
+  /**
+   * The operator's notes (`HIRE_WORKER_NOTES`) for this hire's operated names, as configured when it started: a later
+   * change of the configuration does not relabel a recorded hire. Display only.
+   */
+  readonly operatorNotes?: Readonly<Record<string, string>>;
+}
+
+/** The notes of a job note as read from disk: names and texts of checked shape only. */
+function operatorNotesOf(meta: JobMeta | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  const raw: unknown = meta?.operatorNotes;
+  if (!isRecord(raw)) return out;
+  for (const [name, text] of Object.entries(raw)) if (ENS_NAME.test(name) && typeof text === "string" && NOTE_TEXT.test(text)) out[name] = text;
+  return out;
+}
+
+/** A worker view (`snapshotView` shape) with the operator's note for its name, when there is one. */
+function withOperatorNote(worker: unknown, notes: Readonly<Record<string, string>>): unknown {
+  if (!isRecord(worker) || typeof worker["ensName"] !== "string" || !Object.hasOwn(notes, worker["ensName"])) return worker;
+  return { ...worker, operatorNote: { text: notes[worker["ensName"]], declaredBy: "operator", verifiedByRequester: false, label: OPERATOR_NOTE_LABEL } };
+}
+
+/** A hire part (root or contrast) with its worker's operator note. */
+function withPartNote(part: Record<string, unknown>, notes: Readonly<Record<string, string>>): Record<string, unknown> {
+  return part["worker"] === undefined ? part : { ...part, worker: withOperatorNote(part["worker"], notes) };
+}
+
+/** The nested part with each sub-worker's operator note. */
+function withChildNotes(delegated: Record<string, unknown>, notes: Readonly<Record<string, string>>): Record<string, unknown> {
+  if (!Array.isArray(delegated["children"])) return delegated;
+  return { ...delegated, children: (delegated["children"] as unknown[]).map((child) => (isRecord(child) && child["worker"] !== undefined ? { ...child, worker: withOperatorNote(child["worker"], notes) } : child)) };
 }
 
 interface PartOutcome {
@@ -536,10 +619,12 @@ export class HireDesk {
       defaultName: this.#config.defaultName,
       sponsoredNames: this.#config.sponsoredNames,
       operatedBySubEtha: this.#config.operatedNames,
+      // What the operator says runs each operated worker (HIRE_WORKER_NOTES): its statement, not a checked fact.
+      operatorNotes: { label: OPERATOR_NOTE_LABEL, notes: this.#config.operatedNames.filter((name) => this.#config.workerNotes?.[name] !== undefined).map((name) => ({ name, text: this.#config.workerNotes![name] })) },
       noCallContrast: this.#config.noCallName === undefined ? { kind: "local", label: LOCAL_NOCALL_LABEL } : { kind: "ens", name: this.#config.noCallName, operatedBySubEtha: this.#config.operatedNames.includes(this.#config.noCallName) },
       requester: { id: this.#config.requesterId, label: "Sponsored requester; team test funds", operatedBy: "SubEtha" },
       witness: this.#config.witnessOrigin,
-      caps: { maxApis: this.#config.maxApis, maxCalls: this.#config.maxCalls, perCallMaxAtomic: this.#config.perCallMaxAtomic.toString(), totalMaxAtomic: this.#config.totalMaxAtomic.toString(), asset: "test USDC (6 decimals)", network: NETWORK },
+      caps: { maxApis: this.#config.maxApis, maxCalls: this.#config.maxCalls, perCallMaxAtomic: this.#config.perCallMaxAtomic.toString(), perCallMaxTestUsdc: testUsdc(this.#config.perCallMaxAtomic), totalMaxAtomic: this.#config.totalMaxAtomic.toString(), totalMaxTestUsdc: testUsdc(this.#config.totalMaxAtomic), asset: "test USDC (6 decimals)", network: NETWORK },
       instruction: this.#config.instruction,
       apis: catalogue.ok ? catalogue.providers.map((provider) => apiView(provider)) : [],
       ...(catalogue.ok ? { catalogueVersion: untrustedText(catalogue.version, 100) } : { catalogueUnavailable: catalogue.reason }),
@@ -558,7 +643,7 @@ export class HireDesk {
       rootNames: option.rootNames,
       childNames: option.childNames,
       maxChildren: option.maxChildren,
-      childBudget: { maxCalls: option.childBudget.maxCalls, totalMaxAtomic: option.childBudget.totalMaxAtomic.toString(), perCallMaxAtomic: option.childBudget.perCallMaxAtomic.toString() },
+      childBudget: { maxCalls: option.childBudget.maxCalls, totalMaxAtomic: option.childBudget.totalMaxAtomic.toString(), totalMaxTestUsdc: testUsdc(option.childBudget.totalMaxAtomic), perCallMaxAtomic: option.childBudget.perCallMaxAtomic.toString(), perCallMaxTestUsdc: testUsdc(option.childBudget.perCallMaxAtomic) },
       childBudgetNote: "The sub-worker budget the fixed task asks for: a target the worker sets in its hire request. The requester enforces this hire's caps (caps) on every payment of the worker and its sub-worker together, and the page flags a sub-worker whose caps exceed the target.",
       instruction: option.instruction,
       how: DELEGATED_HOW,
@@ -656,6 +741,12 @@ export class HireDesk {
     // terms: it asks for no call, but a reservation never assumes what a worker will do). A nested hire holds the
     // root's cap: the budget tree charges every sub-worker call to the root as well, so the root total bounds both.
     const reserved = this.#config.totalMaxAtomic * (contrast === "ens" ? 2n : 1n);
+    // The operator's notes for this hire's names (only names SubEtha operates), fixed for the hire from here on.
+    const operatorNotes: Record<string, string> = {};
+    for (const each of [name, ...(option?.childNames ?? []), ...(contrast === "ens" && this.#config.noCallName !== undefined ? [this.#config.noCallName] : [])]) {
+      const note = this.#config.workerNotes?.[each];
+      if (note !== undefined && this.#config.operatedNames.includes(each)) operatorNotes[each] = note;
+    }
     const meta: JobMeta = {
       version: "subetha-live-hire-v1",
       id,
@@ -666,6 +757,7 @@ export class HireDesk {
       contrast,
       ...(contrast === "ens" && this.#config.noCallName !== undefined ? { noCallName: this.#config.noCallName } : {}),
       ...(option === undefined ? {} : { delegated: { childNames: [...option.childNames], maxChildren: option.maxChildren } }),
+      ...(Object.keys(operatorNotes).length === 0 ? {} : { operatorNotes }),
     };
     // The directory and its note exist before the reservation, so a restart can tell this reservation is a hire's.
     try {
@@ -760,12 +852,18 @@ export class HireDesk {
       const subWorkers = isRecord(tree?.["subWorkers"]) ? (tree!["subWorkers"] as Record<string, unknown>) : {};
       // The badge decision is the view's own (`verificationOf`); a view without one (withheld, unreadable) is not VERIFIED.
       const verification = isRecord(view) && isRecord(view["verification"]) ? view["verification"] : {};
+      // The headline figures count the whole hire: a nested hire's sub-worker calls included (its tree totals).
+      const spending = isRecord(part["spending"]) ? part["spending"] : {};
+      const own = { reservedCalls: typeof summary["reservedCalls"] === "number" ? count(summary["reservedCalls"]) : count(spending["reservedCalls"]), paidCalls: count(summary["paidCalls"]), verifiedCalls: count(summary["verifiedCalls"]) };
+      const whole = tree === undefined ? own : { reservedCalls: count(tree["reservedCalls"]), paidCalls: count(tree["paidCalls"]), verifiedCalls: count(tree["verifiedCalls"]) };
       return {
         ...base,
         state: "done" as const,
         result: {
-          verifiedCalls: count(summary["verifiedCalls"]),
-          paidCalls: count(summary["paidCalls"]),
+          reservedCalls: whole.reservedCalls,
+          verifiedCalls: whole.verifiedCalls,
+          paidCalls: whole.paidCalls,
+          ...(tree === undefined ? {} : { own }),
           matchedQuotes: count(summary["matchedQuotes"]),
           claims: count(summary["claims"]),
           answerSigned: answer["present"] === true && signature["valid"] === true,
@@ -1059,14 +1157,28 @@ export class HireDesk {
     this.#deps.onSavedViewRebuilt?.(id);
     const saved = readJson(file, 2 * 1024 * 1024);
     if (!isRecord(saved) || saved["id"] !== id || saved["state"] !== "done" || !isRecord(saved["hire"])) return saved;
-    if (!existsSync(this.#home(id, "main"))) return unreadableRecordsView(saved);
+    if (!existsSync(this.#home(id, "main"))) return this.#withServedParts(id, unreadableRecordsView(saved));
     let fresh: Record<string, unknown> | undefined;
     try {
       fresh = this.#fromRecords(id, saved);
     } catch {
       fresh = undefined;
     }
-    return fresh === undefined ? unreadableRecordsView(saved) : recomputedView(fresh);
+    return this.#withServedParts(id, fresh === undefined ? unreadableRecordsView(saved) : recomputedView(fresh));
+  }
+
+  /**
+   * Display parts built again whenever a published view is served, after its badge was decided (they take no part in
+   * that decision): each sub-worker's operator note, from the hire's own job note (the root worker's note is in the
+   * published view), and the copyable check commands (`independentCheck`), so that a hire published before those
+   * commands covered sub-workers carries them too.
+   */
+  #withServedParts(id: string, view: unknown): unknown {
+    if (!isRecord(view) || view["state"] !== "done" || !isRecord(view["hire"])) return view;
+    const notes = operatorNotesOf(this.#jobs.get(id)?.meta ?? readMeta(path.join(this.#dir(id), "job.json")));
+    const delegated = isRecord(view["delegated"]) ? withChildNotes(view["delegated"], notes) : undefined;
+    const name = typeof view["name"] === "string" && ENS_NAME.test(view["name"]) ? view["name"] : undefined;
+    return { ...view, ...(delegated === undefined ? {} : { delegated }), independentCheck: independentCheckOf(this.#config.requesterId, id, name, subWorkersOf(delegated)) };
   }
 
   /**
@@ -1209,7 +1321,9 @@ export class HireDesk {
     // The main hire runs first; once the desk is past it (contrast, closing, done) it will not move any more.
     const mainMode: PartMode = state === "running" && phase === "main" ? "active" : "terminal";
     const contrastMode: PartMode = state !== "running" || phase === "closing" ? "terminal" : phase === "contrast" ? "active" : "waiting";
-    let main = partView(this.#home(meta.id, "main"), apis, this.#config.operatedNames, outcomes.main, mainMode);
+    // What the operator declared for this hire's names when it started (`worker.operatorNote`; display only).
+    const notes = operatorNotesOf(meta);
+    let main = withPartNote(partView(this.#home(meta.id, "main"), apis, this.#config.operatedNames, outcomes.main, mainMode), notes);
     let delegated: Record<string, unknown> | undefined;
     if (meta.delegated !== undefined) {
       const rootHome = this.#home(meta.id, "main");
@@ -1220,14 +1334,17 @@ export class HireDesk {
         verdict = undefined;
       }
       main = withNestedAnswerText(withDelegatedClaims(main, verdict), existsSync(rootHome) ? rootHome : undefined);
-      delegated = delegatedView({ rootHome, verdict, active: mainMode === "active", allowed: meta.delegated, ...(this.#config.delegated === undefined ? {} : { childBudget: this.#config.delegated.childBudget }), operated: this.#config.operatedNames });
+      delegated = withChildNotes(delegatedView({ rootHome, verdict, active: mainMode === "active", allowed: meta.delegated, ...(this.#config.delegated === undefined ? {} : { childBudget: this.#config.delegated.childBudget }), operated: this.#config.operatedNames }), notes);
       main = withTreeTotals(main, delegated);
     }
+    // Presentation only: `summary.wholeHire`, the amounts in test USDC, and for a hire still running the note that
+    // its totals are provisional. The badge rule reads none of these.
+    main = withWholeHire(main, meta.delegated !== undefined, state === "running");
     let contrast: Record<string, unknown>;
     if (meta.delegated !== undefined) {
       contrast = { kind: "none", available: false, label: "No no-call contrast for a nested hire.", detail: "A nested hire runs no contrast: a no-call copy of the answer would cite sub-worker calls it never had." };
     } else if (meta.contrast === "ens") {
-      contrast = { kind: "ens", label: "Labelled no-call worker, found by its ENS name: it answers from memory and never asks for a paid call. Same task, same caps, same requester.", ...partView(this.#home(meta.id, "contrast"), apis, this.#config.operatedNames, outcomes.contrast, contrastMode) };
+      contrast = { kind: "ens", label: "Labelled no-call worker, found by its ENS name: it answers from memory and never asks for a paid call. Same task, same caps, same requester.", ...withPartNote(partView(this.#home(meta.id, "contrast"), apis, this.#config.operatedNames, outcomes.contrast, contrastMode), notes) };
     } else {
       contrast = localContrast(this.#home(meta.id, "main"));
     }
@@ -1242,7 +1359,7 @@ export class HireDesk {
         const api = apis.get(apiId);
         return api === undefined ? { id: apiId } : apiView(api);
       }),
-      caps: { maxCalls: this.#config.maxCalls, perCallMaxAtomic: this.#config.perCallMaxAtomic.toString(), totalMaxAtomic: this.#config.totalMaxAtomic.toString() },
+      caps: { maxCalls: this.#config.maxCalls, perCallMaxAtomic: this.#config.perCallMaxAtomic.toString(), perCallMaxTestUsdc: testUsdc(this.#config.perCallMaxAtomic), totalMaxAtomic: this.#config.totalMaxAtomic.toString(), totalMaxTestUsdc: testUsdc(this.#config.totalMaxAtomic) },
       requester: { id: this.#config.requesterId, label: "Sponsored requester; team test funds", operatedBy: "SubEtha" },
       instruction: meta.delegated !== undefined && this.#config.delegated !== undefined ? this.#config.delegated.instruction : this.#config.instruction,
       ...(delegated === undefined ? {} : { mode: "nested" }),
@@ -1252,7 +1369,7 @@ export class HireDesk {
       disclosures: HIRE_DISCLOSURES,
       // Every /hire call runs through the witness, the worker is found by ENS, and SubEtha runs the requester too.
       nonClaims: HIRE_NON_CLAIMS,
-      independentCheck: independentCheckOf(this.#config.requesterId, meta.id, ENS_NAME.test(meta.name) ? meta.name : undefined),
+      independentCheck: independentCheckOf(this.#config.requesterId, meta.id, ENS_NAME.test(meta.name) ? meta.name : undefined, subWorkersOf(delegated)),
       links: { self: `/api/hire/${meta.id}`, page: `/hire/${meta.id}` },
       ...(state === "running" ? { next: `Read /api/hire/${meta.id} again until state is "done".` } : {}),
     };
@@ -1265,22 +1382,39 @@ export class HireDesk {
  * Copyable commands that check a hire's signatures without this service's word: recover the signer of each signed
  * text from `hire.signedTexts` (cast or viem), then read the name's address record yourself (the ENS one-liners).
  */
-export function independentCheckOf(requesterId: string, id: string, ensName: string | undefined): Record<string, unknown> {
+export function independentCheckOf(requesterId: string, id: string, ensName: string | undefined, subWorkers: readonly { readonly ensName?: string | undefined }[] = []): Record<string, unknown> {
   const origin = /^sponsored:(https:\/\/[A-Za-z0-9.-]{1,253})$/.exec(requesterId)?.[1] ?? "<this site>";
   const url = `${origin}/api/hire/${isHireId(id) ? id : "<id>"}`;
-  const field = (key: string): string => `"$(jq -r '.hire.signedTexts.${key}' hire.json)"`;
+  const field = (base: string, key: string): string => `"$(jq -r '${base}.${key}' hire.json)"`;
+  const verifyLines = (base: string): string[] => [
+    `cast wallet verify --address ${field(base, "signer")} ${field(base, "acceptance.text")} ${field(base, "acceptance.signature")}`,
+    `cast wallet verify --address ${field(base, "signer")} ${field(base, "answer.text")} ${field(base, "answer.signature")}`,
+  ];
   return {
     what: "hire.signedTexts has the exact EIP-191 (personal_sign) texts the worker signed, the raw signatures and the address the requester checked them against (the ENS address record it resolved at hire.signedTexts.ensBlock). Recover the signer yourself, then read the address record yourself.",
-    cast: [
-      `curl -s ${url} > hire.json`,
-      `cast wallet verify --address ${field("signer")} ${field("acceptance.text")} ${field("acceptance.signature")}`,
-      `cast wallet verify --address ${field("signer")} ${field("answer.text")} ${field("answer.signature")}`,
-    ],
+    scope: OUTSIDER_CHECK_SCOPE,
+    cast: [`curl -s ${url} > hire.json`, ...verifyLines(".hire.signedTexts")],
     viem: `curl -s ${url} | node --input-type=module -e "import {recoverMessageAddress as r} from 'viem'; import {readFileSync} from 'node:fs'; const s=JSON.parse(readFileSync(0,'utf8')).hire.signedTexts; for (const k of ['acceptance','answer']) if (s[k]?.text) console.log(k, await r({message:s[k].text, signature:s[k].signature}), 'expected', s.signer)"`,
-    nested: "In a nested hire, delegated.children[].signedTexts has the same for each sub-worker (its own signer, acceptance and answer); check them the same way with that sub-worker's signer.",
+    nested: "In a nested hire, delegated.children[].signedTexts has the same for each sub-worker (its own signer, acceptance and answer), and subWorkers[] here has the commands filled in for each, by its index in delegated.children.",
+    // One entry per sub-worker of a nested hire, in the order of delegated.children: the same two checks against that
+    // sub-worker's own signer (after the curl line above), and the ENS one-liners for its name.
+    ...(subWorkers.length === 0
+      ? {}
+      : {
+          subWorkers: subWorkers.slice(0, 8).map((sub, index) => {
+            const name = typeof sub.ensName === "string" && ENS_NAME.test(sub.ensName) ? sub.ensName : undefined;
+            return { index, ...(name === undefined ? {} : { ensName: name }), signedTexts: `delegated.children[${index}].signedTexts`, cast: verifyLines(`.delegated.children[${index}].signedTexts`), ...(name === undefined ? {} : { ens: independentEnsCommands(name) }) };
+          }),
+        }),
     answerText: "The answer text binds sha256 digests: of the acceptance text, of the worker's exact answer (hire.signedTexts.answer.answerSha256), of its claims (canonical JSON) and of the requester's supplied-results transcript. hire.answer.text is cleaned for display and may differ from the exact answer when it held control characters or was cut.",
     ...(ensName === undefined ? {} : { ens: independentEnsCommands(ensName) }),
   };
+}
+
+/** The sub-workers of a nested part, in order, for `independentCheckOf`. */
+function subWorkersOf(delegated: unknown): { readonly ensName?: string }[] {
+  if (!isRecord(delegated) || !Array.isArray(delegated["children"])) return [];
+  return (delegated["children"] as unknown[]).map((child) => (isRecord(child) && typeof child["ensName"] === "string" ? { ensName: child["ensName"] } : {}));
 }
 
 /**
@@ -1498,7 +1632,7 @@ function partView(home: string, apis: ReadonlyMap<string, HireProvider>, operate
           },
         }),
     ...(verdictWorker === undefined ? {} : { workerChecks: { acceptanceValid: verdictWorker["acceptanceValid"] === true, answerSignatureValid: verdictWorker["answerSignatureValid"] === true, ...(typeof verdictWorker["reason"] === "string" ? { reason: untrustedText(verdictWorker["reason"], 60) } : {}) } }),
-    spending: ledgerSummary === undefined ? { readable: false } : { fromRequesterLedger: true, committedAtomic: ledgerSummary.consumed.toString(), reservedCalls: ledgerSummary.calls, routerConfirmedPaidCalls: confirmedPaid, note: SPENDING_NOTE },
+    spending: ledgerSummary === undefined ? { readable: false } : { fromRequesterLedger: true, committedAtomic: ledgerSummary.consumed.toString(), committedTestUsdc: testUsdc(ledgerSummary.consumed.toString()), reservedCalls: ledgerSummary.calls, routerConfirmedPaidCalls: confirmedPaid, note: SPENDING_NOTE },
     ...signedTextsOf(record, answer),
   };
 }
@@ -1576,7 +1710,7 @@ function callView(home: string, ledger: readonly LedgerLine[], callNumber: numbe
   const local = isRecord(verdict?.["local"]) ? (verdict!["local"] as Record<string, unknown>) : {};
   const responseSha256 = verdict?.["verified"] === true ? str(local["responseSha256"], SHA256_HEX) : undefined;
   return {
-    policy: reserved === undefined ? { state: terminal ? "not_reserved" : pending } : { state: "pass", detail: "Inside the mandate (API, per-call and total caps); reserved in the requester's ledger before signing.", totalAtomic: str(reserved.total, DIGITS), upstreamAtomic: str(reserved.upstream, DIGITS), routerFeeAtomic: str(reserved.routerFee, DIGITS) },
+    policy: reserved === undefined ? { state: terminal ? "not_reserved" : pending } : { state: "pass", detail: "Inside the mandate (API, per-call and total caps); reserved in the requester's ledger before signing.", totalAtomic: str(reserved.total, DIGITS), totalTestUsdc: testUsdc(str(reserved.total, DIGITS)), upstreamAtomic: str(reserved.upstream, DIGITS), upstreamTestUsdc: testUsdc(str(reserved.upstream, DIGITS)), routerFeeAtomic: str(reserved.routerFee, DIGITS), routerFeeTestUsdc: testUsdc(str(reserved.routerFee, DIGITS)) },
     paid: {
       state: paidState,
       ...(purchase?.outcome === undefined ? {} : { routerPurchaseOutcome: untrustedText(purchase.outcome, 40), routerPurchaseOutcomeMeaning: purchaseOutcomeMeaning(purchase.outcome) }),
@@ -1628,7 +1762,7 @@ const codes = (items: unknown, max = 20): string[] => (Array.isArray(items) ? it
 
 function budgetView(item: unknown): Record<string, unknown> {
   const b = isRecord(item) ? item : {};
-  return { totalAtomic: digits(b["total"]), perCallAtomic: digits(b["perCall"]), maxCalls: count(b["maxCalls"]), expiresAtMs: typeof b["expiresAtMs"] === "number" && Number.isSafeInteger(b["expiresAtMs"]) ? b["expiresAtMs"] : null };
+  return { totalAtomic: digits(b["total"]), totalTestUsdc: testUsdc(digits(b["total"])), perCallAtomic: digits(b["perCall"]), perCallTestUsdc: testUsdc(digits(b["perCall"])), maxCalls: count(b["maxCalls"]), expiresAtMs: typeof b["expiresAtMs"] === "number" && Number.isSafeInteger(b["expiresAtMs"]) ? b["expiresAtMs"] : null };
 }
 
 /** One claim of a task verdict as shown (own call, or a sub-worker's call when it carries `childTaskId`). */
@@ -1669,7 +1803,7 @@ export function delegatedView(input: DelegatedViewInput): Record<string, unknown
     allowed: {
       childNames: input.allowed.childNames.filter((name) => ENS_NAME.test(name)),
       maxChildren: input.allowed.maxChildren,
-      ...(input.childBudget === undefined ? {} : { childBudget: { maxCalls: input.childBudget.maxCalls, totalMaxAtomic: input.childBudget.totalMaxAtomic.toString(), perCallMaxAtomic: input.childBudget.perCallMaxAtomic.toString() } }),
+      ...(input.childBudget === undefined ? {} : { childBudget: { maxCalls: input.childBudget.maxCalls, totalMaxAtomic: input.childBudget.totalMaxAtomic.toString(), totalMaxTestUsdc: testUsdc(input.childBudget.totalMaxAtomic), perCallMaxAtomic: input.childBudget.perCallMaxAtomic.toString(), perCallMaxTestUsdc: testUsdc(input.childBudget.perCallMaxAtomic) } }),
     },
     attribution: "A sub-worker's signed answer is attribution, not verification: its signature says only that the key its ENS name resolved to when hired wrote that answer. Only calls the requester paid for and verified itself back a claim.",
   };
@@ -1691,7 +1825,7 @@ export function delegatedView(input: DelegatedViewInput): Record<string, unknown
               depth,
               role: depth === 0 ? "root" : "sub_worker",
               caps: budgetView(node["caps"]),
-              used: { consumedAtomic: digits(used["consumed"]), calls: count(used["calls"]), children: count(used["children"]) },
+              used: { consumedAtomic: digits(used["consumed"]), consumedTestUsdc: testUsdc(digits(used["consumed"])), calls: count(used["calls"]), children: count(used["children"]) },
             };
           }),
         };
@@ -1782,10 +1916,10 @@ function childView(input: DelegatedViewInput, child: Record<string, unknown>): R
     answer: answer["present"] === true ? { present: true, untrusted: true, text: untrustedText(answer["text"], 4000, true) } : { present: false },
     claims: (Array.isArray(child["claims"]) ? (child["claims"] as unknown[]) : []).filter(isRecord).slice(0, 20).map(claimView),
     calls,
-    summary: { reservedCalls: count(summary["paidCalls"]), verifiedCalls: count(summary["verifiedCalls"]), committedAtomic: digits(summary["consumed"]) },
+    summary: { reservedCalls: count(summary["paidCalls"]), verifiedCalls: count(summary["verifiedCalls"]), committedAtomic: digits(summary["consumed"]), committedTestUsdc: testUsdc(digits(summary["consumed"])) },
     budget: {
       caps,
-      used: { consumedAtomic: digits(used["consumed"]), calls: count(used["calls"]) },
+      used: { consumedAtomic: digits(used["consumed"]), consumedTestUsdc: testUsdc(digits(used["consumed"])), calls: count(used["calls"]) },
       ...(configured === undefined ? {} : { withinConfigured: caps["maxCalls"] as number <= configured.maxCalls && BigInt(caps["totalAtomic"] as string) <= configured.totalMaxAtomic && BigInt(caps["perCallAtomic"] as string) <= configured.perCallMaxAtomic }),
     },
     problems: codes(child["problems"]),
@@ -1949,6 +2083,44 @@ export function withTreeTotals(part: Record<string, unknown>, delegated: Record<
 export const TREE_INCOMPLETE_NOTE =
   "These totals are NOT complete: some of the requester's records of this hire could not be read or disagree (see delegated.problems, delegated.children[].problems and delegated.tree). A figure shown here may be missing calls or spending; a zero is not a statement that nothing was reserved or paid.";
 
+/** Said with the tree totals of a hire that is still running (instead of any statement about its records). */
+export const TREE_IN_PROGRESS_NOTE =
+  'This hire is still in progress: these totals are provisional and count only what the requester has recorded so far. They are final when state is "done".';
+
+/** Said with `summary.wholeHire` of a nested hire. */
+export const WHOLE_HIRE_NOTE =
+  "The whole hire: the hired worker's own calls plus its sub-workers' calls, counted from the requester's own records. A call is counted as paid or verified only when the requester's records say so, so reservedCalls can be larger than verifiedCalls. Read this first. reservedCalls, paidCalls and verifiedCalls directly under summary are the hired worker's OWN calls only (it may make none: its sub-worker makes them); summary.tree has the same totals with their parts and whether the records are complete.";
+
+/**
+ * Presentation of a hire part's totals, applied after the totals were computed (`withTreeTotals`) and read by no
+ * decision: `summary.wholeHire` (the tree totals of a nested hire; `null` for a plain hire, whose summary is itself
+ * the whole hire), each committed amount also in test USDC, and, for a hire that is still running, `inProgress` with
+ * a note that the totals are provisional (`complete` stays as computed).
+ */
+export function withWholeHire(part: Record<string, unknown>, nested: boolean, running = false): Record<string, unknown> {
+  if (!isRecord(part["summary"])) return part;
+  const { wholeHire: _previous, ...summary } = part["summary"];
+  const raw = isRecord(summary["tree"]) ? summary["tree"] : undefined;
+  if (raw === undefined) return { ...part, summary: nested ? summary : { ...summary, wholeHire: null } };
+  const withUsdc = (node: unknown): unknown => (isRecord(node) ? { ...node, committedTestUsdc: testUsdc(node["committedAtomic"]) } : node);
+  const tree = {
+    ...(withUsdc(raw) as Record<string, unknown>),
+    own: withUsdc(raw["own"]),
+    subWorkers: withUsdc(raw["subWorkers"]),
+    ...(running ? { inProgress: true, note: `${TREE_TOTALS_NOTE} ${TREE_IN_PROGRESS_NOTE}` } : {}),
+  };
+  const wholeHire = {
+    reservedCalls: count(raw["reservedCalls"]),
+    paidCalls: count(raw["paidCalls"]),
+    verifiedCalls: count(raw["verifiedCalls"]),
+    committedAtomic: digits(raw["committedAtomic"]),
+    committedTestUsdc: testUsdc(digits(raw["committedAtomic"])),
+    ...(running ? { inProgress: true } : {}),
+    note: WHOLE_HIRE_NOTE,
+  };
+  return { ...part, summary: { ...summary, wholeHire, tree } };
+}
+
 /**
  * Whether a delegated section (the whole one, or one sub-worker's) reports no problem. `recordsComplete` is set by
  * `delegatedView` / `childView` from the verdict's own problem list (before it is cut to fixed codes for display). A
@@ -1963,8 +2135,14 @@ function sectionRecordsComplete(section: Record<string, unknown>): boolean {
 const CLEAN_ENDING = "done";
 
 /** The rule behind `verification.allCallsVerified` and the VERIFIED badge, in words (API and guides). */
-export const VERIFICATION_RULE =
-  'VERIFIED (allCallsVerified) only when all of these hold: (1) the hire is finished, was not interrupted or refused, and the requester recorded the ending "done" for it (hire.ended; any other ending, such as worker_gone, idle_timeout or mandate_expired, is not enough); (2) the requester\'s records of it are complete: its ledger was read, its task verdict\'s count of reserved calls equals its ledger\'s, and in a nested hire also the delegated verdict and the budget journal were read, no record problem is reported, each sub-worker\'s count of reserved calls agrees with its own ledger, and the budget journal\'s figures (calls and amount charged to the root, and to each sub-worker) equal the sums of the ledgers; a hire whose requester home is no longer on disk, or whose home is there without its ledger, with a missing or damaged record, or whose per-call records (each reserved call\'s own verdict and decrypted response, as they are when the view is served) do not give the same reserved and verified counts as the stored verdicts, counts as not complete; (3) at least one paid call was reserved; (4) every reserved call, the hired worker\'s own and (in a nested hire) every sub-worker\'s, was verified by the requester itself, and every sub-worker that reserved a call handed in its answer and, where an ending is recorded for it, ended "done". Otherwise FINISHED. verifiedCalls and reservedCalls are the counts themselves and never decide the badge alone. A hire request the requester refused before anything was reserved does not count against this.';
+export const VERIFICATION_RULE = [
+  "VERIFIED: the hire ended done, at least one call was reserved, every reserved call of the worker and its sub-workers was verified by the requester, and the requester's records are all present and agree with each other. Otherwise FINISHED. In detail, allCallsVerified is true only when all four of these hold:",
+  '1. Ending. The hire is finished, was not interrupted or refused, and the requester recorded the ending "done" for it (hire.ended). Any other ending, such as worker_gone, idle_timeout or mandate_expired, is not enough.',
+  "2. Records. The requester's records of the hire are complete. Its ledger was read, and its task verdict's count of reserved calls equals its ledger's. In a nested hire also: the delegated verdict and the budget journal were read; no record problem is reported; each sub-worker's count of reserved calls agrees with its own ledger; and the budget journal's figures (calls and amount charged to the root, and to each sub-worker) equal the sums of the ledgers. Not complete: a hire whose requester home is no longer on disk; a home that is there without its ledger, or with a missing or damaged record; per-call records (each reserved call's own verdict and decrypted response, as they are when the view is served) that do not give the same reserved and verified counts as the stored verdicts.",
+  "3. Calls. At least one paid call was reserved.",
+  '4. Verification. Every reserved call was verified by the requester itself: the hired worker\'s own and, in a nested hire, every sub-worker\'s. Every sub-worker that reserved a call handed in its answer and, where an ending is recorded for it, ended "done".',
+  "verifiedCalls and reservedCalls are the counts themselves and never decide the badge alone. A hire request the requester refused before anything was reserved does not count against this.",
+].join("\n");
 
 /**
  * The one decision behind the VERIFIED badge, for plain and nested hires alike, from a finished view's own parts. A
@@ -2016,6 +2194,8 @@ export function recomputedView(view: unknown): unknown {
     hire = { ...hire, summary };
   }
   if (view["mode"] === "nested" && isRecord(view["delegated"])) hire = withTreeTotals(hire, view["delegated"]);
+  // Presentation only (the rule below reads none of it): `summary.wholeHire` and the amounts in test USDC.
+  hire = withWholeHire(hire, view["mode"] === "nested");
   const out = { ...rest, hire };
   return { ...out, verification: verificationOf(out) };
 }
@@ -2027,6 +2207,19 @@ export function recomputedView(view: unknown): unknown {
 const escapeHtml = (text: unknown): string => String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const SAFE_LINK = /^https:\/\/(sepolia\.app\.ens\.domains\/[a-z0-9.-]{1,255}|sepolia\.etherscan\.io\/(address\/0x[0-9a-fA-F]{40}|block\/[0-9]{1,12})|sepolia\.basescan\.org\/tx\/0x[0-9a-fA-F]{64})$/;
 const safeLink = (href: unknown, text: string): string => (typeof href === "string" && SAFE_LINK.test(href) ? `<a href="${escapeHtml(href)}" rel="noopener noreferrer">${escapeHtml(text)}</a>` : "");
+
+/** An amount for people, escaped: the smallest-unit figure and the same in test USDC (`11000 smallest units (0.011 test USDC)`). */
+const amountHtml = (atomic: unknown): string => {
+  const decimal = testUsdc(atomic);
+  return decimal === undefined ? `${escapeHtml(atomic)} smallest units of test USDC` : `${escapeHtml(atomic)} smallest units (${escapeHtml(decimal)})`;
+};
+
+/** The operator's note of a worker view as an escaped row, when it has one (label fixed; the text is configuration). */
+function operatorNoteRow(worker: unknown, who: string, row: (label: string, html: string) => void): void {
+  const note = isRecord(worker) && isRecord(worker["operatorNote"]) ? worker["operatorNote"] : undefined;
+  if (note === undefined || typeof note["text"] !== "string") return;
+  row(`What runs ${who} (the operator's statement)`, `${escapeHtml(note["text"])} <em>${escapeHtml(OPERATOR_NOTE_LABEL)}</em>`);
+}
 
 /** The digest of the response the requester decrypted for a verified call, as escaped HTML (or nothing). */
 const responseHashHtml = (call: Record<string, unknown>): string => (typeof call["responseSha256"] === "string" && SHA256_HEX.test(call["responseSha256"]) ? `; proven response sha256 <code>${escapeHtml(call["responseSha256"])}</code>` : "");
@@ -2062,6 +2255,7 @@ export function hireNoscript(view: unknown): string {
     row("agent-context (untrusted text)", textOf(records["agent-context"]));
     row("agent-endpoint[mcp] (untrusted text)", `<code>${textOf(records["agent-endpoint[mcp]"])}</code>`);
     if (records["agent-endpoint[web]"] !== undefined) row("agent-endpoint[web] (untrusted text)", `<code>${textOf(records["agent-endpoint[web]"])}</code>`);
+    operatorNoteRow(worker, "this worker", row);
   }
   const steps = Array.isArray(part["steps"]) ? part["steps"].filter(isRecord) : [];
   for (const step of steps) row(`Step ${String(step["step"])}`, escapeHtml(step["state"]));
@@ -2093,14 +2287,27 @@ export function hireNoscript(view: unknown): string {
   if (tree !== undefined) {
     row(
       "Whole hire (the worker and its sub-workers)",
-      `${n(tree["verifiedCalls"])} verified call(s), ${n(tree["paidCalls"])} paid as the Router confirmed, ${n(tree["reservedCalls"])} reserved; of these, by its sub-worker(s): ${n(sub["verifiedCalls"])} verified, ${n(sub["paidCalls"])} paid, ${n(sub["reservedCalls"])} reserved. Committed against the cap: ${escapeHtml(digits(tree["committedAtomic"]))} smallest units of test USDC. ${escapeHtml(tree["note"])}`,
+      `${n(tree["verifiedCalls"])} verified call(s), ${n(tree["paidCalls"])} paid as the Router confirmed, ${n(tree["reservedCalls"])} reserved; of these, by its sub-worker(s): ${n(sub["verifiedCalls"])} verified, ${n(sub["paidCalls"])} paid, ${n(sub["reservedCalls"])} reserved. Committed against the cap: ${amountHtml(digits(tree["committedAtomic"]))}. ${escapeHtml(tree["note"])}`,
     );
   }
   const ownWord = tree === undefined ? "calls" : "the worker's own calls";
   if (summary !== undefined) row("Quotes and calls", `${escapeHtml(summary["matchedQuotes"])} of ${escapeHtml(summary["claims"])} quotes matched (${escapeHtml(summary["quotes"])}); ${ownWord}: ${escapeHtml(summary["reservedCalls"] ?? 0)} reserved, ${escapeHtml(summary["paidCalls"] ?? 0)} paid as the Router confirmed, ${escapeHtml(summary["verifiedCalls"] ?? 0)} verified`);
   const spending = isRecord(part["spending"]) ? part["spending"] : undefined;
-  if (spending?.["committedAtomic"] !== undefined) row(tree === undefined ? "Committed against the cap (requester's ledger)" : "Committed by the worker's own calls (requester's ledger)", `${escapeHtml(spending["committedAtomic"])} smallest units of test USDC. ${escapeHtml(SPENDING_NOTE)}`);
+  if (spending?.["committedAtomic"] !== undefined) row(tree === undefined ? "Committed against the cap (requester's ledger)" : "Committed by the worker's own calls (requester's ledger)", `${amountHtml(spending["committedAtomic"])}. ${escapeHtml(SPENDING_NOTE)}`);
   if (isRecord(v["delegated"])) delegatedNoscriptRows(v["delegated"], row);
+  // The copyable checks (`independentCheck`): the signature lines for the worker and each sub-worker, the ENS
+  // one-liner for each name, and what an outsider can and cannot check from this page.
+  const check = isRecord(v["independentCheck"]) ? v["independentCheck"] : undefined;
+  if (check !== undefined && signed !== undefined) {
+    const lines = (item: unknown): string => (Array.isArray(item) ? item.filter((line): line is string => typeof line === "string").join("\n") : "");
+    const ensLines = (item: unknown): string => (isRecord(item) && isRecord(item["cast"]) && typeof item["cast"]["address"] === "string" ? `${typeof item["rpcCheck"] === "string" ? `${item["rpcCheck"]}\n` : ""}${item["cast"]["address"]}` : "");
+    row("Check the signatures yourself (cast and jq)", `<pre>${escapeHtml(lines(check["cast"]))}</pre>`);
+    if (ensLines(check["ens"]) !== "") row("Read the worker's address record yourself", `<pre>${escapeHtml(ensLines(check["ens"]))}</pre>`);
+    for (const sub of Array.isArray(check["subWorkers"]) ? check["subWorkers"].filter(isRecord) : []) {
+      row(`Check sub-worker ${String(sub["ensName"] ?? sub["index"] ?? "")} yourself (after the curl line above)`, `<pre>${escapeHtml(lines(sub["cast"]))}${ensLines(sub["ens"]) === "" ? "" : `\n${escapeHtml(ensLines(sub["ens"]))}`}</pre>`);
+    }
+    if (typeof check["scope"] === "string") row("What you can check from this page", escapeHtml(check["scope"]));
+  }
   const contrast = isRecord(v["contrast"]) ? v["contrast"] : {};
   const contrastSummary = isRecord(contrast["summary"]) ? contrast["summary"] : undefined;
   const contrastAnswer = isRecord(contrast["answer"]) ? contrast["answer"] : undefined;
@@ -2121,7 +2328,7 @@ function delegatedNoscriptRows(d: Record<string, unknown>, row: (label: string, 
     const caps = isRecord(node["caps"]) ? node["caps"] : {};
     const used = isRecord(node["used"]) ? node["used"] : {};
     // Labels are plain text (`row` escapes them); values are escaped here.
-    row(`Budget of the ${node["role"] === "root" ? "root" : "sub-worker"} ${String(node["taskId"] ?? "")}`, `used ${escapeHtml(used["consumedAtomic"])} of ${escapeHtml(caps["totalAtomic"])} smallest units, ${escapeHtml(used["calls"])} of ${escapeHtml(caps["maxCalls"])} calls, per call at most ${escapeHtml(caps["perCallAtomic"])}`);
+    row(`Budget of the ${node["role"] === "root" ? "root" : "sub-worker"} ${String(node["taskId"] ?? "")}`, `used ${amountHtml(used["consumedAtomic"])} of ${amountHtml(caps["totalAtomic"])}, ${escapeHtml(used["calls"])} of ${escapeHtml(caps["maxCalls"])} calls, per call at most ${amountHtml(caps["perCallAtomic"])}`);
   }
   const children = Array.isArray(d["children"]) ? (d["children"] as unknown[]).filter(isRecord) : [];
   for (const child of children) {
@@ -2132,6 +2339,7 @@ function delegatedNoscriptRows(d: Record<string, unknown>, row: (label: string, 
       `Sub-worker ${String(child["ensName"] ?? "")} (hire seq ${String(child["parentSeq"] ?? "")})`,
       `task <code>${escapeHtml(child["childTaskId"])}</code>, ${escapeHtml(child["status"])}${child["reason"] === null || child["reason"] === undefined ? "" : ` (${escapeHtml(child["reason"])})`}; address record <code>${escapeHtml(snapshot["address"])}</code> at block ${escapeHtml(snapshot["block"])} ${safeLink(links["address"], "Etherscan")} ${safeLink(links["block"], "block")}; acceptance signature ${attribution["acceptanceValid"] === true ? "valid" : "not valid"}, answer signature ${attribution["answerSignatureValid"] === true ? "valid" : "not valid"} (attribution only)`,
     );
+    operatorNoteRow(child["worker"], `sub-worker ${String(child["ensName"] ?? "")}`, row);
     const calls = Array.isArray(child["calls"]) ? (child["calls"] as unknown[]).filter(isRecord) : [];
     for (const call of calls) {
       const paid = isRecord(call["paid"]) ? call["paid"] : {};
@@ -2153,7 +2361,8 @@ export function recentNoscript(list: readonly RecentHire[]): string {
     .filter((entry) => isHireId(entry.id))
     .map((entry) => {
       const tree = entry.result?.tree;
-      const verified = tree === undefined ? `${escapeHtml(entry.result?.verifiedCalls)} verified call(s)` : `${escapeHtml(tree.verifiedCalls)} verified call(s)${tree.subWorkerVerifiedCalls > 0 ? ` (${escapeHtml(tree.subWorkerVerifiedCalls)} by its sub-worker)` : ""}`;
+      // `result.verifiedCalls` and `result.reservedCalls` count the whole hire (a nested hire's sub-worker calls included).
+      const verified = `${escapeHtml(entry.result?.verifiedCalls)} verified call(s)${tree !== undefined && tree.subWorkerVerifiedCalls > 0 ? ` (${escapeHtml(tree.subWorkerVerifiedCalls)} by its sub-worker)` : ""}`;
       const result = entry.result === undefined ? escapeHtml(entry.state) : `<strong>${entry.result.badge === "VERIFIED" && entry.result.allCallsVerified ? "VERIFIED" : "FINISHED"}</strong> · ${verified}, ${escapeHtml(entry.result.matchedQuotes)} of ${escapeHtml(entry.result.claims)} quotes matched${entry.result.answerSigned ? ", answer signed by the name's key" : ""}`;
       return `<li><a href="/hire/${entry.id}">${escapeHtml(entry.name)}</a> · ${escapeHtml(entry.createdAt)} · ${result}</li>`;
     });

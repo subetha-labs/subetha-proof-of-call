@@ -127,3 +127,59 @@ sepolia.app.ens.domains UI.
 
 - Manager: 0.049999999693489162 Sepolia ETH (from 0.05), 1.999979 MockUSDC left.
 - Worker signer: untouched (it only signs messages; no transactions were sent from it).
+
+## worker-01.subetha-agents.eth (the sub-worker)
+
+Registered on 2026-12-04 at 19:01 UTC (block 12271262; 2026-12-05 in Japan, where it was done), after the above, on the same chain (Ethereum Sepolia, chain id 11155111). It is the sub-worker
+of a nested hire. No private keys appear in this record.
+
+| Item | Value |
+| --- | --- |
+| Name | `worker-01.subetha-agents.eth`, owned by the manager `0xffA4f110b2247625De44134112dB4FF21E6fdFf1` |
+| Issued from | UserRegistry proxy `0x302914C6aA2599A34812aC498c4963D395B732E9` (the subregistry of `subetha-agents.eth`) |
+| Resolver | PermissionedResolver proxy `0x0E37d85df3156DAe61A3E4A2982FE9a6a3a42Ac7` (the same as `research`) |
+| Expiry | the parent's expiry, 1827935208 (2027-12-04 15:46:48 UTC) |
+| Roles on the subname | set-resolver, set-subregistry and transfer-admin (the same as `research`) |
+| ETH address record | `0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609` (the worker-01 signing address; a key of its own, kept by the operator) |
+| Cost | 0.000000407048902321 Sepolia ETH in gas (407,048,902,321 wei over 2 transactions). No registration fee for a subname. |
+
+### Transactions (both from the manager, both status success)
+
+| # | Step | Block | Tx |
+| --- | --- | --- | --- |
+| 1 | `UserRegistry.register("worker-01", manager, no subregistry, resolver=PermissionedResolver, roles, expiry = parent expiry)` | 12271262 | [0x63319d61…aee0](https://sepolia.etherscan.io/tx/0x63319d61bc3fb9c4c6219d90afa2dce771bed3774588b63556829eddd3f5aee0) |
+| 2 | `PermissionedResolver.multicall` setting the records below | 12271263 | [0x0396ddfa…1b73](https://sepolia.etherscan.io/tx/0x0396ddfac0f0a4c870168db65f5a65eac5a86f8ac195fa92a912a65b226d1b73) |
+
+### Records
+
+- ETH address (coin type 60) = `0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609`
+- `agent-context` = `SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1`
+- `agent-endpoint[mcp]` = `https://witness.subethalabs.com/worker-01/mcp`
+- `agent-endpoint[web]` = `https://demo.subethalabs.com/hire`
+
+### Resolution check
+
+A read-only `cast call` of `UniversalResolver.resolve(dnsEncode(name), <profile call>)` against
+`https://ethereum-sepolia-rpc.publicnode.com`, pinned to block **12271263**, via the UpgradableUniversalResolverProxy
+`0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe` (the address was also read via UniversalResolverV2
+`0x24e1d8e068620b647ca097f961a61055f4f42d72` at the same block, with the same result):
+
+```
+worker-01.subetha-agents.eth | addr(bytes32) | resolver=0x0E37d85df3156DAe61A3E4A2982FE9a6a3a42Ac7 | 0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609
+worker-01.subetha-agents.eth | addr(bytes32,uint256) 60 | resolver=0x0E37d85df3156DAe61A3E4A2982FE9a6a3a42Ac7 | 0x20e2e26979ae32eb7836c6c35c95fde04be26609
+worker-01.subetha-agents.eth | text agent-context | resolver=0x0E37d85df3156DAe61A3E4A2982FE9a6a3a42Ac7 | "SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1"
+worker-01.subetha-agents.eth | text agent-endpoint[mcp] | resolver=0x0E37d85df3156DAe61A3E4A2982FE9a6a3a42Ac7 | "https://witness.subethalabs.com/worker-01/mcp"
+worker-01.subetha-agents.eth | text agent-endpoint[web] | resolver=0x0E37d85df3156DAe61A3E4A2982FE9a6a3a42Ac7 | "https://demo.subethalabs.com/hire"
+```
+
+`UserRegistry.findOwner("worker-01")` = the manager (it was the zero address before transaction 1).
+
+The project's own resolver (`packages/identity/src/resolve-cli.ts`, with the same public Sepolia RPC) answered `ok: true`,
+address `0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609`, at block 12271264 (hash
+`0x8646963a280c2415dfc4040f202f0020f7f9a420fdd9b698f4f8729f6cf68468`), with the `agent-context` and the `mcp` and `web`
+endpoints as above.
+
+Not verified: display in the sepolia.app.ens.domains UI.
+
+Balances after: manager 0.049999592644586841 Sepolia ETH (from 0.049999999693489162); the worker-01 signer is unfunded
+and no transaction was sent from it.

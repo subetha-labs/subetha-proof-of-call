@@ -67,14 +67,22 @@ Requirements: Node.js 22 or later, on macOS arm64 or Linux arm64 (glibc). Other 
 
    ```sh
    umask 077
+   mkdir -p ~/.config/subetha
    # one line: your Base Sepolia test key, 0x + 64 hex characters
    $EDITOR ~/.config/subetha/funding.key
    # the witness's published shared Router principal: {"principalId": "…", "token": "…"}
    $EDITOR ~/.config/subetha/router-access.json
    ```
 
-   **Where to get the Router principal:** see the repository README, section "Use the public witness". It is not
-   repeated here.
+   **Where to get the Router principal:** the two values of `router-access.json` for the public witness are published
+   in the repository README, section "Use the public witness":
+   <https://github.com/subetha-labs/subetha-proof-of-call#use-the-public-witness>. Copy the JSON line from there; it
+   is not repeated here.
+
+   **Test funds:** the address of your funding key needs Base Sepolia test USDC. Circle's testnet faucet gives it:
+   <https://faucet.circle.com> (choose USDC on Base Sepolia). `poc setup` prints the payer address to fund. It needs
+   no Base Sepolia ETH: the requester only signs a transfer authorization (x402, EIP-3009), and a facilitator
+   submits it on chain.
 
 4. **Set up**: checks the prerequisites, shows your payer address and the testnet asset, reads
    `GET <witness>/v1/witness` and shows the witness identity it will trust (its Router recipient address, executor
@@ -84,10 +92,14 @@ Requirements: Node.js 22 or later, on macOS arm64 or Linux arm64 (glibc). Other 
 
    ```sh
    poc setup \
-     --witness https://<witness origin> \
+     --witness https://witness.subethalabs.com \
      --funding-key-file ~/.config/subetha/funding.key \
-     --router-access-file ~/.config/subetha/router-access.json
+     --router-access-file ~/.config/subetha/router-access.json \
+     --ens-rpc-url https://ethereum-sepolia-rpc.publicnode.com
    ```
+
+   `https://witness.subethalabs.com` is SubEtha's public witness; another witness has another origin and its own
+   access values. `--ens-rpc-url` is needed to hire workers by ENS name (more on it below).
 
    Setup says which binary it uses: `the prebuilt binary of the npm package … is used`, with its sha256 marked
    `(the pinned SubEtha build)`. It finds the SRS at the default location of `poc fetch-srs`; `--srs <file>` (or
@@ -104,7 +116,8 @@ Requirements: Node.js 22 or later, on macOS arm64 or Linux arm64 (glibc). Other 
      with `--delivery-bin <path>` (or switch with `--use-packaged-delivery`).
 
    To hire workers by ENS name, also give a Sepolia JSON-RPC endpoint: `--ens-rpc-url https://<sepolia rpc>` (https,
-   no credentials in the URL's user part), and optionally `--ens-universal-resolver <address>` to override the Sepolia
+   no credentials in the URL's user part; one public endpoint that needs no key is
+   `https://ethereum-sepolia-rpc.publicnode.com`), and optionally `--ens-universal-resolver <address>` to override the Sepolia
    Universal Resolver. Setup shows only the RPC's origin. The URL is kept in `config.json` (mode 600); if it carries an
    API key you would rather not store, leave it out and set `ENS_RPC_URL` (and `ENS_UNIVERSAL_RESOLVER`) in the MCP
    server's environment instead: `poc mcp` uses those when set, else the values from setup. There is no default RPC

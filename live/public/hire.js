@@ -66,9 +66,9 @@
       answer.body.hires.forEach(function (entry) {
         var li = el("li");
         var r = entry.result;
-        // A nested hire's calls are counted over the whole hire: the agent's own plus its sub-worker's, each
-        // verified by the requester itself (result.tree).
-        var verified = r ? (r.tree ? r.tree.verifiedCalls : r.verifiedCalls) : 0;
+        // result.verifiedCalls and result.reservedCalls count the whole hire: for a nested hire the agent's own calls
+        // plus its sub-worker's, each verified by the requester itself (the agent's own are under result.own).
+        var verified = r ? r.verifiedCalls || 0 : 0;
         var bySub = r && r.tree && r.tree.subWorkerVerifiedCalls > 0 ? " (" + r.tree.subWorkerVerifiedCalls + " by its sub-worker)" : "";
         // The badge is the server's decision (result.badge: every reserved call of the hire verified, records
         // complete); the count beside it never decides it.
@@ -116,6 +116,7 @@
           var details = el("details");
           details.appendChild(el("summary", null, "Read these records yourself"));
           details.appendChild(el("p", "meta", entry.checkIt.note));
+          if (entry.checkIt.rpcCheck) details.appendChild(cmd(entry.checkIt.rpcCheck));
           details.appendChild(cmd(entry.checkIt.cast.address));
           details.appendChild(cmd(entry.checkIt.cast.agentContext));
           details.appendChild(cmd(entry.checkIt.cast.agentEndpointMcp));
@@ -151,10 +152,19 @@
     if (check.cast) { box.appendChild(el("p", "meta", "With cast and jq:")); box.appendChild(cmd(check.cast.join("\n"))); }
     if (check.viem) { box.appendChild(el("p", "meta", "With viem (npm i viem):")); box.appendChild(cmd(check.viem)); }
     if (check.answerText) box.appendChild(el("p", "meta", check.answerText));
+    // The ENS one-liner, after a first line that stops with a plain message when SEPOLIA_RPC is not set.
+    var ensCmd = function (ens) { return cmd((ens.rpcCheck ? ens.rpcCheck + "\n" : "") + ens.cast.address); };
     if (check.ens) {
       box.appendChild(el("p", "meta", "Then read the address record yourself. " + check.ens.note));
-      box.appendChild(cmd(check.ens.cast.address));
+      box.appendChild(ensCmd(check.ens));
     }
+    // A nested hire: the same checks for each sub-worker, with its own signer and its own name.
+    (check.subWorkers || []).forEach(function (sub) {
+      box.appendChild(el("p", "meta", "Sub-worker " + (sub.ensName || sub.index) + " (" + sub.signedTexts + "), after the curl line above:"));
+      if (sub.cast) box.appendChild(cmd(sub.cast.join("\n")));
+      if (sub.ens && sub.ens.cast) box.appendChild(ensCmd(sub.ens));
+    });
+    if (check.scope) box.appendChild(el("p", "meta", check.scope));
   }
 
   var info = null;
@@ -175,6 +185,9 @@
       status.textContent = "Ready. Up to " + data.caps.maxCalls + " paid calls per hire, at most " + units(data.caps.totalMaxAtomic) + " per hire, from the team's test funds.";
     }
     if (!$("name").value) $("name").value = data.defaultName;
+    // What the operator says runs each worker it operates (its statement; the requester cannot check it).
+    var declared = (data.operatorNotes && data.operatorNotes.notes) || [];
+    if (declared.length) $("worker-kinds").textContent = "On this service the operator declares: " + declared.map(function (entry) { return entry.name + ": " + entry.text; }).join("; ") + ". This is the operator's statement; the requester cannot check it.";
     $("instruction").textContent = "“" + data.instruction + "”";
     $("caps").textContent = "Fixed caps: at most " + data.caps.maxCalls + " paid calls, " + units(data.caps.perCallMaxAtomic) + " per call including the Router's fee, " + units(data.caps.totalMaxAtomic) + " per hire. The worker can only name an API from this list; it cannot set an amount, a URL or a header.";
     // The nested option (variant D): shown only when the service has it on.
@@ -231,6 +244,8 @@
     fact(list, "Pinned block", el("code", null, (resolution.block || {}).number), [link(links.block, "Etherscan")]);
     fact(list, "Block hash", el("code", null, (resolution.block || {}).hash));
     if (resolution.pinnedAddress) fact(list, "Endpoint address used for every request of the hire", el("code", null, resolution.pinnedAddress));
+    // The operator's own statement of what runs behind this name, with its fixed label (never a checked fact).
+    if (resolution.operatorNote && resolution.operatorNote.text) fact(list, "What runs this worker (the operator's statement)", resolution.operatorNote.text, [el("span", "meta", resolution.operatorNote.label)]);
   }
 
   function resolve(event) {
@@ -379,7 +394,7 @@
     }
     if (tree) {
       var own = tree.own || {};
-      node.appendChild(el("p", "meta", "Whole hire, from the requester's own records: " + (tree.verifiedCalls || 0) + " verified call(s), " + (tree.paidCalls || 0) + " paid, " + units(tree.committedAtomic) + " committed over " + (tree.reservedCalls || 0) + " reserved call(s). The agent itself: " + (own.verifiedCalls || 0) + " verified of " + (own.reservedCalls || 0) + " reserved. Its sub-worker(s): " + (sub.verifiedCalls || 0) + " verified of " + (sub.reservedCalls || 0) + " reserved, each paid for and verified by the requester itself." + (tree.complete === false ? " These totals are NOT complete: some of the requester's records of this hire could not be read or disagree, so a figure may be missing calls or spending." : "")));
+      node.appendChild(el("p", "meta", "Whole hire, from the requester's own records: " + (tree.verifiedCalls || 0) + " verified call(s), " + (tree.paidCalls || 0) + " paid, " + units(tree.committedAtomic) + " committed over " + (tree.reservedCalls || 0) + " reserved call(s). The agent itself: " + (own.verifiedCalls || 0) + " verified of " + (own.reservedCalls || 0) + " reserved. Its sub-worker(s): " + (sub.verifiedCalls || 0) + " verified of " + (sub.reservedCalls || 0) + " reserved, each paid for and verified by the requester itself." + (tree.inProgress ? " The hire is still in progress: these totals are provisional." : tree.complete === false ? " These totals are NOT complete: some of the requester's records of this hire could not be read or disagree, so a figure may be missing calls or spending." : "")));
     } else if (part.spending && part.spending.fromRequesterLedger) node.appendChild(el("p", "meta", "Requester's ledger: " + units(part.spending.committedAtomic) + " over " + part.spending.reservedCalls + " reserved call(s). " + (part.spending.note || "")));
   }
 

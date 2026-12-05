@@ -114,7 +114,15 @@ export function dnsEncodeHex(name: string): string {
  * Copyable commands that read a name's records independently through the Universal Resolver's `resolve()`. The RPC is
  * left to the reader (`$SEPOLIA_RPC`): this service never prints the RPC it uses.
  */
-export function independentEnsCommands(name: string): { readonly cast: { readonly address: string; readonly agentContext: string; readonly agentEndpointMcp: string }; readonly viem: string; readonly note: string } | undefined {
+/**
+ * The first line of the printed ENS commands: without `SEPOLIA_RPC` it stops with a plain message (otherwise `cast`
+ * fails with an obscure error). This service prints no RPC URL of its own: the one it uses is a guarded secret, and
+ * the output guard withholds any response that contains it. The repository README names a public Sepolia RPC.
+ */
+export const SEPOLIA_RPC_CHECK =
+  ': "${SEPOLIA_RPC:?set SEPOLIA_RPC to a Sepolia JSON-RPC URL first (export SEPOLIA_RPC=...); the repository README names a public one under Check it yourself}"';
+
+export function independentEnsCommands(name: string): { readonly rpcCheck: string; readonly cast: { readonly address: string; readonly agentContext: string; readonly agentEndpointMcp: string }; readonly viem: string; readonly note: string } | undefined {
   const normalized = normalizeEnsName(name);
   if (normalized === undefined || normalized !== name) return undefined;
   let dns: string;
@@ -125,13 +133,14 @@ export function independentEnsCommands(name: string): { readonly cast: { readonl
   }
   const call = (inner: string, type: string): string => `cast abi-decode "f()(${type})" $(cast call --rpc-url "$SEPOLIA_RPC" ${SEPOLIA_UNIVERSAL_RESOLVER} "resolve(bytes,bytes)(bytes,address)" ${dns} $(cast calldata ${inner}) | head -1)`;
   return {
+    rpcCheck: SEPOLIA_RPC_CHECK,
     cast: {
       address: call(`"addr(bytes32)" $(cast namehash ${name})`, "address"),
       agentContext: call(`"text(bytes32,string)" $(cast namehash ${name}) agent-context`, "string"),
       agentEndpointMcp: call(`"text(bytes32,string)" $(cast namehash ${name}) "agent-endpoint[mcp]"`, "string"),
     },
     viem: `node --input-type=module -e "import {createPublicClient,http} from 'viem'; import {sepolia} from 'viem/chains'; const c=createPublicClient({chain:sepolia,transport:http(process.env.SEPOLIA_RPC)}); const name='${name}'; console.log(await c.getEnsAddress({name}), await c.getEnsText({name,key:'agent-context'}), await c.getEnsText({name,key:'agent-endpoint[mcp]'}))"`,
-    note: "Set SEPOLIA_RPC to any Sepolia JSON-RPC URL; the viem line needs viem installed (npm i viem). Both go through the ENS Universal Resolver's resolve(name, data). Calling text() or addr() directly on the name's resolver (an ENSv2 PermissionedResolver) reverts: it keys records by the DNS-encoded name and answers only through resolve(), as an ENSIP-10 extended resolver. Add --block <n> to the cast lines to read at a hire's pinned block (an archive RPC is needed for older blocks).",
+    note: "Set SEPOLIA_RPC to any Sepolia JSON-RPC URL first (export SEPOLIA_RPC=<url>; the repository README names a public one under \"Check it yourself\"). Run the rpcCheck line before a cast line: it stops with a plain message when the variable is not set. The viem line needs viem installed (npm i viem). Both go through the ENS Universal Resolver's resolve(name, data). Calling text() or addr() directly on the name's resolver (an ENSv2 PermissionedResolver) reverts: it keys records by the DNS-encoded name and answers only through resolve(), as an ENSIP-10 extended resolver. Add --block <n> to the cast lines to read at a hire's pinned block (an archive RPC is needed for older blocks).",
   };
 }
 

@@ -18,7 +18,8 @@ import type { EnsResolutionPort } from "../../agents/requester/src/hire-ens.js";
 import { appendLedger } from "../../agents/requester/src/ledger.js";
 import { callDirFor } from "../../agents/requester/src/transport-local.js";
 import { outputGuard } from "../../live/src/guard.js";
-import { DEFAULT_INSTRUCTION, delegatedAnswerOf, delegatedInstructionOf, delegatedView, recomputedView, SAVED_VIEW_CACHE_MAX, SAVED_VIEW_TTL_MS, TREE_INCOMPLETE_NOTE, TREE_TOTALS_NOTE, VERIFICATION_RULE, verificationOf, withNestedAnswerText, withTreeTotals, HireDesk, hireConfigOf, hireNoscript, ledgerFilesOf, loadDelegatedRequester, type DelegatedRequester, type DelegatedRunInput, type HireConfig } from "../../live/src/hire.js";
+import { dnsEncodeHex, SEPOLIA_RPC_CHECK } from "../../live/src/hire-directory.js";
+import { DEFAULT_INSTRUCTION, delegatedAnswerOf, delegatedInstructionOf, delegatedView, OPERATOR_NOTE_LABEL, OUTSIDER_CHECK_SCOPE, recomputedView, SAVED_VIEW_CACHE_MAX, SAVED_VIEW_TTL_MS, TREE_IN_PROGRESS_NOTE, TREE_INCOMPLETE_NOTE, TREE_TOTALS_NOTE, VERIFICATION_RULE, WHOLE_HIRE_NOTE, verificationOf, withNestedAnswerText, withTreeTotals, HireDesk, hireConfigOf, hireNoscript, ledgerFilesOf, loadDelegatedRequester, type DelegatedRequester, type DelegatedRunInput, type HireConfig } from "../../live/src/hire.js";
 import { initializeBudget } from "../../live/src/limits.js";
 import { createLiveServer } from "../../live/src/server.js";
 import { LiveService } from "../../live/src/service.js";
@@ -379,9 +380,12 @@ describe("/hire nested option: requests", () => {
     const d = view.delegated;
     expect(d).toMatchObject({ available: true, rootTaskId: `task-${id}`, allowed: { childNames: [CHILD], maxChildren: 1, childBudget: { maxCalls: 1, totalMaxAtomic: "20000" } } });
     expect(d.tree.nodes).toEqual([
-      { taskId: `task-${id}`, parentTaskId: null, depth: 0, role: "root", caps: { totalAtomic: "40000", perCallAtomic: "20000", maxCalls: 2, expiresAtMs: T0 + 1_200_000 }, used: { consumedAtomic: "11000", calls: 1, children: 1 } },
-      { taskId: CHILD_ID, parentTaskId: `task-${id}`, depth: 1, role: "sub_worker", caps: { totalAtomic: "20000", perCallAtomic: "20000", maxCalls: 1, expiresAtMs: T0 + 1_200_000 }, used: { consumedAtomic: "11000", calls: 1, children: 0 } },
+      // Every amount in the smallest unit has the same amount in test USDC beside it (6 decimals).
+      { taskId: `task-${id}`, parentTaskId: null, depth: 0, role: "root", caps: { totalAtomic: "40000", totalTestUsdc: "0.04 test USDC", perCallAtomic: "20000", perCallTestUsdc: "0.02 test USDC", maxCalls: 2, expiresAtMs: T0 + 1_200_000 }, used: { consumedAtomic: "11000", consumedTestUsdc: "0.011 test USDC", calls: 1, children: 1 } },
+      { taskId: CHILD_ID, parentTaskId: `task-${id}`, depth: 1, role: "sub_worker", caps: { totalAtomic: "20000", totalTestUsdc: "0.02 test USDC", perCallAtomic: "20000", perCallTestUsdc: "0.02 test USDC", maxCalls: 1, expiresAtMs: T0 + 1_200_000 }, used: { consumedAtomic: "11000", consumedTestUsdc: "0.011 test USDC", calls: 1, children: 0 } },
     ]);
+    expect(view.caps).toEqual({ maxCalls: 2, perCallMaxAtomic: "20000", perCallMaxTestUsdc: "0.02 test USDC", totalMaxAtomic: "40000", totalMaxTestUsdc: "0.04 test USDC" });
+    expect(d.allowed.childBudget).toMatchObject({ totalMaxTestUsdc: "0.02 test USDC", perCallMaxTestUsdc: "0.02 test USDC" });
     const child = d.children[0];
     expect(child).toMatchObject({ childTaskId: CHILD_ID, parentSeq: 1, ensName: CHILD, status: "answered", attribution: { acceptanceValid: true, answerSignatureValid: true }, summary: { reservedCalls: 1, verifiedCalls: 1, committedAtomic: "11000" }, budget: { withinConfigured: true, used: { consumedAtomic: "11000", calls: 1 } } });
     // The child's ENS snapshot comes from the requester's own hire record of it, cleaned; never a link from ENS text.
@@ -407,13 +411,21 @@ describe("/hire nested option: requests", () => {
       paidCalls: 1,
       verifiedCalls: 1,
       committedAtomic: "11000",
-      own: { reservedCalls: 0, paidCalls: 0, verifiedCalls: 0, committedAtomic: "0" },
-      subWorkers: { count: 1, reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, committedAtomic: "11000" },
+      committedTestUsdc: "0.011 test USDC",
+      own: { reservedCalls: 0, paidCalls: 0, verifiedCalls: 0, committedAtomic: "0", committedTestUsdc: "0 test USDC" },
+      subWorkers: { count: 1, reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, committedAtomic: "11000", committedTestUsdc: "0.011 test USDC" },
       // The delegated verdict reports a problem for this sub-worker (below): the totals are not complete.
       complete: false,
       everyNodeVerified: true,
+      // A finished hire: the note about its records, never the in-progress one.
       note: `${TREE_TOTALS_NOTE} ${TREE_INCOMPLETE_NOTE}`,
     });
+    expect(view.hire.summary.tree).not.toHaveProperty("inProgress");
+    // The whole hire, to read first: the tree totals, beside the hired worker's own zero counts.
+    expect(view.hire.summary).toMatchObject({ reservedCalls: 0, verifiedCalls: 0 });
+    expect(view.hire.summary.wholeHire).toEqual({ reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, committedAtomic: "11000", committedTestUsdc: "0.011 test USDC", note: WHOLE_HIRE_NOTE });
+    expect(child.summary).toMatchObject({ committedAtomic: "11000", committedTestUsdc: "0.011 test USDC" });
+    expect(child.calls[0].policy).toMatchObject({ totalAtomic: "11000", totalTestUsdc: "0.011 test USDC" });
     expect(child.recordsComplete).toBe(false);
     expect(d.recordsComplete).toBe(false);
     // ... so the hire is not VERIFIED, although its one reserved call is: the count is a separate field.
@@ -430,8 +442,12 @@ describe("/hire nested option: requests", () => {
 
     // Settled to the requester's ledgers, the sub-worker's included.
     expect(budget()).toMatchObject({ spentLifetime: "11000", reservations: {} });
-    // The recent list: the hired worker's own counts, and the whole hire under result.tree (the badge uses it).
-    expect((await (await get("/api/hires")).json()) as any).toMatchObject({ hires: [{ id, nested: true, result: { verifiedCalls: 0, paidCalls: 0, allCallsVerified: false, badge: "FINISHED", tree: { reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, subWorkerVerifiedCalls: 1 } } }] });
+    // The recent list: the headline counts are the whole hire's (as under result.tree, which the badge uses); the
+    // hired worker's own counts are under result.own, so no zero stands beside the badge.
+    const listed = (await (await get("/api/hires")).json()) as any;
+    expect(listed).toMatchObject({ hires: [{ id, nested: true, result: { reservedCalls: 1, verifiedCalls: 1, paidCalls: 1, own: { reservedCalls: 0, paidCalls: 0, verifiedCalls: 0 }, allCallsVerified: false, badge: "FINISHED", tree: { reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, subWorkerVerifiedCalls: 1 } } }] });
+    expect(listed.note).toContain("count the WHOLE hire");
+    expect(listed.note).toContain("result.own");
     expect(await (await get("/hire")).text()).toContain("<strong>FINISHED</strong> · 1 verified call(s) (1 by its sub-worker)");
 
     // A nested view published before the tree totals and the badge decision existed gets them on reading, from that
@@ -468,13 +484,117 @@ describe("/hire nested option: requests", () => {
     const html = await (await get(`/hire/${id}`)).text();
     expect(html).toContain("Sub-worker worker-01.subetha-agents.eth (hire seq 1)");
     expect(html).toContain("Refused hire (seq 2)");
-    expect(html).toContain("Whole hire (the worker and its sub-workers):</strong> 1 verified call(s), 1 paid as the Router confirmed, 1 reserved; of these, by its sub-worker(s): 1 verified, 1 paid, 1 reserved. Committed against the cap: 11000 smallest units of test USDC.");
+    expect(html).toContain("Whole hire (the worker and its sub-workers):</strong> 1 verified call(s), 1 paid as the Router confirmed, 1 reserved; of these, by its sub-worker(s): 1 verified, 1 paid, 1 reserved. Committed against the cap: 11000 smallest units (0.011 test USDC).");
+    expect(html).toContain("used 11000 smallest units (0.011 test USDC) of 40000 smallest units (0.04 test USDC), 1 of 2 calls, per call at most 20000 smallest units (0.02 test USDC)");
     expect(html).toContain(`proven response sha256 <code>${RESPONSE_SHA}</code>`);
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).not.toContain("<script>alert(1)");
     expect(html).not.toContain("<img src=x");
     expect(html).not.toContain('href="javascript:');
     expect(html).toContain(`href="https://sepolia.basescan.org/tx/${TX}"`);
+  });
+
+  it("a nested hire that is still running says its totals are provisional (inProgress), never that records could not be read; when it has finished the note is the finished one", async () => {
+    // The requester's run is held open after it has written the sub-worker's records, so the view is read mid-hire.
+    const inner = requesterDouble({ runs: [] });
+    let release!: () => void;
+    const held = new Promise<void>((done) => (release = done));
+    let reached!: () => void;
+    const written = new Promise<void>((done) => (reached = done));
+    desk = newDesk({}, {
+      run: async (input) => {
+        const outcome = await inner.run(input);
+        reached();
+        await held;
+        return outcome;
+      },
+      verdict: inner.verdict,
+    });
+    await boot(desk);
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"], delegated: true })).json()) as { id: string };
+    await written;
+    const running = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(running).toMatchObject({ state: "running", mode: "nested" });
+    expect(running).not.toHaveProperty("verification");
+    const tree = running.hire.summary.tree;
+    // `complete` is as computed (this double's verdict reports a problem); the note is about progress only.
+    expect(tree).toMatchObject({ reservedCalls: 1, verifiedCalls: 1, complete: false, inProgress: true, note: `${TREE_TOTALS_NOTE} ${TREE_IN_PROGRESS_NOTE}` });
+    expect(tree.note).toContain("still in progress");
+    expect(tree.note).toContain("provisional");
+    expect(tree.note).not.toContain("NOT complete");
+    expect(tree.note).not.toContain("could not be read");
+    expect(running.hire.summary.wholeHire).toMatchObject({ reservedCalls: 1, verifiedCalls: 1, inProgress: true });
+    // The no-JavaScript view prints that same note.
+    const html = await (await get(`/hire/${id}`)).text();
+    expect(html).toContain("This hire is still in progress: these totals are provisional");
+    expect(html).not.toContain("These totals are NOT complete");
+    // The page script says the same for a running hire, before it would say anything about records.
+    expect(readFileSync(path.join(publicDir, "hire.js"), "utf8")).toContain('tree.inProgress ? " The hire is still in progress: these totals are provisional."');
+
+    release();
+    await desk.idle();
+    clock += 5_000;
+    const done = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(done.state).toBe("done");
+    // Finished: the rule's own note (here: records that disagree), and no in-progress mark anywhere.
+    expect(done.hire.summary.tree).toMatchObject({ complete: false, note: `${TREE_TOTALS_NOTE} ${TREE_INCOMPLETE_NOTE}` });
+    expect(done.hire.summary.tree).not.toHaveProperty("inProgress");
+    expect(done.hire.summary.wholeHire).not.toHaveProperty("inProgress");
+    expect(done.verification).toMatchObject({ allCallsVerified: false, badge: "FINISHED" });
+  });
+
+  it("each sub-worker has its operator note (fixed when the hire started) and its own filled-in check commands, in the JSON and without JavaScript", async () => {
+    const SCRIPT_NOTE = "deterministic script, no model";
+    desk = newDesk({ workerNotes: { [NAME]: "LLM agent (Anthropic Claude via API)", [CHILD]: SCRIPT_NOTE } }, requesterDouble({ runs: [], clean: true }));
+    await boot(desk);
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"], delegated: true })).json()) as { id: string };
+    await desk.idle();
+    const view = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(view.verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED" });
+    const note = { text: SCRIPT_NOTE, declaredBy: "operator", verifiedByRequester: false, label: OPERATOR_NOTE_LABEL };
+    expect(view.delegated.children[0].worker.operatorNote).toEqual(note);
+
+    // independentCheck: the root's lines as before, then one entry per sub-worker with its own jq paths and name.
+    const check = view.independentCheck;
+    expect(check.cast[0]).toBe(`curl -s https://demo.example.org/api/hire/${id} > hire.json`);
+    expect(check.cast[1]).toContain(".hire.signedTexts.signer");
+    expect(check.subWorkers).toHaveLength(1);
+    const sub = check.subWorkers[0];
+    expect(sub).toMatchObject({ index: 0, ensName: CHILD, signedTexts: "delegated.children[0].signedTexts" });
+    expect(sub.cast).toEqual([
+      `cast wallet verify --address "$(jq -r '.delegated.children[0].signedTexts.signer' hire.json)" "$(jq -r '.delegated.children[0].signedTexts.acceptance.text' hire.json)" "$(jq -r '.delegated.children[0].signedTexts.acceptance.signature' hire.json)"`,
+      `cast wallet verify --address "$(jq -r '.delegated.children[0].signedTexts.signer' hire.json)" "$(jq -r '.delegated.children[0].signedTexts.answer.text' hire.json)" "$(jq -r '.delegated.children[0].signedTexts.answer.signature' hire.json)"`,
+    ]);
+    expect(sub.ens.rpcCheck).toBe(SEPOLIA_RPC_CHECK);
+    expect(sub.ens.cast.address).toContain(`$(cast namehash ${CHILD})`);
+    expect(sub.ens.cast.address).toContain(dnsEncodeHex(CHILD));
+    expect(check.scope).toBe(OUTSIDER_CHECK_SCOPE);
+
+    // Without JavaScript: the sub-worker's note with its label.
+    const html = await (await get(`/hire/${id}`)).text();
+    expect(html).toContain(`What runs sub-worker ${CHILD} (the operator&#39;s statement):</strong> ${SCRIPT_NOTE} <em>Declared by the operator`);
+    // The page script prints the sub-worker commands as text, after the root's.
+    const script = readFileSync(path.join(publicDir, "hire.js"), "utf8");
+    expect(script).toContain("(check.subWorkers || []).forEach");
+    expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+
+    // Served again from the records, by a service whose configuration now says something else (or nothing): the
+    // sub-worker keeps the note of its hire, the commands are built again, and the badge is unchanged.
+    clock += 60_000;
+    for (const later of [newDesk({ workerNotes: { [CHILD]: "something else" } }, requesterDouble({ runs: [], clean: true })), newDesk({}, requesterDouble({ runs: [], clean: true }))]) {
+      const again = later.view(id) as any;
+      expect(again.delegated.children[0].worker.operatorNote).toEqual(note);
+      expect(again.independentCheck.subWorkers[0].cast).toEqual(sub.cast);
+      expect(again.verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED" });
+    }
+    // A view published before these commands covered sub-workers gets them when it is served.
+    const viewFile = path.join(root, "hire", id, "view.json");
+    const published = JSON.parse(readFileSync(viewFile, "utf8"));
+    delete published.independentCheck.subWorkers;
+    delete published.independentCheck.scope;
+    writePrivateJson(viewFile, published);
+    clock += 60_000;
+    expect(((await (await get(`/api/hire/${id}`)).json()) as any).independentCheck).toMatchObject({ scope: OUTSIDER_CHECK_SCOPE, subWorkers: [{ index: 0, ensName: CHILD }] });
   });
 
   it("a saved view is always recomputed as it is served: an old-shape nested view with its homes on disk is VERIFIED when the records are clean, and a stored VERIFIED never survives an unclean ending or a count mismatch", async () => {
@@ -1223,6 +1343,18 @@ describe("/hire nested option: rendering pieces", () => {
       expect(nested(() => undefined).verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED", recordsComplete: true });
     });
 
+    it("the rule in words: one short lead sentence, then four numbered points and the closing remarks", () => {
+      const lines = VERIFICATION_RULE.split("\n");
+      expect(lines).toHaveLength(6);
+      expect(lines[0]!.startsWith("VERIFIED: the hire ended done, at least one call was reserved, every reserved call of the worker and its sub-workers was verified by the requester, and the requester's records are all present and agree with each other. Otherwise FINISHED.")).toBe(true);
+      expect(lines.slice(1, 5).map((line) => line.split(".")[0])).toEqual(["1", "2", "3", "4"]);
+      expect(lines.slice(1, 5).map((line) => line.split(". ")[1])).toEqual(["Ending", "Records", "Calls", "Verification"]);
+      // The same conditions as before, each still named.
+      for (const phrase of ['recorded the ending "done"', "worker_gone, idle_timeout or mandate_expired", "its task verdict's count of reserved calls equals its ledger's", "the budget journal's figures", "requester home is no longer on disk", "At least one paid call was reserved", "every sub-worker's", "never decide the badge alone", "refused before anything was reserved"]) {
+        expect(VERIFICATION_RULE, phrase).toContain(phrase);
+      }
+    });
+
     it("recomputedView never keeps a stored decision", () => {
       const clean = nested(() => undefined).view;
       const stale = { ...clean, verification: { allCallsVerified: true, badge: "VERIFIED" }, hire: { ...clean.hire, ended: "idle_timeout" } };
@@ -1245,6 +1377,11 @@ describe("/hire nested option: rendering pieces", () => {
     expect(text).toContain("Nested hire (enabled on this service)");
     expect(text).toContain('"delegated":true}');
     for (const field of ['"mode": "nested"', '"hire.summary.tree"', '"delegated.tree.nodes[]"', '"delegated.children[]"', '"delegated.children[].signedTexts"', CHILD]) expect(text).toContain(field);
+    // Which field to read first, the list's whole-hire figures, and the sub-worker's check lines.
+    expect(text).toContain('"hire.summary.wholeHire"        READ THIS FIRST');
+    expect(text).toContain('"result.own"');
+    expect(text).toContain('"independentCheck.subWorkers[]"');
+    expect(text).toContain(`cast wallet verify --address "$(jq -r '.delegated.children[0].signedTexts.signer' hire.json)"`);
     expect(((await (await get("/api")).json()) as any).hireByEnsName.nestedHire).toMatchObject({ enabled: true, subWorkerNames: [CHILD], request: { body: { delegated: true } } });
     await new Promise<void>((done) => {
       server!.closeAllConnections();

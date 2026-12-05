@@ -12,10 +12,12 @@ The order ids in the files below were derived with the domain tag in use at the 
 
 **Witness runs (requester and worker anywhere, every call on SubEtha's witness, worker found by ENS)** are described in their own Markdown files:
 
-- [`witness-t7-20261204T174746Z.md`](witness-t7-20261204T174746Z.md) — a laptop running the toolkit `poc` hired `research.subetha-agents.eth` through the public witness: 2 of 2 calls verified, 5 of 5 quotes matched.
-- [`witness-hire-20261204T1801Z.md`](witness-hire-20261204T1801Z.md) — two hires on the walletless public page <https://demo.subethalabs.com/hire>: each one call verified, 6 of 6 and 3 of 3 quotes matched (the no-call contrast 0 of 6 and 0 of 3), about 35 s each.
-- [`witness-hire-nested-20261205T0019Z.md`](witness-hire-nested-20261205T0019Z.md) — one nested hire through the public page's API: `research.subetha-agents.eth` hired `worker-01.subetha-agents.eth`, the sub-worker's call verified, the top worker's claim backed by it.
-- [`delegated-d-real-20261204T214337Z.md`](delegated-d-real-20261204T214337Z.md) — the first real nested hire, run from `poc serve` on the owner's Mac, after the commander had exited; `poc audit` found 0 disagreements.
+- [`witness-t7-20261204T174746Z.md`](witness-t7-20261204T174746Z.md) — a laptop running the toolkit `poc` hired `research.subetha-agents.eth` through the public witness: 2 of 2 calls verified, 5 of 5 quotes matched. Worker program: the LLM (its record names the brain `anthropic-api`).
+- [`witness-hire-20261204T1801Z.md`](witness-hire-20261204T1801Z.md) — two hires on the walletless public page <https://demo.subethalabs.com/hire> (2026-12-04 18:01 and 18:03 UTC): each one call verified, 6 of 6 and 3 of 3 quotes matched (the no-call contrast 0 of 6 and 0 of 3), about 35 s each. Worker program: the LLM (Anthropic Claude through the API).
+- [`witness-hire-nested-20261205T0019Z.md`](witness-hire-nested-20261205T0019Z.md) — one nested hire through the public page's API: `research.subetha-agents.eth` hired `worker-01.subetha-agents.eth`, the sub-worker's call verified, the top worker's claim backed by it. Worker programs: both deterministic (`research` ran the `sub-hire` program, `worker-01` the `scripted` one); no model was involved.
+- [`delegated-d-real-20261204T214337Z.md`](delegated-d-real-20261204T214337Z.md) — the first real nested hire (2026-12-04 21:43 UTC), run from `poc serve` on the owner's Mac, after the commander had exited; `poc audit` found 0 disagreements. Worker programs: both deterministic, as in the nested hire above; no model was involved.
+
+Which program a worker ran is the operator's statement; a requester cannot check it. On the public demo `research.subetha-agents.eth` has run the LLM for every hire, nested ones included, since 2026-12-05 00:42 UTC; `worker-01.subetha-agents.eth` is a deterministic script. A third nested hire on the public page, at 2026-12-05 00:34 UTC, also ran both workers as deterministic programs; it has no evidence file here.
 
 ## testnet-20261204-proof-of-call.json
 
