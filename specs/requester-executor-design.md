@@ -10,7 +10,12 @@ exposure of the recipient check stated exactly, with the corrected trust assumpt
 requester-enforced 150 s authorization lifetime (14.3, ZT-3); storage-failure semantics of the session store (4.3,
 RT-29); the binary's environment and output (5.3, RT-30); rejection precedence, response validation, cancellation
 and the two decisions on the early draft (3.5, 3.6, 4.2 step 2); slow-link wording and the named 30 s threshold
-(4.3, 5.2 step 1, 8.1). Revision 6 applies round 2: units — the zUSDC lifetime bound in the Router's seconds
+(4.3, 5.2 step 1, 8.1). **Approved at revision 6** (commit `dfd34e7`); since then, with the phase 3 reviews: RT-26
+and RT-28's prose aligned with section 7, the `returnBundleBy` formula in 3.7, and — names only, no behaviour — the
+pin's discriminator `kind` renamed `asset`, the token address `assetAddress`, and the per-call record member
+`inbound` renamed `inboundPayment` (14.3, 6, 14.4, 14.9); the requester's session state `released` renamed
+`gate_opened`, `MIN_RELEASE_MS` renamed `MIN_GATE_MS`, and the front's capacity handle `release` renamed
+`releaseCapacity`, so that "release" keeps one family of meanings (4.3). Revision 6 applies round 2: units — the zUSDC lifetime bound in the Router's seconds
 against R's milliseconds, and one table of every time value (3.7, 14.3); the publication contract for restricted
 membership with the client/server stage matrix (7, RT-28); step 1 deferring to 3.6 (4.2); recovery that inspects
 what survived, and byte counts at recovery (4.3, 3.5). Implements
@@ -42,7 +47,7 @@ R (toolkit)                         witness host S                              
 |                                                 [re-check: signature, deadlines, client alive]
 |                                                 front --TCP--> 127.0.0.1:<verifier port>  (the one accept)
 |<------------- 101 Switching Protocols ---------|
-| [deadlines re-checked; state released (fsync)] gate opened: the supervisor starts
+| [deadlines re-checked; state gate_opened (fsync)] gate opened: the supervisor starts
 |   delivery executor-session --verifier-addr 127.0.0.1:<p> --tls-mode proxy
 |   executor <-> forwarder <== TLS 443 ==> Caddy <-> front <-> Verifier ---- TLS 1.2 ----> P
 | session exit 0, output complete, group empty; stream closes; [state session_done]
@@ -239,12 +244,12 @@ across units without the conversion written here; every one is validated as a sa
 |---|---|---|---|
 | `expires` in the 3.1 text; `VerifierSessionRequest.expiresAtMs` | ms since epoch | R (as 7.3's, `executionRequestText`, `packages/protocol/src/witness.ts:841-857`) | the front (4.2 steps 5, 12b), against its own clock in ms |
 | `sessionBy`, `credentialExpiresAt` | ms since epoch | the Router (`sessionBy = now() + sessionTimeoutMs`; `credentialExpiresAt = issued.expiresAtMs`; *Router:* `src/core/private.ts:683`, `:753`); carried in the purchase answer and in the facts (`deadlines`) | R (5.2 steps 1, 8) and the front (4.2 steps 7, 11a, 12b; forwarding end) |
-| `returnBundleBy` | ms since epoch | R (`sessionBy` + the quote's attest window in ms, `agents/requester/src/plan-call.ts:289`) | R (5.4's prove bound) |
+| `returnBundleBy` | ms since epoch | R: `sessionBy + attestWindow`, where `attestWindow = attestTimeoutMs - 60,000` when the quote's `private.policy.attestTimeoutMs` is a number greater than 60,000 (the existing `ATTEST_MARGIN_MS`), else `0` (`agents/requester/src/plan-call.ts:91`, `:288-289`) | R (5.4's prove bound) |
 | The quote's `approval.deadlineMs`; the mandate's `expiresAtMs` | ms since epoch | the Router; the mandate | R (`expiryRefusal`, `agents/requester/src/policy.ts:120-126`) |
 | The inbound offer's `extra.expiresAt`; the signed `validBefore` (and `validAfter`) | **Unix seconds** | the Router's rail adapter (*Router:* `src/adapters/inbound/subetha-exact.ts:427`); the signer copies it (`packages/router-client/src/x402-payer.ts:51`) | R, converted `* 1000` (14.3); the Router and the token contract, in seconds |
 | `retryAfterMs` | ms (a duration, 1…60,000) | the front | R (3.5); the `retry-after` header is the same duration in whole seconds, rounded up |
 | The view's `createdAtMs`, `attachedAtMs`, `endedAtMs` | ms since epoch | the front (its clock, clamped monotonic, 3.5) | R's view parser (3.5) |
-| `MAX_SESSION_SIGNATURE_AHEAD_MS`, `MIN_ATTACH_MS`, `MIN_DIAL_MS`, `MIN_CREDENTIAL_REMAINING_MS`, `MIN_RELEASE_MS`, `SESSION_IDLE_MS`, the 15 s authentication budget, the 5 s teardown, `MAX_ZUSDC_AUTHORIZATION_LIFETIME_MS`, `MIN_ZUSDC_AUTHORIZATION_REMAINING_MS`, the recipient check's 5 s | ms (durations) | constants | their users |
+| `MAX_SESSION_SIGNATURE_AHEAD_MS`, `MIN_ATTACH_MS`, `MIN_DIAL_MS`, `MIN_CREDENTIAL_REMAINING_MS`, `MIN_GATE_MS`, `SESSION_IDLE_MS`, the 15 s authentication budget, the 5 s teardown, `MAX_ZUSDC_AUTHORIZATION_LIFETIME_MS`, `MIN_ZUSDC_AUTHORIZATION_REMAINING_MS`, the recipient check's 5 s | ms (durations) | constants | their users |
 | The binary's `--timeout-secs` | whole seconds (a duration) | R, `floor((sessionBy - nowMs) / 1000)`, at least 1 (as `agents/worker/src/work.ts:199`, `witness/src/executor.ts:123`) | the binary |
 | The Router's offer window (`ROUTER_SUBETHA_EXACT_OFFER_SECONDS`, default 120) | seconds (a duration) | Router configuration | not relied on by R (14.3 enforces its own bound) |
 
@@ -340,7 +345,7 @@ session (its one accept).
 | Limit | Value | Basis |
 |---|---|---|
 | Forwarding lifetime | until `sessionBy` (at most 180 s after the purchase); then 5 s teardown | Router session timeout 180 s (*Router:* `src/config.ts:323`); the Verifier stops at `sessionBy` (*Router:* `src/core/private.ts:715`) |
-| Deadline margins | S: 15 s at step 7, 10 s at 11a and 12b. R: `MIN_CREDENTIAL_REMAINING_MS` = **30 s** of credential (and session) lifetime before sending the attach; 10 s answer timeout; `MIN_RELEASE_MS` = 10 s again before the gate opens | Rationale for 30 s: the 10 s answer wait + the 10 s release margin + 10 s for the session itself on an ordinary link (0.4–7 s measured). The credential's minimum lifetime at issue is 40 s (*Router:* `src/config.ts:326`), which leaves 10 s for finalize and preparation. **These margins do not make a slow session safe**: the release margin (10 s) is shorter than the 18.6–23.1 s measured at 1 Mbit/s, and the 180 s session deadline does not extend the credential's validity — a provider may refuse a credential that expired while the session was still running |
+| Deadline margins | S: 15 s at step 7, 10 s at 11a and 12b. R: `MIN_CREDENTIAL_REMAINING_MS` = **30 s** of credential (and session) lifetime before sending the attach; 10 s answer timeout; `MIN_GATE_MS` = 10 s again before the gate opens | Rationale for 30 s: the 10 s answer wait + the 10 s gate margin + 10 s for the session itself on an ordinary link (0.4–7 s measured). The credential's minimum lifetime at issue is 40 s (*Router:* `src/config.ts:326`), which leaves 10 s for finalize and preparation. **These margins do not make a slow session safe**: the gate margin (10 s) is shorter than the 18.6–23.1 s measured at 1 Mbit/s, and the 180 s session deadline does not extend the credential's validity — a provider may refuse a credential that expired while the session was still running |
 | Idle (no byte either way) | 30 s (not lower) | Spike: longest gap 25 ms on loopback, 3.8 s worst case |
 | Bytes per direction | 8 MiB (3.5) | Spike: 631 KB / 1.64 MB typical, 1.22 MB / 2.38 MB near maximum; more than 3× the largest. The TLS relay caps (16 KiB / 64 KiB, *Router:* `src/private/proxy.ts:11`) are the Verifier's own |
 | Session duration (not a limit) | 0.2 s direct; 0.4 s through TLS + proxy; 6.9 s at 300 ms round trip; 18.6 s at 1 Mbit/s; 23.1 s with both | Spike. **Failure is possible even around 1 Mbit/s**, not only below it: a 19–23 s session plus preparation, authentication (up to the 15 s budget) and the answer wait can exceed what is left of a credential issued with the 40 s minimum, and at near-maximum sizes sooner. The call then fails paid, not verified. Documented [C-4, D-1]; no link estimation is built |
@@ -387,9 +392,15 @@ attach for that purchase is refused (`503`), never admitted. A concurrent execut
 purchase's mutex when the store turns fatal is refused the same way and starts nothing.
 
 The gateway method (interface frozen for the lanes): `attachSession(...)` resolves to either an answer, or
-`{ nonce, verifier: net.Socket, sessionBy: number, release(): void, onEnd(reason, bytes): void }` — `sessionBy` is
-the forwarding deadline; `release` returns the capacity units and is idempotent; `onEnd` writes the terminal record
-and calls `release` exactly once, also when writing `101` fails.
+`{ nonce, verifier: net.Socket, sessionBy: number, releaseCapacity(): void, onEnd(reason, bytes): void }` —
+`sessionBy` is the forwarding deadline; `releaseCapacity` returns the capacity units and is idempotent; `onEnd`
+writes the terminal record and calls `releaseCapacity` exactly once, also when writing `101` fails.
+
+**The word "release".** In this design it is kept for three existing things only: the Router's release document
+(`release.json`, `--release`), the Coordinator's release of an order (14.2), and a signed authorization being
+released to the Router (`not_released`, 14.9). The front's capacity handle is `releaseCapacity`; opening the
+supervisor's gate is `openGate`, the requester's session state for it is `gate_opened`, and its margin is
+`MIN_GATE_MS`.
 
 ## 5. Requester transport [E-1…E-11]
 
@@ -441,8 +452,8 @@ The binary's sha256 equals the recorded one and `capabilities` offers proxy mode
      `failed:<code>`. Paid, not verified, never attached again.
    - Anything else → `unknown`; resolved only by the view read.
    On every outcome but a valid `101` the supervisor is stopped without ever starting the binary.
-8. Re-check: `credentialExpiresAt - now` and `sessionBy - now` at least `MIN_RELEASE_MS` (10 s). If not, stop the
-   supervisor: `failed:deadline_before_release` (claim consumed; paid, not verified). Otherwise persist `released`
+8. Re-check: `credentialExpiresAt - now` and `sessionBy - now` at least `MIN_GATE_MS` (10 s). If not, stop the
+   supervisor: `failed:deadline_before_gate` (claim consumed; paid, not verified). Otherwise persist `gate_opened`
    (fsync) and **open the gate**: the supervisor starts `executor-session --executor-dir … --order … --verifier-addr
    127.0.0.1:<port> --host … --port 443 --path … --trust <call.tls.trust> --timeout-secs … --tls-mode proxy` (the
    arguments of `agents/worker/src/work.ts:200-201`; the toolkit's trust is `mozilla`).
@@ -467,7 +478,7 @@ because on R no systemd unit kills a dead service's children:
   bootId, startedAtMs }`; `bootId` as `witness/src/containment.ts` `currentBootId` where the platform has one, else
   the system boot time.
 - **Gate.** The supervisor first writes `{"ready":{"pgid":…,"token":…}}` and starts nothing; it starts the binary
-  only on `go` on its control pipe. A crash of R between spawn, identity persistence and release leaves a
+  only on `go` on its control pipe. A crash of R between spawn, identity persistence and the gate's opening leaves a
   supervisor that never ran the binary.
 - **Parent death.** End-of-file on the control pipe: before the gate the supervisor exits; after it, SIGTERM then
   SIGKILL to its whole group, itself included.
@@ -532,7 +543,7 @@ rule):
 | none, `prepared`, `supervised` (never sent) | removed | Start again from step 1 if the margins hold; else not verified, `session_deadline_passed` |
 | `attach_sent`, `unknown`, `refused:<attempt-neutral code>` | removed | Read the view. `404 session_not_found` → start again from step 1 with the same nonce, under the bound of step 6. Any view, or an ambiguous answer → not verified, `session_interrupted`; never attached again |
 | `refused:<terminal code>`, `failed:*` | removed | Terminal: not verified with that reason; nothing is sent |
-| `attached`, `released` | removed | Not verified, `session_interrupted`. The provider may have been paid: never re-run |
+| `attached`, `gate_opened` | removed | Not verified, `session_interrupted`. The provider may have been paid: never re-run |
 | `session_done`, `secret.json` present with the recorded sha256, no published bundle | **retained** | Prove again within 5.4's bound; a `bundle.local.json.tmp` is removed first |
 | `session_done`, output missing or digest differs | removed | Not verified, `session_output_missing` |
 | `bundle.local.json` present, no digest recorded | removed | Record its sha256 and `bundle_ready`; `verify` |
@@ -558,9 +569,9 @@ rule):
 | Record | Change |
 |---|---|
 | `call.json` `execution.transport`; `execution.json` `transport` | New value `"requester-executor"` (`plan-call.ts:53`, `transport-local.ts:33`, `:46`) |
-| `execution.json` | New optional `session: { state, attachAttempts, supervisor?: { pgid, token, bootId, startedAtMs }, runDirToken?, prove?: { attempts, supervisor? }, attachSentAtMs?, attachedAtMs?, releasedAtMs?, secretSha256?, endedReason?, bundleSha256?, sessionResponseSha256?, lastView? }`; `idempotencyKey` doubles as the 3.1 nonce |
+| `execution.json` | New optional `session: { state, attachAttempts, supervisor?: { pgid, token, bootId, startedAtMs }, runDirToken?, prove?: { attempts, supervisor? }, attachSentAtMs?, attachedAtMs?, gateOpenedAtMs?, secretSha256?, endedReason?, bundleSha256?, sessionResponseSha256?, lastView? }`; `idempotencyKey` doubles as the 3.1 nonce |
 | Ledger | `call_execution` events as for the witness transport (`plan-call.ts:419-429`): `requested`, `started`, `refused`, `unknown` |
-| `call.json`, ledger, `verdict.json` for a zUSDC call (section 14) | One optional member, absent for USDC so existing records are byte-identical: `inbound: { asset: "zusdc", recipient: <address>, recipientCheck: "coordinator_verified" \| "not_configured" \| "refused" \| "unavailable" }` (14.9) |
+| `call.json`, ledger, `verdict.json` for a zUSDC call (section 14) | One optional member, absent for USDC so existing records are byte-identical: `inboundPayment: { asset: "zusdc", recipient: <address>, recipientCheck: "coordinator_verified" \| "not_configured" \| "refused" \| "unavailable" }` (14.9) |
 | `verdict.json` | Otherwise shape unchanged. `proofCheck` unchanged (`{ by: "requester", verifiedBundleBeforeDecrypt: true }`). `nonClaims` = `NON_CLAIMS` + the five lines of 8.2 (`callNonClaims` gains the third transport, `packages/protocol/src/types.ts:311`) |
 | Task verdict | `taskNonClaims` takes the mode; the ENS and common-operator lines as today |
 | Response plaintext | `executor-run-<token>/executor/private/secret.json` during session and prove, and across a restart only as committed `session_done` output within 5.4's bound; `response.bin` kept as today |
@@ -752,7 +763,7 @@ independently of the code under test. "Real" = the deployed witness on testnet.
 | RT-5 | Idle, deadline, byte cap each way (the over-cap chunk is not forwarded; the count never exceeds the cap), a client that never reads (memory flat): closed with the fixed reason | F-5, F-6, T-5, T-6 | double |
 | RT-6 | Gateway restart with `attaching` / `attached` records → `failed{interrupted}`, nothing re-dialed; flag off → `503 mode_off`, view read still served | F-4, O-2 | double |
 | RT-7 | Forwarder: loopback only (asserted on the listening address), one accept, a second refused, closes on either end | E-2, T-10 | double |
-| RT-8 | R killed at each boundary: after `prepared`; after the supervisor is spawned and before its identity is persisted; after `supervised`; before `attach_sent`; after it with and without S having claimed; after `attached`; after `released` with the binary running; after `session_done`; during prove with the prover running; between the prove identity write and the directory rename; between the bundle rename and its digest record; after `bundle_ready`. Each: terminal outcome asserted, no second attach except after `404 session_not_found`, the binary started at most once, no process of the dead instance alive, 5.5's retention column exact, spending preserved. Terminal `failed`, `refused`, `unknown` resumed; prove bound reached | E-4, E-5, E-6, M-4 | double, real process kills (as `delegated-kill.test.ts`, `testPausePoint`) |
+| RT-8 | R killed at each boundary: after `prepared`; after the supervisor is spawned and before its identity is persisted; after `supervised`; before `attach_sent`; after it with and without S having claimed; after `attached`; after `gate_opened` with the binary running; after `session_done`; during prove with the prover running; between the prove identity write and the directory rename; between the bundle rename and its digest record; after `bundle_ready`. Each: terminal outcome asserted, no second attach except after `404 session_not_found`, the binary started at most once, no process of the dead instance alive, 5.5's retention column exact, spending preserved. Terminal `failed`, `refused`, `unknown` resumed; prove bound reached | E-4, E-5, E-6, M-4 | double, real process kills (as `delegated-kill.test.ts`, `testPausePoint`) |
 | RT-8a | Supervisor: no `go` → the binary never starts; control pipe closed before and after the gate; a tool leaving a descendant; supervisor killed with the token-bearing binary alive → recovery kills it; an unrelated group planted on the recorded number, older than the restarted R → not signalled, `cleanup_unconfirmed`; a member without the token; a listing failure; another boot id → empty. `cleanup_unconfirmed`: nothing deleted, next paid call refused. Prove: its own supervisor per attempt; **supervisor death during prove**; crash before identity and counter are persisted (prover never started); the bound across restarts | E-5, T-12 | double (real processes) |
 | RT-9 | Dropped stream mid-session: not verified, never re-run, ledger and verdict say so | M-4, T-8 | double |
 | RT-10 | Changed binary sha256, missing SRS, witness not advertising the mode, an unroutable payment id: refused before any quote (or, for the id, before the attach) | E-3, C-1 | double |
@@ -762,7 +773,7 @@ independently of the code under test. "Real" = the deployed witness on testnet.
 | RT-14 | Local end to end with the real binary and a real local Router (10.1); marker strings in payload and header appear in no file or log of the front or the gateway | A-1 | local real, synthetic evidence; skipped without the Router checkout, the binary and the SRS — a skip is not a pass |
 | RT-15 | The first paid testnet run, as A-2: in USDC, in restricted acceptance access (the payer on the allow-list, the toolkit set up with `--acceptance`) | A-2 | real |
 | RT-16 | Cross-purchase concurrency: more paid purchases than the caps attach at once, the facts double answering slowly and out of order: accepts never exceed the caps; every exit returns its units | F-6, T-5 | double |
-| RT-17 | Delayed authentication → `deadline_too_close`, zero accepts, no record. On R: a late `101` → `failed:deadline_before_release`, binary never started. Forwarding stops at `sessionBy`; nothing forwarded in the teardown grace | F-4, F-6, T-15 | double |
+| RT-17 | Delayed authentication → `deadline_too_close`, zero accepts, no record. On R: a late `101` → `failed:deadline_before_gate`, binary never started. Forwarding stops at `sessionBy`; nothing forwarded in the teardown grace | F-4, F-6, T-15 | double |
 | RT-18 | Bytes sent with or right after the upgrade request: refused or left unread; zero bytes reach the Verifier before `101` is flushed | F-2, F-5 | double |
 | RT-19 | Normal end: the stream closes from each side in turn → `session_done`. Exit 0 with incomplete output, or without the group acknowledgement → failed | E-10 | double |
 | RT-20 | Refusal → view `404` → retry → success (`429`, then `503`, then `101`): three preparations, each a fresh directory, forwarder and token, the same nonce, earlier groups gone, one accept. A fourth attempt is not sent, also across a restart. Every terminal code and every claim-consumed code: no second request | E-4, T-14 | double |
@@ -772,10 +783,10 @@ independently of the code under test. "Real" = the deployed witness on testnet.
 
 | RT-24 | **Bounded authentication.** Slow unauthenticated clients (headers trickled; headers complete then silence; many at once) and a valid principal attaching from many addresses with a slow facts double: pending never exceeds 16 / 2 / 8; the 15 s budget ends a stuck authentication and returns its unit; excess is refused at once; **zero Verifier accepts** and no session capacity taken by any of them; a real attach still succeeds meanwhile. The published limits in `GET /v1/witness` equal the enforced ones | F-6, T-5, A-11 | double |
 | RT-25 | **No downgrade.** Setup against a description with `modes` omitted, malformed (a string; unknown values only), withdrawn (present at the first setup, absent at the second), and restricted-only: stops; non-interactive exits non-zero; the existing configuration file is byte-identical; only the two explicit flags select `witness-executor`; `--acceptance` is required for a restricted mode. Run time: a `requester-executor` home against each of those descriptions and an unreachable one → `mode_unavailable` before any quote, no `POST /v1/executions` sent (counted on the double), `mode.json` unchanged | C-1, C-2, T-5a, A-10 | double |
-| RT-26 | **Rollback during a session.** The flag goes `1` → `0` while a session is attached: it finishes and is recorded; a new attach gets `503 mode_off`; the view read answers; the claim survives a gateway restart and a re-enable: a later attach or `POST /v1/executions` for that purchase gets `409`, zero further accepts. `restricted`: a payer off the allow-list gets `503 mode_off`, one on it attaches; the description shows `modesRestricted` and `restrictedPayers` only; setup refuses `--acceptance` for an unlisted address; an execution of a purchase on a restricted profile by an unlisted payer gets `503 admission_off` and starts nothing | O-2, O-5, M-3, A-9 | double; once on the witness host in F1 |
+| RT-26 | **Rollback during a session.** The flag goes `1` → `0` while a session is attached: it finishes and is recorded; a new attach gets `503 mode_off`; the view read answers; the claim survives a gateway restart and a re-enable: a later attach or `POST /v1/executions` for that purchase gets `409`, zero further accepts. Stage changes `0` → `restricted` → `1` → `0`: at each stage the description is exactly section 7's schema for it (`modes`, `modesRestricted` and the `restricted: { modes, profiles, payers }` object present exactly when a restriction applies), and the answers are those of section 7's matrix (asserted in full by RT-28, not restated here); setup refuses `--acceptance` for an address not in `restricted.payers` | O-2, O-5, M-3, A-9 | double; once on the witness host in F1 |
 | RT-27 | **Combinations.** One verified call in each of: witness-executor × USDC (existing), witness-executor × zUSDC, requester-executor × USDC, requester-executor × zUSDC | A-8 | double (ZT-6 supplies the zUSDC pair) |
 
-| RT-28 | **Restricted membership.** Every cell of section 7's stage matrix — {mode `0`, `restricted`, `1`} × {ordinary profile, restricted profile} × {session, execution} × {listed, unlisted payer} × {requester-executor home, witness-executor home}: **the server's answer and the toolkit's pre-quote decision are both asserted and must agree** (a cell the toolkit lets through is admitted by the server; a cell the server refuses is refused by the toolkit before any quote); the description publishes `restricted` exactly when a restriction applies, including a restricted profile at mode `0`; a description whose `restricted` parts disagree is treated as unavailable. In particular: an unlisted payer with a valid purchase and signature is refused wherever the mode or the profile is restricted (`503 mode_off` for a session; `503 admission_off` for an execution) — in particular **mode generally available × restricted profile, on both paths** — with zero accepts and nothing started, and is admitted only where neither is restricted. Toolkit: `profile_restricted` before any quote for an unlisted payer. an unlisted caller without ownership still gets `404` (the list reveals nothing). A listed payer attaches / executes. A payer **removed from the list** afterwards: its session view and its execution view and bundle are still served; a new attach or execution is refused. The published `restrictedPayers` equals the enforced list | O-5, F-2, T-1, T-2 | double |
+| RT-28 | **Restricted membership.** Every cell of section 7's stage matrix — {mode `0`, `restricted`, `1`} × {ordinary profile, restricted profile} × {session, execution} × {listed, unlisted payer} × {requester-executor home, witness-executor home}: **the server's answer and the toolkit's pre-quote decision are both asserted and must agree** (a cell the toolkit lets through is admitted by the server; a cell the server refuses is refused by the toolkit before any quote); the description publishes `restricted` exactly when a restriction applies, including a restricted profile at mode `0`; a description whose `restricted` parts disagree is treated as unavailable. **The test generates its assertions from section 7's matrix (one table in the test, copied from it), not from prose**: a session needs membership when the mode **or** the profile is restricted; an execution needs membership **only when the profile is restricted** — an ordinary-profile witness execution is admitted as today while the requester mode is restricted. Named cells that must be present: mode `1` × restricted profile on both paths (unlisted refused, zero accepts, nothing started); mode `restricted` × ordinary profile × execution × unlisted (admitted). Also: an unlisted caller without ownership still gets `404` (the list reveals nothing); a payer **removed from the list** still gets its session view and its execution view and bundle, and a new attach or restricted execution is refused; the published `restricted.payers` equals the enforced list | O-5, F-2, T-1, T-2 | double |
 
 | RT-29 | **Session-store failures** (4.3's table), with injected write failures (`fsHooks`) and with **real kills of the gateway process** at each point: before the rename; between the rename and the directory fsync; after the dial and before `attached`; during a terminal write. Each: the stated answer; sockets destroyed and capacity back to full even when the write failed; the stated state after restart; accepts counted (zero for the first two points, one for the others); the view read never answers `404` while the gateway is fatal or the record is unreadable (a corrupted record file planted); **a simultaneous `POST /v1/executions` and attach** for the same purchase with the failure injected into whichever publishes first: neither a second claim nor a start | F-4, M-3, O-2 | double, real process kills |
 | RT-30 | **Environment and output of the binary.** R's environment holds marker secrets (a fake funding key variable, a token, `HOME`, a proxy variable); the fake executor dumps the environment it sees and writes markers to stdout and stderr in session and in prove: its environment is exactly the allow-list of 5.3; the output markers appear in no file under the data directory and in no log; the core-dump limit is 0 | E-3, T-16 | double (real processes) |
@@ -887,7 +898,7 @@ From gate G0 round 3 (approved the combined draft; carry-overs):
   death during prove is tested (RT-8a).
 - The id and hex patterns in `packages/protocol/src/witness.ts` are private today; the protocol lane may export
   them from that file (one line per pattern) rather than duplicate them.
-- `attachSession`'s result carries `sessionBy` and an explicit `release` handle; `onEnd` releases exactly once,
+- `attachSession`'s result carries `sessionBy` and an explicit `releaseCapacity` handle; `onEnd` calls it exactly once,
   including a failure while writing `101` (4.3).
 - The fake executor's session and prove arguments, its output fixtures and the `testPausePoint` names are frozen
   in the header comment of `tests/requester-remote/fake-executor.mjs` before the crash harness is written.
@@ -979,17 +990,27 @@ quote's and the offer's asset and network to equal the mandate's and the offer's
 New: the pin becomes a discriminated value chosen by the mandate's inbound asset.
 
 ```ts
+type InboundAsset = "usdc" | "zusdc";                       // the discriminator, everywhere (pins, records, non-claims)
 type InboundPin =
-  | { kind: "usdc";  network: "eip155:84532"; asset: string; payTo: string }                    // as today
-  | { kind: "zusdc"; network: "eip155:84532"; asset: "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f";
+  | { asset: "usdc";  network: string; assetAddress: string; payTo: string }                    // as today
+  | { asset: "zusdc"; network: "eip155:84532"; assetAddress: "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f";
       rail: "subetha-exact"; domain: { name: "zERC20 USD Coin"; version: "1" }; maxAmount: 20000n };
 ```
 
-Checks for `zusdc`, all before the key is read, each a fixed refusal code:
+**Names** (renamed for consistency after the phase 3 review; no behaviour changes). The discriminator is always
+called `asset` and is `"usdc"` or `"zusdc"`; a token's contract address is always called `assetAddress` in the
+new shapes (pins, the catalogue's `inbound` entries, `inboundAssetOf`'s result). The **existing** mandate field
+`mandate.inbound.asset` (`packages/protocol/src/types.ts:49`) and the quote's and the offer's `asset` hold the
+**address** today and are not renamed or changed: the discriminator is *derived* from the mandate by
+`inboundAssetOf(mandate.inbound)` (network + address → `"usdc"` / `"zusdc"`, anything else refused) and is never
+stored in the mandate. To keep `inbound.asset` unambiguous, the per-call record of section 6 is the member
+**`inboundPayment`** (not `inbound`) in `call.json`, the ledger line and the verdict.
+
+Checks for the `zusdc` pin, all before the key is read, each a fixed refusal code:
 
 | Check | Refusal |
 |---|---|
-| quote `source.rail` = `subetha-exact`; quote and offer network and asset = the pin's | `inbound_asset_mismatch` (existing) / `inbound_rail_mismatch` |
+| quote `source.rail` = the pin's `rail`; the quote's and the offer's `network` and `asset` (an address there) = the pin's `network` and `assetAddress` | `inbound_asset_mismatch` (existing) / `inbound_rail_mismatch` |
 | offer `extra.name` / `extra.version` = the pinned domain (not merely "present") | `inbound_domain_mismatch` |
 | offer `extra.challengeNonce` = the quote id in the rail's nonce form (the Coordinator's order id; the exact encoding is frozen with a vector from a recorded Router quote) | `inbound_nonce_mismatch` |
 | offer `extra.expiresAt` (Unix seconds) `* 1000` ≤ the quote's `approval.deadlineMs` (milliseconds, `agents/requester/src/policy.ts:123-124`), and the signer sets `validBefore` = `extra.expiresAt` unchanged, in seconds | `inbound_validity_mismatch` |
@@ -1008,8 +1029,8 @@ each payment went.
 ### 14.4 Mandate, configuration, catalogue [Z-9, Z-10]
 
 - `Mandate.inbound` stays `{ network, asset }` (`packages/protocol/src/types.ts:49`): the asset address **is** the
-  choice. A new `inboundAssetOf(mandate)` in the protocol package maps it to `"usdc" | "zusdc"` with symbol,
-  decimals and explorer base, and refuses any other asset; every text and check derives from it. No mandate format
+  choice. A new `inboundAssetOf(mandate.inbound)` in the protocol package maps it to the discriminator `asset: "usdc" |
+  "zusdc"` with `assetAddress`, symbol, decimals and explorer base, and refuses any other asset; every text and check derives from it. No mandate format
   change, so existing mandates and records are unaffected.
 - `PocConfig.inboundAsset?: "usdc" | "zusdc"` (absent = `usdc`); `poc setup --inbound zusdc` is accepted only when
   the witness advertises zUSDC for at least one catalogue profile, shows D-6 and D-7, and records it. `poc mcp`
@@ -1164,7 +1185,7 @@ origin, providerId }`; absent → the check is `not_configured`.
    ZR0's recorded exchange). `POST https://<pinned origin>/p/<pinned providerId>/exact/verify`: no credential of
    R's, no redirects, WebPKI, **5 s** for the whole exchange, one attempt, response body at most 4 KiB.
 3. Release rule: **only** HTTP 200 with a JSON object whose `isValid` is the boolean `true` → proceed to
-   `privatePurchase` and record `recipientCheck: "coordinator_verified"`. `isValid: false` or `invalid_payment` →
+   `privatePurchase` and record `inboundPayment.recipientCheck: "coordinator_verified"`. `isValid: false` or `invalid_payment` →
    `"refused"`. Anything else (timeout, other status, unreadable, oversized) → `"unavailable"`. In both cases the
    authorization is **not** sent to the Router.
 4. Not released: ledger `call_purchase { outcome: "not_released", reason: "recipient_check_refused" |

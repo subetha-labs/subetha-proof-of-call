@@ -1,332 +1,1019 @@
 # Requester-executor mode and zUSDC inbound: tasks
 
-Status: **Phase 3: tasks. Draft; opens for its review when Phase 2 has passed its review. Gate: independent review;
-no owner confirmation required for this increment (owner instruction, 2026-12-05).** Implements
+Status: **Phase 3: tasks. Ready for its independent review** (Phase 1 approved at requirements revision 3, commit
+`e2cf17c`; Phase 2 approved at design revision 6, commit `dfd34e7`). **Gate: independent review; no owner
+confirmation required for this increment (owner instruction, 2026-12-05).** Implements
 [`requester-executor-design.md`](requester-executor-design.md) ("design 5.2" etc.) for
 [`requester-executor-requirements.md`](requester-executor-requirements.md) (ids M-, F-, E-, C-, O-, D-, T-, A-, Z-,
-OA-). Index and review history: [`requester-executor.md`](requester-executor.md). 2026-12-05.
+OA-). Index and review history: [`requester-executor.md`](requester-executor.md).
 
-Hours are estimates of focused work. The owner removed the schedule constraint: tasks run in the order below and no
-"never cut" item is dropped for a date. Each task ends with its tests run for real (`npm run types`, the named
-tests), the staged diff checked for secrets, and — for every implementation section marked ★ — an independent Codex
-CLI review (`gpt-6-astra`, read-only) of the actual diff before the next section builds on it. A skipped test is not
-a passed test.
+## 1. How the work is run
 
-## 1. Lanes and ownership (one owner per file)
+- **One task, one writer, one worktree, one branch.** Each task is implemented in its own git worktree on its own
+  branch `task/requester-executor-<task id>`, cut from the tip of the increment's branch `task/requester-executor`
+  at the moment the task starts (after every task it depends on has been merged). Tasks of one wave that do not
+  depend on each other are cut from the same commit and run in parallel.
+- **The writer does not commit, push or merge.** The coordinator commits the writer's work on the task's branch,
+  runs the independent review, and merges into `task/requester-executor` **only after APPROVE** (section 6).
+  Findings are fixed by the same writer in the same worktree and reviewed again.
+- **File ownership is disjoint among tasks that can run at the same time** (section 3). A task edits only the files
+  listed for it. A needed change elsewhere is reported to the coordinator, not made.
+- Two repositories: this one, and the Router repository (subetha-labs/subetha-router) for the ZR tasks, which
+  follow that repository's own rules (section 5, ZR briefs); its pull request is separate and merged by the owner.
+  **There, that repository's single-branch workflow overrides the one-branch-per-task rule above**: ZR0–ZR3 are
+  done one after another by one writer in the one worktree of branch `task/private-subetha-exact`, each reviewed
+  before the next starts.
+- **Every task leaves its own branch green**: `npm run types` and the full `npm test` pass on the task's branch
+  before it is handed to review, with only that task's changes on top of its base.
+- Commands: this repository uses npm (`package-lock.json`): `npm run types` (`tsc --noEmit`) and `npm test`
+  (`vitest run`); a focused run is `npx vitest run <files>`. Where a brief says "types, focused, full" it means
+  these three, in that order. A skipped test is not a passed test and is reported as skipped.
+- Hours are estimates of focused work. The owner removed the schedule constraint: nothing on the "never cut" list
+  is dropped for a date.
 
-Two repositories. "new" = created by that lane. A file not listed is edited by nobody; a lane that needs a change
-elsewhere asks the owner lane (A arbitrates).
+## 2. Waves and task table
 
-| Lane | Repository | Files and globs (only this lane edits them) |
+| Wave | Content | Runs |
 |---|---|---|
-| **A** — protocol, specs | this | new `packages/protocol/src/verifier-session.ts`; `packages/protocol/src/witness.ts` (additive: `session_exists: 409` in `GATEWAY_ERRORS`; exporting the id and hex patterns, one line each); `packages/protocol/src/types.ts` (`REQUESTER_EXECUTOR_NON_CLAIMS`, `callNonClaims`, `taskNonClaims`, `inboundAssetOf` and the zUSDC non-claim); `packages/protocol/src/index.ts`; new `tests/verifier-session-protocol.test.ts`; new `tests/inbound-asset.test.ts`; `specs/requester-executor*.md`; new `specs/reviews/requester-executor-*` |
-| **B** — witness | this | new `witness/src/verifier-front.ts`; new `witness/src/session-store.ts`; `witness/src/gateway.ts`; `witness/src/http.ts`; `witness/src/main.ts`; `live/src/main.ts` (mounting the upgrade handler only); `live/deploy/witness.Caddyfile`; `live/deploy/proof-of-call-live.witness.env.example`; `live/deploy/witness-catalogue.example.json` and `live/deploy/poc-router.witness.env.example` (the zUSDC entries and settings, by name); `live/DEPLOY.md`; new `tests/witness/front-harness.ts`; new `tests/witness/verifier-front.test.ts`; new `tests/witness/verifier-front-limits.test.ts` |
-| **C** — requester, toolkit | this | new `agents/requester/src/transport-requester-executor.ts`; new `agents/requester/src/forwarder.ts`; new `packages/runtime/src/gated-supervise.mjs`; new `packages/runtime/src/gated-exec.ts`; `agents/requester/src/transport-local.ts`; **`agents/requester/src/transport-witness.ts`** (`session_exists` terminal only); `agents/requester/src/plan-call.ts`; `agents/requester/src/verify.ts`; `agents/requester/src/verdict.ts`; `agents/requester/src/audit.ts`; `agents/requester/src/hire.ts` (the non-claims call at `:846` only); `agents/requester/src/child-runner.ts` (the child's `mode.json` only); `agents/requester-mcp/src/core.ts`; `packages/toolkit/src/**`; `packages/toolkit/build.mjs`; `packages/toolkit/package.json`; new `tests/runtime/gated-supervise.test.ts`; new `tests/requester-remote/fake-executor.mjs`; new `tests/requester-remote/requester-executor-transport.test.ts`; new `tests/requester-remote/requester-executor-resume.test.ts`; new `tests/requester-remote/requester-executor-toolkit.test.ts`; new `tests/requester-remote/witness-session-exists.test.ts` |
-| **C-Z** — requester zUSDC (a sub-lane of C: the same writer, **after C3**, because it edits files C owns) | this | in addition to C's files: `agents/requester/src/policy.ts`; `agents/requester/src/router.ts`; `agents/requester/src/report.ts`; `agents/requester/src/task-report.ts`; `tests/policy.test.ts`; `tests/report.test.ts`; new `agents/requester/src/recipient-check.ts`; new `tests/requester-remote/zusdc-recipient-check.test.ts`; new `tests/requester-remote/zusdc-pin.test.ts`; new `tests/requester-remote/zusdc-texts.test.ts`; new `tests/requester-remote/zusdc-toolkit.test.ts`; new `tests/requester-remote/fixtures/zusdc-quote.json` |
-| **D** — disclosures, docs, page | this | `README.md`; `docs/**`; `packages/toolkit/README.md`; `live/src/hire.ts` (the `mode` string in `HIRE_DISCLOSURES` and the mode label only); the live page's assets (the mode label only; the page keeps "test USDC"); `specs/README.md`; `tests/hire-page/**` |
-| **E** — integration tests | this | new `tests/integration/requester-executor-harness.ts`; new `tests/integration/requester-executor-relays.ts`; new `tests/integration/requester-executor-e2e.test.ts`; new `tests/integration/requester-executor-kill.test.ts`; new `tests/integration/requester-executor-kill-daemon.ts`; new `tests/integration/requester-executor-local-real.test.ts`; new `tests/integration/zusdc-e2e.test.ts`; new `tests/integration/zusdc-local-real.test.ts` |
-| **F** — rollout | this | new `evidence/requester-executor-*.md`, `evidence/zusdc-*.md`; no source file |
-| **ZR** — Router zUSDC | **Router** (`subetha-labs/subetha-router`, branch `task/private-subetha-exact`) | `src/config.ts`, `src/main.ts`, `src/core/dynamic.ts`, `src/core/private.ts`, `src/http/projection.ts` (and the other `src/` files the note's table names), `tools/private-payer.ts`, new and changed tests under `tests/`, `docs/private-subetha-exact-design.md` and the deployment note. Its own repository rules, review and pull request apply |
+| **W0** (done) | The transport spike B0; the early lane A draft (section 9) | — |
+| **W1** | A1, A2: formats, vectors, constants, non-claims | in parallel; nothing else starts before both are merged |
+| **W2** | B1 → B2; B4; C1 → (C2 ∥ C3); ZR0 → ZR1 → ZR2 → ZR3 (Router repository) | the four chains in parallel |
+| **W3** | CZ1 → CZ2 → CZ3 (CZ3 only if ZR0 says "rely on it"); D1; B3 | the three in parallel |
+| **W4** | E1 → E3; E2 | E1 and E2 in parallel; E3 after E1 and CZ2 |
+| **W5** | G: final review of the whole diff in both repositories | — |
+| **W6** | F1 → F2; ZL → ZF (ZF also after F1); S after each of F1, F2, ZF — rollout, **needs the owner** (section 7) | as the owner's actions allow; F2 and ZF may overlap (disjoint files), S never overlaps itself |
 
-Not edited by any lane: `live/src/supervise.mjs`, `live/src/steps.ts`, `witness/src/{store,executor,router-facts,
-scheduler,containment,limits}.ts`, `agents/worker/**`, `agents/worker-service/**`, `packages/identity/**`,
-`packages/router-client/**`, `packages/runtime/src/{fsutil,lab,test-pause}.ts`, `tests/witness/{harness.ts,
-fake-delivery.mjs}`, `tests/integration/delegated-*`, `agents/requester-mcp/src/server.ts`, `live/src/{config,
-server,guide,agent-tasks,runner}.ts`, `demo/**`, `package.json`, `package-lock.json` (no new dependency on the
-raw-Upgrade path; the WebSocket fallback would add `ws` and is then C's change after A's agreement).
-`agents/requester/src/hire.ts` and `live/src/hire.ts` are different files. Texts: C writes design 8.1 and 14.6's
-two lines into `plan-call.ts`; A writes 8.2 and the two zUSDC non-claims into `types.ts`; B writes 8.3 into `gateway.ts`; D
-writes 8.4.
+| Id | Lane | Wave | Title | Implements (requirements; design) | Depends on | Tests it adds | Est. h | Gate |
+|---|---|---|---|---|---|---|---:|---|
+| A1 | A | W1 | Session wire contract: formats, parsers, builders, vectors | F-2, F-9; design 3 (3.1–3.7) | — | RT-1 | 4 | ★ |
+| A2 | A | W1 | Non-claims, inbound-asset table, zUSDC constants | D-1, D-7, Z-6, Z-11; design 8.2, 14.3, 14.4, 14.6 | — | `tests/inbound-asset.test.ts`, non-claim string tests | 1 | ★ |
+| B1 | B | W2 | Verifier front: admission, claim, stream, session store, failures | F-1…F-7, M-3; design 3.6, 4.2, 4.3 | A1 | RT-2, RT-3, RT-4, RT-6, RT-16, RT-17 (front), RT-18, RT-21, RT-22 (front), RT-24, RT-29 | 7 | ★ |
+| B2 | B | W2 | Stages, published limits and restrictions, restricted-profile rule, byte caps and timers | F-6, F-8, O-2, O-5, Z-15 (execution); design 4.3, 7 (matrix, server side), 11, 14.4 | B1 | RT-5, RT-13 (witness), RT-26, RT-28 (server) | 3 | ★ |
+| B4 | B | W2 | Deployment files: Caddy route, env and catalogue examples, runbook | O-1, O-2, Z-10, Z-13; design 11, 14.4, 14.8 | A1 | the 0.1.2 catalogue-parser check on the example | 1 | ★ |
+| C1 | C | W2 | Gated supervisor, forwarder, requester-executor transport; the type plumbing for the third transport kind | E-2…E-6, E-10, M-4; design 5.1–5.5, 6 | A1, A2 | RT-7, RT-8a, RT-9, RT-17 (R), RT-19, RT-20, RT-22 (R), RT-30 | 8.5 | ★ |
+| C2 | C | W2 | Planning, verification, verdict, audit and resume for the third transport; old-transport fix | E-1, E-4, E-7, E-8, E-11, M-5; design 5.5, 5.6, 6, 8.1 | C1, A2 | RT-8 (in-process part), RT-11, RT-23 | 4 | ★ |
+| C3 | C | W2 | Toolkit: mode selection, no downgrade, run-time refusal, mode per task | C-1, C-2, C-4, C-5, E-9; design 7 (toolkit side), 5.1 | C1 | RT-10, RT-12 (inheritance), RT-13 (toolkit), RT-25, RT-28 (toolkit, mode part) | 3.5 | ★ |
+| ZR0 | ZR | W2 | Read-only finding on the Coordinator's verify endpoint and the authorization's submission rules | Z-16; design 14.9, 12 | — | — (a written finding) | 1.5 | ★ |
+| ZR1 | ZR | W2 | Router: private profile sourced by `subetha-exact` | Z-1…Z-4; design 14.1, 14.2 | ZR0 | (ZR2) | 4 | ★ |
+| ZR2 | ZR | W2 | Router: tests of the new path | Z-5, T-17; design 14.2 | ZR1 | ZT-1 | 5 | ★ |
+| ZR3 | ZR | W2 | Router: local payer tool; documentation; pull request | Z-5; design 14.2, 14.8 | ZR2 | the tool's tests | 3.5 | ★ |
+| CZ1 | CZ | W3 | Requester zUSDC: asset choice, pins, lifetime bound, catalogue, setup; the `inboundPayment` record from configuration through call, ledger, verification and verdict | Z-6…Z-10, T-18, D-6; design 14.3, 14.4, 14.6, 6, 7 (profile rows) | C2, C3, A2, ZR1 (quote fixture) | ZT-2, ZT-3, **ZT-4a**, RT-28 (toolkit, profile part) | 5 | ★ |
+| CZ2 | CZ | W3 | Texts by asset in reports and MCP answers; `create_mandate`'s refusal | Z-9 (refusal), Z-11, T-20; design 14.4, 14.5 | CZ1 | ZT-5, **ZT-4b** | 3 | ★ |
+| CZ3 | CZ | W3 | Recipient check through the Coordinator | Z-16, A-12; design 14.9 | CZ1, CZ2, **ZR0 = rely on it** | ZT-9, ZT-9a, ZT-10 | 2.5 | ★ |
+| D1 | D | W3 | Disclosure texts in README, docs, toolkit README; `/hire` label | D-1…D-7, C-3, Z-12; design 8.4, 8.5, 14.6 | A2 | page-string and forbidden-phrase tests | 3.5 | ★ |
+| B3 | B | W3 | Caddy v2.11.9 checks | O-5; design 4.1, 11 | B1 | a written result (not a test file) | 1.5 | ★ |
+| E1 | E | W4 | Integration on doubles; crash matrix with real kills | A-3, A-9, M-3, E-4…E-6; design 10 | B2, C2, C3 | RT-8 (real kills), RT-12, RT-13, RT-22 (end to end), RT-26 (end to end) | 5.5 | ★ |
+| E2 | E | W4 | Local real-binary end to end with a local Router | A-1; design 10.1 | B2, C2, C3 | RT-14 | 4 | ★ |
+| E3 | E | W4 | zUSDC on doubles; the four combinations; client/server matrix agreement | A-8, A-6 (a), O-5; design 14.7, 7 | E1, CZ2 (CZ3 if built) | ZT-6, RT-27, RT-28 (agreement) | 3 | ★ |
+| G | A | W5 | Final review of the whole diff, both repositories | all | everything above | — | 2 | ★ |
+| F1 | F | W6 | Witness host: deploy, proxy check on the host, restricted acceptance, the paid run A-2, rollback shown once | A-2, A-9, O-5; design 11 | G, B3, **OA-1** | RT-15, RT-2 (real cases), RT-26 (once on the host) | 3.5 | ★ |
+| F2 | F | W6 | Public availability of the mode; toolkit release | O-5 stage 4, C-1, RD-2 | F1, **OA-1, OA-6** | — | 1 | ★ |
+| S | A (coordinator) | W6 | Stage wording: the one owner of the stage lines; run once after each of F1, F2 and ZF, never two at a time | D-5; design 8.4 | D1; the rollout step whose evidence it reflects | the stage-line test (D1's) still green | 0.5 | ★ |
+| ZL | F | W6 | Local zUSDC run against the real testnet Coordinator | A-6 (b); design 14.7, 14.8 | G, ZR3, **OA-4, OA-5** | ZT-7 | 2 | ★ |
+| ZF | F | W6 | Witness rollout of zUSDC; the paid run A-7 | A-7, Z-13, Z-15; design 14.8 | ZL, F1, **OA-2, OA-3, OA-5** | ZT-8 | 3 | ★ |
 
-ZR and lanes A–C run in parallel (different repositories). C-Z waits for C3 (same files, same writer); nothing in
-C-Z needs ZR's code — it is written against a recorded zUSDC quote fixture, which ZR supplies from its fixture
-Coordinator run (ZR1's first output).
+Every ★ is an independent review of the task's actual diff (section 6); no task is merged without APPROVE.
 
-## 2. Order
+**Estimates per wave** (implementation hours; reviews in addition, about 0.75 h per task and round): W1 5; W2 41
+(B 11, C 16, ZR 14; the longest chains are ZR, 14, and C, 8.5 + 4 = 12.5); W3 15.5; W4 12.5; W5 2; W6 10. **Total 86
+implementation hours plus about 15 of review ≈ 101 person-hours.** With the parallelism above the sequential path is
+about W1 4 → W2 14 → W3 10.5 → W4 8.5 → W5 2 ≈ 39 working hours before W6, **an optimistic figure without
+contingency or review rounds, not a demonstrated feasibility**; W6 waits for the owner.
 
-| # | Task | Lane | Hours | Depends on | Acceptance |
-|---|---|---|---:|---|---|
-| P1 ★ | Review of the requirements; apply findings | A | 1.5 | — | No open MUST |
-| P2 ★ | Review of the design; apply findings | A | 1.5 | P1 | No open MUST |
-| P3 ★ | Review of this document; apply findings | A | 1.5 | P2 | No open MUST |
-| B0 | **Done (2026-12-05): pass with conditions.** Transport spike (requirements appendix A) | B | done | — | Conditions in design 4 and 5 |
-| A1 ★ | Protocol file per design 3 (3.1–3.5), strict parsers and builders, byte-exact vectors. **Reconciles the uncommitted early draft with the reviewed design** (section 6) | A | 4 | P3 | RT-1 |
-| A2 | Non-claims constants and the third transport in `callNonClaims` / `taskNonClaims` | A | 0.5 | P3 | Existing verdict tests unchanged |
-| A3 | `inboundAssetOf` (symbol, decimals, explorer, pin constants for USDC and zUSDC) and the zUSDC non-claim | A | 0.5 | P3 | `tests/inbound-asset.test.ts` |
-| B1 ★ | Front: admission steps 1–12c under the shared mutex, the pre-authentication bounds and the authentication budget, the post-publication re-check, atomic capacity (total, address, payer) returned on every exit, session store, dial, pipe with the 64 KiB bound, destroy on end, restart recovery; step 4 of `POST /v1/executions`; `attachSession` with `sessionBy` and `release` | B | 7 | A1 | RT-2, RT-3, RT-4, RT-6, RT-16, RT-17, RT-18, RT-21, RT-22 (front part), RT-24, RT-29 (the storage-failure table of design 4.3, cancellation, the rejection precedence of design 3.6) |
-| B2 | Timers, the 8 MiB rule (no over-cap forwarding), the three stages (`0` / `restricted` with the payer allow-list / `1`), the same allow-list applied to executions of purchases on `WITNESS_RESTRICTED_PROFILES`, `describe()` additions with the published limits, `modesRestricted` and `restrictedPayers`, the 100 ms / 1 s forwarding bounds measured, upgrade mount, Caddyfile, runbook | B | 3 | B1 | RT-5, RT-13 (witness part), RT-26, RT-28 |
-| B3 ★ | **Caddy checks on v2.11.9** (a local Caddy of that version with the host's `servers` options and the site block of design 11; confirmed on the host in F1): the non-WebSocket Upgrade passes and is flushed at once; a stream with idle gaps runs past 10 s and up to 180 s; a reload with a stream attached; the pinned binary's full session through it. If any fails: the WebSocket fallback and a re-run | B | 1.5 | B1 | Written result; **never cut**; gates F1 |
-| B4 | zUSDC on the witness side: the `inbound` entries in the catalogue example, the two Router settings in the env example (names only), the runbook section of design 14.8 | B | 0.5 | P3 | The 0.1.2 parser reads the example (ZT-4 part) |
-| C1 ★ | Gated supervisor, its launcher and recovery check; forwarder; transport (`reserve`, `start`, `collect`): R latch, view read before any retry, bounded retry with fresh preparation, a supervisor per prove attempt with the directory rename, retention rules. **First: freeze the fake executor's contract** in `fake-executor.mjs`'s header | C | 8 | A1 | RT-7, RT-8a, RT-9, RT-10, RT-19, RT-20, RT-22 (R part) |
-| C2 ★ | Three-way transport in `plan-call`, `verify`, `verdict`, `audit`, `hire`; resume table; `session_exists` terminal in `transport-witness.ts` | C | 4 | C1, A2 | RT-8 (double part), RT-11, RT-23 |
-| C3 ★ | Toolkit: `executionMode` with the rules of design 7 — setup stops without the explicit, acknowledged selection; `--acknowledge-executor-plaintext`; `--acceptance` only for a payer in the published `restrictedPayers`; the run-time refusal `mode_unavailable` (never the other mode) — `mode.json` for root and child, preflight, shipping the supervisor file | C | 3.5 | C1 | RT-10, RT-12 (inheritance), RT-13 (toolkit part), RT-25 |
-| CZ1 ★ | zUSDC pin and policy (design 14.3), `InboundPin`, configuration and `poc setup --inbound`, catalogue `inbound` parsing, `create_mandate` refusal, the eighth disclosure line | C-Z | 4 | C3, A3, ZR1's quote fixture | ZT-2, ZT-3, ZT-4 |
-| CZ3 ★ | Recipient check through the Coordinator (design 14.9; Z-16): pins, the request, the release rule, the `not_released` ledger outcome, `recipientCheck` in the records, the disclosure variants. **Built only if ZR0 says the endpoint can be relied on; otherwise dropped, and D-6 applies** | C-Z | 2.5 | CZ1, ZR0 | ZT-9, ZT-10 |
-| CZ2 | Texts by asset: ledger, report, task report, MCP answers; the recipient per payment recorded | C-Z | 3 | CZ1 | ZT-5 |
-| ZR0 | **First step of the zUSDC work.** Read-only check of the Coordinator's `POST /p/<providerId>/exact/verify` against the protocol source (a survey step; or the owner's answer): that it needs no token; that `isValid: true` means an open order of that provider id; the answer for an unknown and for another tenant's recipient; **whether it has side effects** on the order, on rate or per-source counters, or on a later settle of the same authorization; **the submission rules of the deployed authorization, from the protocol source and the zUSDC token contract: `transferWithAuthorization` (any holder can submit) or `receiveWithAuthorization` (payee only); whether the verify path stores the authorization; whether settle requires the Router's bind**; one recorded request / answer pair from the fixture Coordinator. Nothing is called on a hosted system | ZR | 1.5 | P2 | A written finding: rely on it (CZ3 proceeds) or not (Z-16 dropped) |
-| ZR1 ★ | Router: the `src/` changes of design 14.2; a recorded zUSDC private quote from the fixture Coordinator handed to C-Z as a fixture | ZR | 4 | P3 | Router `npm run types`; fixture delivered |
-| ZR2 ★ | Router: Z-5's tests; the whole Router suite | ZR | 5 | ZR1 | ZT-1 |
-| ZR3 | Router: `tools/private-payer.ts` learns the rail; the Router's own review and pull request | ZR | 3.5 | ZR2 | Router review passed; PR open (merge is the owner's, OA-3 / OA-6) |
-| D1 | README, ARCHITECTURE, toolkit README, `/hire` strings and mode label; the zUSDC wording (D-6, D-7); the forbidden-phrase test allowing quoted negations | D | 3.5 | A2, A3 | Texts equal design 8 and 14.6; hire-page tests |
-| E1 ★ | Doubles end to end through the real front, forwarder and supervisor; counters; the crash matrix with real kills; the delegated case | E | 5.5 | B1, C2 | RT-8, RT-12, RT-13 |
-| E2 | The local real run (RT-14) with a real local Router as design 10.1 (first step: establish the composition); the spike's relays, drop points and throttled links re-created under `tests/` | E | 4 | B2, C3 | RT-14 passed, or recorded as partly met by 10.1's fallback; the spike's drop cases reproduced |
-| E3 | zUSDC on doubles: one call in each execution mode, and a delegated child under a zUSDC root; the four combinations of modes and assets | E | 3 | CZ2, E1 | ZT-6, RT-27 |
-| G1 ★ | Review per implementation lane where not already reviewed per section (B2, C3, CZ2, D1, E) | A | 3 | the lanes | No open MUST |
-| F1 ★ | Demo host, requester-executor, by the stages of O-5: deploy at `0` → Caddy matcher → B3 on the host's own Caddy → **`restricted`** with the acceptance payer on the allow-list → RT-15 (in USDC, toolkit set up with `--acceptance`), RT-2's real cases, RT-26 once (flag off during a session, restart, re-enable) → evidence → only then `1` (general availability) and the stage wording of D-5 | F | 3.5 | E2, G1, B3, **OA-1** | A-2 and A-9 recorded; if RT-14 was only partly met, the wording says so |
-| ZL | Local zUSDC run against the real testnet Coordinator: the Router's payer tool, then this repository's requester | E + ZR | 2 | ZR3, E3, **OA-4, OA-5** | A-6 (b) recorded |
-| ZF ★ | Witness rollout of zUSDC: design 14.8's steps, the zUSDC profiles' limits set and recorded (Z-15), the zUSDC catalogue entries marked restricted, the residual purchase exposure written in the acceptance record; then one paid hire in zUSDC in requester-executor mode (`--inbound zusdc --acceptance`); then general availability of the asset | F | 3 | ZL, F1, **OA-2, OA-3, OA-5** | A-7 recorded |
-| G2 ★ | Final review of the whole diff in both repositories; execution record | A | 2 | F1, ZF, D1 | No open MUST |
+## 3. File ownership and merge order
 
-## 3. Estimate
+Only the named task edits a file. "new" = created by it. Where a file is needed by more than one task the tasks are
+**ordered** (the later one starts after the earlier one is merged), so at most one writer touches a file at a time.
 
-| Lane | Hours |
-|---|---:|
-| A (A1 4, A2 0.5, A3 0.5) | 5 |
-| B (B1 7, B2 3, B3 1.5, B4 0.5; B0 done) | 12 |
-| C (C1 8, C2 4, C3 3.5) | 15.5 |
-| C-Z (CZ1 4, CZ2 3, CZ3 2.5) | 9.5 |
-| D | 3.5 |
-| E (E1 5.5, E2 4, E3 3) | 12.5 |
-| F (F1) | 3.5 |
-| ZR (ZR0 1.5, ZR1 4, ZR2 5, ZR3 3.5) | 14 |
-| ZL, ZF | 5 |
-| Gates (P1–P3 4.5, G1 3, G2 2) | 9.5 |
-| **Total remaining** | **90 person-hours** |
-
-Of these, about 57.5 are the requester-executor mode and about 31.5 zUSDC inbound (ZR, C-Z, A3, B4, E3, ZL, ZF, a
-share of D). Elapsed, with A → (B ∥ C ∥ D ∥ ZR) → C-Z → E → rollout: the critical path is C then C-Z then E3, about
-45–50 hours of work in sequence, **an optimistic figure without contingency, not a demonstrated feasibility**, and
-F1, ZL and ZF additionally wait for the owner's actions.
-
-## 4. Cut order (an ordering of value, not a schedule)
-
-Already out: `/hire` in the new mode or on zUSDC. If scope must shrink for any reason, least valuable first: the
-session-payload
-cross-check (design 5.6) → Linux arm64 as a verified requester platform → **F1** (ship switched off, described per
-D-5) → and only after all of that, zUSDC inbound, in the order ZF → ZL → E3 / C-Z / ZR.
-
-Enabling rule, independent of any date, by the stages of O-5: **restricted acceptance access** (an allow-list of
-payer addresses; marked restricted in the public description) needs B3 passed (on raw Upgrade or on the fallback),
-RT-4, RT-8, RT-8a, RT-16, RT-22, RT-24, RT-25 and RT-26 green, RT-14 passed or explicitly recorded as partly met,
-and OA-1; **general availability** and the default-making release need A-2 recorded in addition and, where RT-14
-was only partly met, A-2 having shown the part it lacked (a real Router, provider and payment header in the path). For zUSDC:
-restricted needs ZT-1 and ZT-2 green and OA-2, OA-3, OA-5; general availability needs A-7. A partly met RT-14 stays
-written as incomplete (D-5) until it is fully met.
-
-**Never cut:** B3; the session-state read (F-1); authentication before the dial (F-2); the single claim and its exclusion with executions (M-3,
-F-4); the facts-only target (F-3); atomic capacity and the deadline re-checks (F-6, F-4); the loopback-only
-forwarder (E-2); no downgrade without consent (C-1, C-2); "never re-run" and the view read before a retry (E-4); containment (E-5); retention (E-6); the
-binary check (E-3); the disclosures (D-1…D-7); no regression of the default path (M-5); and, whenever zUSDC ships,
-Z-2, Z-3, Z-6, the recipient disclosure of Z-7 and Z-13.
-
-## 5. Steps that wait for the owner, and human-sensitive steps
-
-| Owner action (requirements 9.3) | Tasks waiting |
+| Task | Files (only this task edits them while it runs) |
 |---|---|
-| OA-1 demo-host changes for the mode (Caddy route, flag, restart) | F1 |
-| OA-2 dedicated witness Provider registered, its token file on the demo host | ZF |
-| OA-3 the Z Router build on the witness Router (merge, drain, profile and settings, restart) | ZF |
-| OA-4 which local Provider token file may be used | ZL |
-| OA-5 test zUSDC for the paying keys (test ETH, mint → approve → wrap) | ZL, ZF |
-| OA-6 npm publication; merges in both repositories | release |
+| A1 | new `packages/protocol/src/verifier-session.ts`; `packages/protocol/src/witness.ts` (additive only: `session_exists: 409` in `GATEWAY_ERRORS`; exporting the id and hex patterns; **`ExecutionTransportKind` and the widened `ExecutionCallRef.execution.transport`**, section 4A); `packages/protocol/src/index.ts`; new `tests/verifier-session-protocol.test.ts` |
+| A2 | `packages/protocol/src/types.ts`; new `tests/inbound-asset.test.ts` |
+| B1 | new `witness/src/verifier-front.ts`; new `witness/src/session-store.ts`; `witness/src/gateway.ts`; `witness/src/http.ts`; `witness/src/main.ts`; `live/src/main.ts` (mounting the upgrade handler only); new `tests/witness/front-harness.ts`; new `tests/witness/verifier-front.test.ts`; new `tests/witness/verifier-front-failures.test.ts` |
+| B2 (after B1) | `witness/src/gateway.ts`; `witness/src/verifier-front.ts`; `witness/src/main.ts`; `tests/witness/front-harness.ts`; new `tests/witness/verifier-front-limits.test.ts`; new `tests/witness/verifier-front-stages.test.ts` |
+| B4 | `live/deploy/witness.Caddyfile`; `live/deploy/proof-of-call-live.witness.env.example`; `live/deploy/poc-router.witness.env.example`; `live/deploy/witness-catalogue.example.json`; `live/DEPLOY.md`; new `tests/witness/catalogue-example.test.ts` |
+| C1 | new `packages/runtime/src/gated-supervise.mjs`; new `packages/runtime/src/gated-exec.ts`; new `agents/requester/src/forwarder.ts`; new `agents/requester/src/transport-requester-executor.ts`; `agents/requester/src/transport-local.ts` (the transport-kind union, `ExecutionRecord.session`, and `readExecution` accepting the new transport value); **type plumbing only, no behaviour change, in** `agents/requester/src/plan-call.ts` (the `CallRecord.execution.transport` union at `:53`, nothing else) and `agents/requester/src/verdict.ts` (the `transport` input type at `:110`, nothing else) — with A1's protocol-side widening these two are exactly what the trial type check of section 4A needed; new `tests/runtime/gated-supervise.test.ts`; new `tests/requester-remote/fake-executor.mjs`; new `tests/requester-remote/front-double.ts`; new `tests/requester-remote/requester-executor-transport.test.ts` |
+| C2 (after C1) | `agents/requester/src/plan-call.ts`; `agents/requester/src/verify.ts`; `agents/requester/src/verdict.ts`; `agents/requester/src/audit.ts`; `agents/requester/src/hire.ts` (the non-claims call at `:846` only); `agents/requester/src/transport-witness.ts` (`session_exists` terminal only); new `tests/requester-remote/requester-executor-resume.test.ts`; new `tests/requester-remote/witness-session-exists.test.ts` |
+| C3 (after C1; parallel with C2) | `packages/toolkit/src/**`; `packages/toolkit/build.mjs`; `packages/toolkit/package.json`; `agents/requester-mcp/src/core.ts` (the root's `mode.json` and the `modeFor` dependency only); `agents/requester/src/child-runner.ts` (the child's `mode.json` only); new `tests/requester-remote/requester-executor-toolkit.test.ts` |
+| CZ1 (after C2 and C3) | `agents/requester/src/policy.ts`; `agents/requester/src/router.ts`; `agents/requester/src/plan-call.ts`; `agents/requester/src/ledger.ts`; `agents/requester/src/verify.ts`; `agents/requester/src/verdict.ts`; `agents/requester/src/task-verdict.ts`; `agents/requester/src/audit.ts`; `agents/requester/src/hire.ts` (the non-claims call at `:846` only); `packages/toolkit/src/**`; `tests/policy.test.ts`; new `tests/requester-remote/zusdc-pin.test.ts`; new `tests/requester-remote/zusdc-toolkit.test.ts`; new `tests/requester-remote/zusdc-plumbing.test.ts`; new `tests/requester-remote/fixtures/zusdc-quote.json` |
+| CZ2 (after CZ1) | `agents/requester/src/report.ts`; `agents/requester/src/task-report.ts`; `agents/requester-mcp/src/core.ts` (texts, and `create_mandate`'s refusal of an API without the asset); `tests/report.test.ts`; new `tests/requester-remote/zusdc-texts.test.ts` |
+| CZ3 (after CZ2) | new `agents/requester/src/recipient-check.ts`; `agents/requester/src/plan-call.ts` (the check between signing and purchase); `agents/requester/src/ledger.ts` (the `not_released` outcome, if the type needs it); `packages/toolkit/src/**` (`pins.ts`, `config.ts`, `setup.ts`, `cli.ts`, `witness-client.ts`, and `mcp.ts` where the dependencies are assembled and the run-time Provider-substitution check lives); new `tests/requester-remote/zusdc-recipient-check.test.ts` |
+| D1 | `README.md`; `docs/**`; `packages/toolkit/README.md`; `live/src/hire.ts` (the `mode` entry of `HIRE_DISCLOSURES` and the mode label only); the live page's assets (the mode label only); `specs/README.md`; `tests/hire-page/**` |
+| B3 | new `evidence/requester-executor-b3-caddy.md` (only this file) |
+| E1 | new `tests/integration/requester-executor-harness.ts`; new `tests/integration/requester-executor-e2e.test.ts`; new `tests/integration/requester-executor-kill.test.ts`; new `tests/integration/requester-executor-kill-daemon.ts` |
+| E2 | new `tests/integration/requester-executor-relays.ts`; new `tests/integration/requester-executor-local-real.test.ts` |
+| E3 (after E1) | new `tests/integration/zusdc-e2e.test.ts`; new `tests/integration/requester-executor-matrix.test.ts` |
+| F1 | new `evidence/requester-executor-f1-a2.md` (only this file) |
+| F2 (after F1) | new `evidence/requester-executor-f2-availability.md`; `packages/toolkit/src/pins.ts` and `packages/toolkit/package.json` (the version only) |
+| ZL | new `evidence/zusdc-zl-local.md`; new `tests/integration/zusdc-local-real.test.ts` |
+| ZF (after ZL and F1) | new `evidence/zusdc-zf-a7.md` (only this file) |
+| S (serial; one run at a time, after F1, after F2, after ZF) | the stage line — and nothing else — of `README.md`, `packages/toolkit/README.md`, `docs/ARCHITECTURE.md` (after D1 is merged) |
+| ZR0 | (Router repository) new `docs/private-subetha-exact-verify-finding.md` |
+| ZR1 → ZR2 → ZR3 | (Router repository, branch `task/private-subetha-exact`) the `src/` files of design 14.2's table; `tests/**` for the new path; `tools/private-payer.ts`; `docs/private-subetha-exact-design.md` and the deployment note |
+
+**Shared files, and the order that keeps one writer on each:** `witness/src/gateway.ts`, `verifier-front.ts`,
+`main.ts`: B1 → B2. `agents/requester/src/plan-call.ts`: C1 (types only) → C2 → CZ1 → CZ3.
+`agents/requester/src/verdict.ts`: C1 (types only) → C2 → CZ1. `agents/requester/src/verify.ts`: C2 → CZ1.
+`packages/protocol/src/witness.ts`: A1 only. `agents/requester/src/audit.ts`,
+`hire.ts`: C2 → CZ1. `agents/requester/src/ledger.ts`: CZ1 → CZ3. `packages/toolkit/src/**`: C3 → CZ1 → CZ3 → F2
+(version). `agents/requester-mcp/src/core.ts`: C3 → CZ2. The stage lines of `README.md`, the toolkit README and
+`docs/ARCHITECTURE.md`: D1 → S (one run at a time). `packages/protocol/src/types.ts`: A2 only.
+`agents/requester/src/transport-local.ts`: C1 only. Every arrow is a dependency in section 2: the later task is
+cut after the earlier one is merged.
+
+**Parallel-safety check.** For every pair of tasks that may run at the same time, the intersection of their owned
+files (from the table above) — it must be empty:
+
+| Pair (may overlap in time) | Intersection |
+|---|---|
+| A1 ∥ A2 | none (`verifier-session.ts`, `witness.ts`, `index.ts`, its test — versus `types.ts`, its test) |
+| B1 or B2 ∥ B4 | none (`witness/src/**`, `live/src/main.ts`, `tests/witness/front-*`, `verifier-front*` — versus `live/deploy/**`, `live/DEPLOY.md`, `tests/witness/catalogue-example.test.ts`) |
+| B1 or B2 or B4 ∥ C1 or C2 or C3 | none (witness and deployment files — versus `agents/requester/**`, `agents/requester-mcp/src/core.ts`, `packages/runtime/**`, `packages/toolkit/**`, `tests/runtime/**`, `tests/requester-remote/**`) |
+| C2 ∥ C3 | none (`plan-call.ts`, `verify.ts`, `verdict.ts`, `audit.ts`, `hire.ts`, `transport-witness.ts`, two tests — versus `packages/toolkit/**`, `core.ts`, `child-runner.ts`, one test) |
+| ZR0…ZR3 ∥ anything in this repository | none (another repository; inside it the ZR tasks are strictly sequential) |
+| CZ1 or CZ2 or CZ3 ∥ D1 | none (`agents/requester/src/**`, `agents/requester-mcp/src/core.ts`, `packages/toolkit/src/**`, their tests — versus `README.md`, `docs/**`, `packages/toolkit/README.md`, `live/src/hire.ts`, page assets, `specs/README.md`, `tests/hire-page/**`; `agents/requester/src/hire.ts` and `live/src/hire.ts` are different files, and `packages/toolkit/README.md` is outside `packages/toolkit/src/**`) |
+| CZ1 or CZ2 or CZ3 or D1 ∥ B3 | none (B3 owns one evidence file) |
+| E1 ∥ E2 | none (harness, e2e, kill, kill-daemon — versus relays, local-real) |
+| E2 ∥ E3 | none (relays, local-real — versus `zusdc-e2e`, matrix) |
+| F1 ∥ ZL | none (one evidence file — versus another evidence file and `zusdc-local-real.test.ts`) |
+| F2 ∥ ZL, F2 ∥ ZF | none (`evidence/…-f2-…`, `pins.ts`, toolkit `package.json` — versus `evidence/zusdc-…` files and ZL's test) |
+| S ∥ F1, F2, ZL, ZF | none (S owns only the three stage lines; no rollout task edits them); S never runs twice at once |
+
+Not in the table because they are ordered, never parallel: B1 → B2; C1 → C2, C3; CZ1 → CZ2 → CZ3; E1 → E3; F1 →
+F2; ZL → ZF; and every wave after the previous one.
+
+**Not edited by any task:** `live/src/supervise.mjs`, `live/src/steps.ts`, `witness/src/{store,executor,
+router-facts,scheduler,containment,limits}.ts`, `agents/worker/**`, `agents/worker-service/**`,
+`packages/identity/**`, `packages/router-client/**`, `packages/runtime/src/{fsutil,lab,test-pause}.ts`,
+`tests/witness/{harness.ts,fake-delivery.mjs}`, `tests/integration/delegated-*`, `agents/requester-mcp/src/server.ts`,
+`live/src/{config,server,guide,agent-tasks,runner}.ts`, `demo/**`, root `package.json`, `package-lock.json` (no
+new dependency on the raw-Upgrade path; if B3 forces the WebSocket fallback, adding `ws` becomes a new task).
+
+**Merge order into `task/requester-executor`:** A1, A2 → B4 → B1 → C1 → B2 → C2 → C3 → CZ1 → D1 → CZ2 → CZ3 → B3's
+result → E1 → E2 → E3 → (G) → F1's evidence → S → F2 → S → ZL's evidence and test → ZF's evidence → S. Within a wave, tasks whose files are disjoint may be
+merged in any order once approved; the order given is the one that never needs a rebase of a running task. The
+Router tasks merge nowhere here: ZR0's finding and ZR1's quote fixture are handed over as files.
+
+## 4. Coverage
+
+**Design test ids → task.** RT-1 A1 · RT-2, RT-3, RT-4, RT-6, RT-16, RT-18, RT-21, RT-24, RT-29 B1 · RT-5, RT-26
+B2 (E1 end to end; F1 once on the host) · RT-7, RT-8a, RT-9, RT-19, RT-20, RT-30 C1 · RT-8 C2 (in-process) and E1
+(real kills) · RT-10 C3 · RT-11, RT-23 C2 · RT-12 C3 (inheritance) and E1 · RT-13 B2, C3, E1 · RT-14 E2 · RT-15 F1
+· RT-17 B1 (front) and C1 (R) · RT-22 B1, C1 and E1 · RT-25 C3 · RT-27 E3 · RT-28 B2 (server), C3 and CZ1
+(toolkit), E3 (agreement of the two) · ZT-1 ZR2 · ZT-2, ZT-3 CZ1 · **ZT-4 is split for ownership**: ZT-4a (setup
+and configuration opt-in only when advertised; an old configuration reads as USDC; the catalogue's `inbound`
+entries parsed; the 0.1.2 reader still reads the catalogue) CZ1, ZT-4b (`create_mandate` refuses an API whose
+profile does not accept the mandate's asset) CZ2 · ZT-5 CZ2 · ZT-6 E3 · ZT-7 ZL · ZT-8 ZF ·
+ZT-9, ZT-9a, ZT-10 CZ3. **Every RT and ZT id has a task.** If CZ3 is not built (ZR0 says "do not rely on it"),
+ZT-9, ZT-9a, ZT-10 and A-12 lapse with Z-16, by the requirement's own fallback.
+
+**Requirement ids → task.**
+
+| Requirements | Tasks |
+|---|---|
+| M-1, M-5, M-6 | C2, C3 (unchanged paths), E1 (RT-13) |
+| M-2, E-2 | C1 |
+| M-3 | B1, B2, E1 |
+| M-4, E-4, E-10 | C1, C2, E1 |
+| F-1…F-5, F-7, F-9 | A1, B1 |
+| F-6, F-8 | B1, B2 |
+| E-1, E-7, E-8, E-11 | C2 |
+| E-3, E-5, E-6 | C1, C2 (resume), E1 |
+| E-9, C-1, C-2, C-4, C-5 | C3 (C-5 also E1, E3) |
+| C-3, D-1…D-5, D-7, Z-12 | A2 (strings), C2 (8.1's lines), B2 (8.3's keys), D1; D-5's later stages: S |
+| D-6 | CZ1, CZ3, D1 |
+| O-1, O-2 | B2, B4, F1 |
+| O-3 | B1 |
+| O-5 | B2, C3, CZ1, E3, F1, F2, ZF |
+| O-6, Z-6, Z-7, Z-8, Z-9, Z-10, T-18 | CZ1 (Z-10 also B4) |
+| Z-1…Z-5, T-17 | ZR1, ZR2, ZR3 |
+| Z-11, T-20 | A2, CZ2 |
+| Z-15 | B2 (execution), ZF (the Router's limits, the recorded exposure) |
+| Z-16, A-12 | ZR0, CZ3, ZF |
+| T-1…T-16 | as design 9: B1, B2, C1, C2, C3, E1 |
+| A-1 | E2 · A-2 F1 · A-4 E1 · A-5 B2, C3 · A-6 ZR2, CZ1, CZ2, E3, ZL · A-7 ZF · A-8 E3 · A-9 B2, E1, F1 · A-10 C3 · A-11 B1 |
+
+**Gaps, stated.** No task adds an automated test for: **O-4** (monitoring: B2 emits the counted events; reading
+them is a runbook item of F1); **T-19, Z-13** (where a token is placed: ZF's runbook and acceptance record);
+**Z-14** (funding: OA-5); the **Router-side limits of Z-15** (set and recorded in ZF). **A-3** is a property of the
+suite that every task review and G check. No other requirement id is without a task.
+
+## 4A. Interfaces between tasks
+
+The one place where cross-task shapes are written. A brief names an export; its shape is here. The owner task
+exports exactly this; a consumer assumes exactly this. A needed change is reported to the coordinator and made by
+the owner, here first.
+
+**A1** — `packages/protocol/src/verifier-session.ts` (new) and `packages/protocol/src/witness.ts`:
+
+```ts
+// witness.ts — the protocol-side transport union, widened by A1 (today "local" | "witness", line 1404)
+export type ExecutionTransportKind = "local" | "witness" | "requester-executor";
+export interface ExecutionCallRef { /* unchanged members */
+  readonly execution?: { readonly transport: ExecutionTransportKind; readonly idempotencyKey: string; readonly witnessOrigin?: string };
+}
+// witness.ts — added to GATEWAY_ERRORS: session_exists: 409. Exported (were private): the id and hex patterns.
+
+// verifier-session.ts
+export const SESSION_UPGRADE_TOKEN: "subetha-verifier-stream/1";
+export const HEADER_SESSION_REQUEST: "x-subetha-session-request";
+export const HEADER_SESSION_NONCE: "x-subetha-session-nonce";
+export const SESSION_ERRORS: Readonly<Record<SessionError, number>>;   // code -> status, design 3.4
+export type SessionError = /* the codes of design 3.4 */ string;
+export const ATTEMPT_NEUTRAL_SESSION_ERRORS: ReadonlySet<SessionError>;
+export const TERMINAL_SESSION_ERRORS: ReadonlySet<SessionError>;
+export const CLAIM_CONSUMED_SESSION_ERRORS: ReadonlySet<SessionError>;
+export interface VerifierSessionRequest { version: "subetha-verifier-session-request-v1"; paymentId: string; orderId: string;
+  intentSha256: string; finalOrderSha256: string; nonce: string; expiresAtMs: number; payerSignature: string }
+export type VerifierSessionState = "attaching" | "attached" | "closed" | "failed";
+export type SessionEndReason = "peer_closed" | "verifier_closed" | "idle_timeout" | "deadline" | "byte_cap"
+  | "verifier_unreachable" | "lapsed_before_dial" | "interrupted" | "internal_error";
+export interface VerifierSessionView { version: "subetha-verifier-session-view-v1"; paymentId: string; nonce: string;
+  finalOrderSha256: string; state: VerifierSessionState; createdAtMs: number; attachedAtMs?: number; endedAtMs?: number;
+  bytes?: { toVerifier: number; fromVerifier: number }; end?: { reason: SessionEndReason };
+  witness: { origin: string; routerRecipient: string } }
+export function sessionRequestText(fields: { witnessOrigin: string; paymentId: string; orderId: string; intentSha256: string;
+  finalOrderSha256: string; nonce: string; expiresAtMs: number }): string;
+export function sessionRequestTextOf(request: VerifierSessionRequest, witnessOrigin: string): string;
+export function sessionSignatureFresh(expiresAtMs: number, nowMs: number): boolean;
+export function encodeSessionRequest(request: VerifierSessionRequest): string;
+export function decodeSessionRequest(headerValue: unknown, pathPaymentId: string): Parsed<VerifierSessionRequest>;
+export function parseVerifierSessionView(value: unknown): Parsed<VerifierSessionView>;
+export function sessionErrorBody(code: SessionError, extra?: { retryAfterMs?: number; view?: VerifierSessionView }): string;
+export function parseSessionError(status: number, body: unknown):
+  { code: SessionError; retryAfterMs?: number; view?: VerifierSessionView } | undefined;
+export function switchingProtocolsHead(nonce: string): string;
+export function parseSwitchingProtocols(statusCode: number, headers: Readonly<Record<string, string | string[] | undefined>>,
+  rawHeaders: readonly string[], nonce: string): boolean;
+export function classifySessionRequest(method: string, path: string, rawHeaders: readonly string[], headLength: number):
+  { route: "attach"; paymentId: string } | { route: "view"; paymentId: string } | { route: "refuse"; status: number; code: SessionError | "not_found" };
+// and the numeric constants named in A1's brief (all in milliseconds or bytes, design 3.7)
+```
+
+**A2** — `packages/protocol/src/types.ts`:
+
+```ts
+/** The discriminator. Always under the key `asset` in the new shapes; never an address. */
+export type InboundAsset = "usdc" | "zusdc";
+export type RecipientCheck = "coordinator_verified" | "not_configured" | "refused" | "unavailable";
+/** The per-call payment record: one shape in call.json, the ledger's purchase line and the verdict, always under the
+ *  member name `inboundPayment`. Written for zUSDC calls only; absent for USDC calls. */
+export interface InboundRecord { readonly asset: InboundAsset; readonly recipient: string; readonly recipientCheck: RecipientCheck }
+export function parseInboundRecord(value: unknown): InboundRecord | undefined;
+export interface Verdict { /* unchanged members */ readonly inboundPayment?: InboundRecord }
+export function callNonClaims(transport: "local" | "witness" | "requester-executor",
+  payment?: Pick<InboundRecord, "asset" | "recipientCheck">): readonly string[];
+export function taskNonClaims(witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean;
+  readonly mode?: "witness-executor" | "requester-executor"; readonly inboundAsset?: InboundAsset }): readonly string[];
+export const REQUESTER_EXECUTOR_NON_CLAIMS: readonly string[];
+export const ZUSDC_NON_CLAIMS: readonly string[];
+/** Derives the discriminator from the mandate's existing `inbound` ({ network, asset: <token ADDRESS> }, unchanged). */
+export function inboundAssetOf(mandateInbound: { readonly network: string; readonly asset: string }):
+  { readonly asset: InboundAsset; readonly assetAddress: string; readonly symbol: string; readonly decimals: 6;
+    readonly explorerTx: string; readonly explorerAddress: string } | undefined;
+export const ZUSDC_PIN: { readonly asset: "zusdc"; readonly network: "eip155:84532";
+  readonly assetAddress: "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f"; readonly rail: "subetha-exact";
+  readonly domain: { readonly name: "zERC20 USD Coin"; readonly version: "1" }; readonly maxAmount: 20000n };
+export type UsdcPin = { readonly asset: "usdc"; readonly network: string; readonly assetAddress: string; readonly payTo: string };
+export type InboundPin = UsdcPin | typeof ZUSDC_PIN;        // discriminated by `asset`; no `payTo` for zUSDC
+export const MAX_ZUSDC_AUTHORIZATION_LIFETIME_MS: 150000;
+export const MIN_ZUSDC_AUTHORIZATION_REMAINING_MS: 10000;
+export function zusdcRemainingLifetimeMs(expiresAtSeconds: unknown, nowMs: number): number | undefined;
+```
+
+`callNonClaims(t)` returns today's lists for `local` and `witness`. **Two meanings of "asset", kept apart by
+name:** in the existing mandate, quote and offer, `asset` is the token **address** and stays so
+(`mandate.inbound.asset`, `packages/protocol/src/types.ts:49`; compared in `agents/requester/src/policy.ts:179`,
+`:186`); in every new shape `asset` is the discriminator `"usdc" | "zusdc"` and the address is `assetAddress`.
+The discriminator is derived by `inboundAssetOf(mandate.inbound)` and is never written into the mandate. The
+per-call record is the member `inboundPayment`, so `inbound.asset` keeps meaning only the mandate's address.
+
+**B1, B2** — `witness/src/gateway.ts`, `verifier-front.ts`, `session-store.ts` (consumed by E1, E3 only):
+
+```ts
+// B1
+class SessionStore { constructor(dataDir: string); read(paymentId: string): SessionRecord | undefined;
+  write(record: SessionRecord): void; list(): { records: SessionRecord[]; unreadable: string[] } }
+WitnessGateway.attachSession(input: { paymentId: string; sessionRequestHeader: string | undefined; headers: RequestHeaders;
+  ip: string; clientAlive: () => boolean; cancelled: () => boolean }): Promise<
+  | { ok: true; nonce: string; verifier: net.Socket; sessionBy: number; releaseCapacity(): void;
+      onEnd(reason: SessionEndReason, bytes?: { toVerifier: number; fromVerifier: number }): void }
+  | { ok: false; answer: Answer }>;
+WitnessGateway.getSession(paymentId: string, headers: RequestHeaders, ip: string): Promise<Answer>;
+GatewayDeps.dialVerifier?: (address: string) => Promise<net.Socket>;
+export function verifierUpgradeHandler(gateway: WitnessGateway, options: WitnessHttpOptions):
+  (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
+// B1: GatewayConfig.requesterExecutor: boolean; verifierSessions: number.
+// B2 changes it to: requesterExecutor: "off" | "restricted" | "on"; adds requesterExecutorPayers: readonly string[];
+//   restrictedProfiles: readonly string[]
+```
+
+**C1** — `packages/runtime/src/gated-exec.ts`, `agents/requester/src/{forwarder,transport-requester-executor,
+transport-local}.ts` (consumed by C2, C3, E1, E2):
+
+```ts
+export interface SupervisorIdentity { pgid: number; token: string; bootId: string; startedAtMs: number }
+export function startGated(file: string, args: readonly string[], options: { cwd: string; env: Record<string, string>;
+  timeoutMs: number; killGraceMs?: number }): Promise<{ identity: SupervisorIdentity; openGate(): void; stop(): Promise<void>;
+  done: Promise<{ code: number; groupConfirmedEmpty: boolean }> }>;
+export function confirmGroupGone(identity: SupervisorIdentity, options?: { limitMs?: number;
+  list?: () => Promise<{ pid: number; pgid: number; command: string }[]> }): Promise<"empty" | "ambiguous">;
+export function startForwarder(options: { connectUpstream: () => Promise<Duplex> | Duplex }):
+  Promise<{ port: number; closed: Promise<void>; close(): void }>;
+// transport-local.ts: RequesterTransport.kind and ExecutionRecord.transport become ExecutionTransportKind (A1);
+//   ExecutionRecord.session?: SessionProgress (design 6; its `state` is one of design 5.5's: "prepared" | "supervised" |
+//   "attach_sent" | "attached" | "gate_opened" | "session_done" | "bundle_ready" | `refused:${string}` | `failed:${string}` |
+//   "unknown"); readExecution accepts "requester-executor".
+export interface RequesterExecutorOptions { home: string; witnessOrigin: string; access: { principalId: string; token: string };
+  signText: (text: string) => Promise<string>; delivery: { file: string; srsFile: string; pathEnv?: string };
+  preflight: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+  request?: typeof import("node:https").request; now?: () => number; sleep?: (ms: number) => Promise<void>;
+  supervisor?: typeof startGated; confirmGone?: typeof confirmGroupGone }
+export class RequesterExecutorTransport implements RequesterTransport { readonly kind: "requester-executor";
+  readonly witnessOrigin: string; constructor(options: RequesterExecutorOptions) /* reserve, start, collect */ }
+export function resumeSession(home: string, callNumber: number, transport: RequesterExecutorTransport):
+  Promise<"verify" | { ended: string } | "cleanup_unconfirmed">;
+// tests/requester-remote/fake-executor.mjs: its header comment is the frozen contract (arguments, output files, pause points).
+```
+
+**C3** — `agents/requester-mcp/src/core.ts`, toolkit (consumed by CZ1, CZ2, E1, E3):
+
+```ts
+export type ExecutionMode = "witness-executor" | "requester-executor";
+// <home>/mode.json: { "version": "subetha-task-mode-v1", "mode": ExecutionMode }
+RequesterCoreDeps.modeFor?: () => ExecutionMode;
+PocConfig.executionMode?: ExecutionMode; PocConfig.acceptance?: true;
+```
+
+**CZ1** — `agents/requester/src/{policy,plan-call,ledger,verdict}.ts`, toolkit (consumed by CZ2, CZ3, E3):
+
+```ts
+// InboundPin, UsdcPin and ZUSDC_PIN are A2's (above); CZ1 does not redefine them.
+export function checkInboundPin(pin: InboundPin, quote: PrivateQuote, nowMs: number): { ok: true } | { ok: false; reason: string };
+PlanCallDeps.recipientCheck?: (input: { credential: string; offer: unknown }) => Promise<RecipientCheck>;  // set by CZ3
+CallRecord.inboundPayment?: InboundRecord;                                 // plan-call.ts
+// ledger.ts: the call_purchase line gains inboundPayment?: InboundRecord; its outcome admits "not_released"
+// verdict.ts: decideVerdict's input gains inboundPayment?: InboundRecord; the verdict carries it under the same name
+PocConfig.inboundAsset?: InboundAsset;
+// the catalogue entry the toolkit parses (design 14.4): inbound: { asset: InboundAsset; network: string;
+//   assetAddress: string; rail: "x402" | "subetha-exact"; profileId: string; restricted?: true;
+//   coordinator?: { origin: string; providerId: string } }[]
+```
+
+**CZ3** — `agents/requester/src/recipient-check.ts`, toolkit (consumed by E3):
+
+```ts
+export function checkRecipient(input: { coordinator: { origin: string; providerId: string }; credential: string; offer: unknown;
+  fetch?: typeof fetch; now?: () => number }): Promise<Exclude<RecipientCheck, "not_configured">>;
+PocConfig.coordinator?: { origin: string; providerId: string };
+```
+
+**ZR0, ZR1** (files handed over, not imports): `docs/private-subetha-exact-verify-finding.md` ending in "rely on it"
+or "do not rely on it", with one recorded verify request / answer pair; one recorded private zUSDC quote (JSON, no
+secret), saved by CZ1 as `tests/requester-remote/fixtures/zusdc-quote.json`.
+
+**Names checked for a second meaning** (this section read against design 3, 5 and 14), and how each is kept
+single:
+
+| Word | Meanings found | Resolution |
+|---|---|---|
+| `asset` | token address (existing mandate, quote, offer) / the usdc-zusdc discriminator | New shapes: `asset` = discriminator, `assetAddress` = address; existing fields untouched; derived by `inboundAssetOf`; the per-call record is `inboundPayment`, not `inbound` |
+| `kind` | the transport kind (`RequesterTransport.kind`) / a request classification / (formerly) the pin's discriminator | `kind` is only the transport kind (`ExecutionTransportKind`); `classifySessionRequest` returns `route`; pins use `asset` |
+| mode / transport kind | `ExecutionMode` (`"witness-executor"`, `"requester-executor"`: what the user chooses, `mode.json`) / `ExecutionTransportKind` (`"local"`, `"witness"`, `"requester-executor"`: what a call record stores) / TLS mode | Two different types on purpose; the mapping is fixed: mode `witness-executor` ↔ kind `witness`, mode `requester-executor` ↔ kind `requester-executor`; kind `local` has no mode. TLS mode is always `tlsMode` |
+| "release" | the Router's release document / the Coordinator's release of an order / an authorization released to the Router — and, formerly, the front's capacity handle and the supervisor's gate | The last two are `releaseCapacity()` and `openGate()`; the requester's session state is `gate_opened`, its margin `MIN_GATE_MS`, its failure `deadline_before_gate` (design 4.3) |
+| "session" record | the witness's record of a Verifier session (`SessionRecord`, served as `VerifierSessionView`) / the requester's own progress of the same session in `execution.json` | Different types and files: `SessionRecord` (B1) and `ExecutionRecord.session: SessionProgress` (C1, the states of design 5.5); never exchanged — R only ever receives the view |
+| nonce | the session nonce (= the call's `idempotencyKey`) / the offer's `challengeNonce` (= the quote id, 14.3) | Always named in full: `nonce` only inside the session request and view; `challengeNonce` for the payment |
+| `recipientCheck` | the per-call result (a `RecipientCheck` value in `inboundPayment`) / the function that performs it | The function is `checkRecipient` (CZ3); the dependency slot is `PlanCallDeps.recipientCheck`, typed as a function — the only place the name is a callable |
+
+**Trial type check of this plumbing** (2026-12-05, twice, each in a scratch copy of commit `dfd34e7` outside the
+repository, removed afterwards; nothing in the worktree was edited; the second run used the final shapes of this
+section written out literally, including `ZUSDC_PIN`, `UsdcPin`, `InboundPin` and `inboundPayment`):
+
+| Step applied | `tsc --noEmit` |
+|---|---|
+| A1: `ExecutionCallRef.execution.transport` widened in `witness.ts` | clean — additive; no consumer switches exhaustively on it |
+| A2: `callNonClaims` three-valued with the optional `payment` parameter; `Verdict.inboundPayment?`; `InboundAsset`, `RecipientCheck`, `InboundRecord`, `ZUSDC_PIN` (with `asset: "zusdc"` and `assetAddress`), `UsdcPin`, `InboundPin`, `inboundAssetOf`, the lifetime constants — **written out literally as in this section** | clean — optional additions; a test file narrowing `InboundPin` on `asset` and reading `assetAddress`, `payTo`, `rail`, `domain`, `maxAmount` compiled and ran |
+| C1: the union in `transport-local.ts` (`:33`, `:46`) **only** | 3 errors: `plan-call.ts:404`, `:411`, `verify.ts:309` (TS2322) |
+| C1: plus `plan-call.ts:53` (`CallRecord.execution.transport`) and `verdict.ts:110` (the `transport` input) | clean |
+| CZ1: `CallRecord.inboundPayment?: InboundRecord` | clean |
+
+So with A1's protocol-side widening in place, C1's own widening needs exactly `plan-call.ts:53` and
+`verdict.ts:110` besides `transport-local.ts`; `verify.ts:309` then compiles unchanged, and no test file needs a
+type fix (`tests/requester-remote/plan-call-resume.test.ts:132` compiles; the three TS2379 errors seen in review
+came from widening the requester side without the protocol side). With all five steps applied the focused suites
+(`plan-call-resume`, `ledger-verdict`, `witness-protocol`, `flow`) passed, and the full suite had one failure: a
+30 s timeout in `tests/hire-page/delegated-hire.test.ts` ("the saved-view cache never holds more entries than its
+bound") that passed when run alone — a load-dependent test that none of these edits touches; whether it also
+times out on the unmodified commit under the same load was not checked. `readExecution`'s run-time check
+(`transport-local.ts:79`) is not a type error and is C1's to widen.
+
+## 5. Implementation briefs
+
+Each brief is handed to its writer verbatim, with the three spec documents. Common rules, part of every brief:
+
+- **Do not:** edit a file outside your list; commit, push, merge or rebase; contact any hosted system (no witness,
+  Router, Coordinator, RPC, registry or npm publish); read, print or place any secret (keys, tokens: file names
+  only); move funds or sign a payment outside a test double; use anything but testnets in fixtures; weaken or skip
+  an existing test.
+- **Acceptance commands:** `npm run types`; the focused test files of your task; then the full `npm test`. All
+  three must pass; report skipped tests as skipped.
+- **Report format:** (1) what changed, by file; (2) each decision you took where the design was open, with the
+  section; (3) test numbers: files, tests passed / failed / skipped, for the focused and the full run; (4) anything
+  in the requirements or the design that is wrong, contradictory or cannot be built as written — report it, do not
+  silently deviate; (5) anything you needed outside your files.
+
+### A1 — Session wire contract (W1)
+
+Context: the front and the requester talk one new wire contract; this task freezes it with byte-exact vectors so
+B1 and C1 can be written against it independently. An uncommitted early draft of these files exists (section 9);
+start from it and make it equal design revision 6.
+Read: requirements F-2, F-9; design 3.1–3.7 in full, 4.2 (for where each code is raised), 13.
+Files: `packages/protocol/src/verifier-session.ts` (new), `witness.ts` (additive only), `index.ts`,
+`tests/verifier-session-protocol.test.ts` (new).
+Provide (exact names): constants `SESSION_TEXT_HEADER`, `SESSION_UPGRADE_TOKEN`, `HEADER_SESSION_REQUEST`,
+`HEADER_SESSION_NONCE`, `SESSION_REQUEST_VERSION`, `SESSION_VIEW_VERSION`, `SESSION_PAYMENT_ID`,
+`MAX_SESSION_REQUEST_CHARS`, `MAX_SESSION_HEADER_LINES`, `MAX_SESSION_HEADER_BYTES`, `MAX_SESSION_RESPONSE_BYTES`,
+`MAX_SESSION_JSON_DEPTH`, `MAX_SESSION_SIGNATURE_AHEAD_MS`, `MAX_RETRY_AFTER_MS`, `MIN_ATTACH_MS`, `MIN_DIAL_MS`,
+`MIN_CREDENTIAL_REMAINING_MS`, `MIN_GATE_MS`, `MAX_ATTACH_ATTEMPTS`, `MAX_PROVE_ATTEMPTS`,
+`MAX_SESSION_BYTES_EACH_WAY`, `MAX_SESSION_BUFFERED_BYTES`, `SESSION_IDLE_MS`; `SESSION_ERRORS` (code → status),
+`ATTEMPT_NEUTRAL_SESSION_ERRORS`, `TERMINAL_SESSION_ERRORS`, `CLAIM_CONSUMED_SESSION_ERRORS`; types
+`VerifierSessionRequest`, `VerifierSessionState`, `SessionEndReason`, `VerifierSessionView`; functions
+`sessionRequestText`, `sessionRequestTextOf`, `sessionSignatureFresh`, `encodeSessionRequest`,
+`decodeSessionRequest(headerValue, pathPaymentId)`, `parseVerifierSessionView`, `sessionErrorBody`,
+`parseSessionError(status, body)`, `switchingProtocolsHead(nonce)`, `parseSwitchingProtocols(statusCode, headers,
+rawHeaders, nonce)` (four arguments, as section 4A: `rawHeaders` is what lets it refuse a duplicated header),
+`classifySessionRequest(method, path, rawHeaders, headLength)` (design 3.6's precedence as a pure function
+returning the route kind or the refusal). In `witness.ts`: `session_exists: 409`; the patterns exported;
+**`ExecutionTransportKind` and `ExecutionCallRef.execution.transport` widened to it** (today `"local" | "witness"`
+at `:1404`) — without this, task C1 cannot pass its type check. **All shapes and signatures are in section 4A and
+are binding; do not vary them.** The widening is additive: the trial type check of section 4A found no consumer
+that breaks; if your `npm run types` shows one, make the minimal non-behavioural fix in your own files or report
+the file — do not edit a file you do not own.
+Checklist: [F-9] every rule of 3.2–3.6 has a vector, including 3.5's extra vectors and each adjacent pair of 3.6's
+precedence; [F-2] a 7.3 text never verifies as a session text and the reverse; the two decisions of 3.5 against the
+draft (an `attached` view has no `bytes`; unknown route 404, malformed request 400); `interrupted` never has
+`bytes`; parsers never throw for strings and JSON values; a deterministic EIP-191 vector without a private key in
+the repository; every time value in the unit of 3.7.
+Assume: nothing from other tasks. Tests: RT-1 in full.
+Focused: `npx vitest run tests/verifier-session-protocol.test.ts tests/witness-protocol.test.ts tests/protocol.test.ts`.
+
+### A2 — Non-claims, inbound assets, zUSDC constants (W1)
+
+Context: the texts and asset facts every other task quotes live in one protocol file, so they are written once.
+Read: requirements D-1, D-3, D-7, Z-6, Z-11; design 8.2, 14.3 (pin values, the lifetime constants), 14.4
+(`inboundAssetOf`), 14.6 and 14.9 (the non-claims).
+Files: `packages/protocol/src/types.ts`, `tests/inbound-asset.test.ts` (new).
+Provide, **with exactly the shapes of section 4A (A2)** — do not restate or vary them: `InboundAsset`,
+`RecipientCheck`, `InboundRecord`, `parseInboundRecord`, the optional `Verdict.inboundPayment`, `UsdcPin`,
+`InboundPin`, `callNonClaims` (second
+parameter `Pick<InboundRecord, "asset" | "recipientCheck">`), `taskNonClaims`, `REQUESTER_EXECUTOR_NON_CLAIMS`
+(design 8.2, verbatim, five lines), `ZUSDC_NON_CLAIMS` (design 14.6's two, and 14.9's variant of the second, chosen
+by `recipientCheck === "coordinator_verified"`), `inboundAssetOf`, `ZUSDC_PIN`, the two lifetime constants and
+`zusdcRemainingLifetimeMs` (design 14.3's validation and conversion; `undefined` for anything that is not a safe
+integer of seconds in range). The discriminant is `asset: "usdc" | "zusdc"` everywhere; there is no `kind`.
+The token address is `assetAddress` in every new shape; the mandate's existing `inbound.asset` (an address) is not
+renamed. `inboundPayment` is absent for a USDC call, so existing verdicts are byte-identical.
+Checklist: [M-5] every existing output is byte-identical for existing inputs (the existing verdict and task-verdict
+tests pass unchanged); strings equal the design character for character (a test compares them to literals);
+[Z-6] the boundary vectors of 14.3 for the seconds-to-milliseconds check; unknown assets give `undefined`.
+Assume: nothing. Focused: `npx vitest run tests/inbound-asset.test.ts tests/ledger-verdict.test.ts tests/protocol.test.ts`.
+
+### B1 — Verifier front (W2)
+
+Context: the witness gateway gains an authenticated relay to the purchase's loopback Verifier; it must never touch
+the Verifier before authentication and the durable claim, and must fail safely when its store does.
+Read: requirements F-1…F-7, M-3, T-1…T-7, T-15, T-16; design 3.6, 4.2 (all steps), 4.3 (stream, limits, the
+storage-failure table, recovery), witness-design 4.2 and 5.3 for the existing admission and recovery it joins.
+Files: as section 3 (B1).
+Provide: `class SessionStore` (`read`, `write` with temp + fsync + rename + directory fsync throwing the existing
+`PublishUncertain`, `list`); on `WitnessGateway`: `attachSession(input: { paymentId; sessionRequestHeader; headers:
+RequestHeaders; ip; clientAlive: () => boolean; cancelled: () => boolean }): Promise<{ ok: true; nonce; verifier:
+net.Socket; sessionBy: number; releaseCapacity(): void; onEnd(reason: SessionEndReason, bytes?: { toVerifier; fromVerifier
+}): void } | { ok: false; answer: Answer }>`, `getSession(paymentId, headers, ip): Promise<Answer>`, step 4 of
+`#admit` answering `session_exists`, session recovery in `start()`; `GatewayDeps.dialVerifier?` (test seam);
+`verifierUpgradeHandler(gateway, options)` in `verifier-front.ts`; the view read routed in `witnessHandler`;
+`server.on("upgrade", …)` in `startWitnessServer` and in `live/src/main.ts`.
+Checklist: [F-2] steps 1–10 in the design's order, under the existing per-payment mutex from step 4; [F-3] the dial
+target only from the facts; [F-4] claim durable before the dial, then the re-check of 12b; [F-6] the
+pre-authentication bounds (16 / 2 / 8), the 15 s budget, cancellation checked after every await and first in 11b
+and 12a, capacity (total, address, payer) taken in one synchronous step and released exactly once; [F-5] pipe with
+at most 64 KiB held per direction, destroy on end; the failure table of 4.3 row by row, fatal as the execution
+store's; never `session_not_found` for an unreadable or uncertain record; [F-7] logs carry ids, states, reasons,
+counts only. Mode and restriction handling in this task: a single boolean "mode on" (`requesterExecutor`), B2
+adds stages.
+Assume: A1's exports. Tests: RT-2, RT-3, RT-4, RT-6, RT-16, RT-17 (front), RT-18, RT-21, RT-22 (front), RT-24,
+RT-29 — with a counting TCP server as the Verifier double (accepts and bytes counted outside the gateway), the
+existing `FactsDouble`, real gateway process kills for RT-29, and the existing `tests/witness/**` green unchanged.
+Focused: `npx vitest run tests/witness`.
+
+### B2 — Stages, published limits, restricted profiles (W2, after B1)
+
+Context: the capability is rolled out in stages and some profiles stay restricted; the server enforces that and
+publishes exactly what it enforces.
+Read: requirements F-6, F-8, O-2, O-5, Z-15, A-9; design 4.2 step 6, 4.3 (limits table, byte rule of 3.5), 7 (the
+stages bullet, the publication contract and its matrix — the server columns), 11, 14.4 (restricted executions).
+Files: as section 3 (B2).
+Provide: `GatewayConfig.requesterExecutor: "off" | "restricted" | "on"`, `requesterExecutorPayers: readonly
+string[]`, `restrictedProfiles: readonly string[]`, `verifierSessions: number`; env `WITNESS_REQUESTER_EXECUTOR`
+(`0` / `restricted` / `1`), `WITNESS_REQUESTER_EXECUTOR_PAYERS`, `WITNESS_RESTRICTED_PROFILES`,
+`WITNESS_VERIFIER_SESSIONS`; `describe()` with `modes`, `modesRestricted`, the `restricted: { modes, profiles,
+payers }` object, `verifierSessions: { … }` (the published limits) and the two disclosure keys of design 8.3.
+Checklist: [O-5] membership required for a new session when the mode **or** `facts.profileId` is restricted, and
+for a new execution when the profile is restricted — after authentication, on trusted facts, never before the
+existing-record check, never on retrieval; [F-8] the published limits equal the enforced ones (one source); the
+description is exactly design 7's schema at each stage, also a restricted profile at mode `0`; [O-2] flag off during
+a session: it finishes, new attaches refused, views served, claims kept across restart and re-enable; [F-6] idle,
+deadline, the over-cap chunk not forwarded, forwarding within 100 ms and full close within 1 s measured.
+Assume: A1; B1 merged. Tests: RT-5, RT-13 (witness part: the 0.1.2 description parser still reads it), RT-26,
+RT-28 server side with its table **copied from design 7's matrix**. Focused: `npx vitest run tests/witness`.
+
+### B4 — Deployment files (W2)
+
+Context: the host-side files for the new route and for zUSDC are prepared as examples and a runbook; nothing is
+deployed by this task.
+Read: requirements O-1, O-2, Z-10, Z-13, Z-15; design 11, 14.4 (catalogue `inbound` entries, `coordinator`),
+14.8; the existing header comment of `live/deploy/witness.Caddyfile`.
+Files: as section 3 (B4).
+Checklist: the Caddy matcher of design 11 on the raw target, with its body limit and the log-filter line; the env
+example gains the four gateway variables (names and meanings, no values that are secrets); the Router env example
+gains the two `subetha-exact` settings **by name only**; the catalogue example gains `inbound` entries for USDC and
+(marked `restricted`) zUSDC with `coordinator: { origin, providerId: "<witness provider id>" }` as placeholders;
+`live/DEPLOY.md` gains: the staged rollout, the rollback, the published allow-list and its privacy note, the
+zUSDC rollout with the limits to set (Z-15) and the sentence on the residual purchase exposure, the owner actions.
+Do not: put a real token, provider id or address of a person in any file. Assume: A1 (names only).
+Tests: `tests/witness/catalogue-example.test.ts`: the example parses with today's `parseWitnessDescription` /
+`providersOfCatalogue` (the 0.1.2 reader keeps working). Focused: `npx vitest run tests/witness/catalogue-example.test.ts`.
+
+### C1 — Gated supervisor, forwarder, transport (W2)
+
+Context: the requester runs the unchanged `delivery` binary itself; this task builds the process supervision, the
+loopback endpoint and the transport's own state machine. Nothing here touches planning or the toolkit.
+Read: requirements M-2, M-4, E-2…E-6, E-10, T-8, T-10…T-14; design 3.4–3.7 (what R does with each answer), 5.1–5.5,
+6 (`execution.json`'s `session` member); `live/src/supervise.mjs` and `witness/src/executor.ts` as the pattern.
+Files: as section 3 (C1).
+Provide: `gated-supervise.mjs` (`--id <token> <timeoutMs> <graceMs> <file> [args…]`; fd 3 status lines `ready`,
+`code`, `group`; fd 4 control: `go`, end-of-file = stop; the fixed core-dump wrapper; environment allow-list;
+stdout and stderr discarded); `gated-exec.ts`: `startGated(file, args, options)`, `interface SupervisorIdentity {
+pgid; token; bootId; startedAtMs }`, `confirmGroupGone(identity, options?): Promise<"empty" | "ambiguous">`;
+`forwarder.ts`: `startForwarder(options): Promise<{ port; closed; close() }>`; `class RequesterExecutorTransport
+implements RequesterTransport` (`kind = "requester-executor"`, `reserve`, `start`, `collect`) and
+`resumeSession(home, callNumber, transport)` (the third argument is the `RequesterExecutorTransport`, as section
+4A); in `transport-local.ts` the kind union, `ExecutionRecord.session`, and
+`readExecution` accepting the new transport value (it rejects it today).
+**Type plumbing, so this branch passes `npm run types` and `npm test` by itself** (section 4A's trial): A1 has
+widened the protocol side (`ExecutionTransportKind`). Use that type for `RequesterTransport.kind` and
+`ExecutionRecord.transport`; that alone breaks `plan-call.ts:404`, `:411` and `verify.ts:309`, and is cured by
+exactly two more one-line edits, which are yours: `CallRecord.execution.transport` at `plan-call.ts:53` and the
+`transport` input of `decideVerdict` at `verdict.ts:110` (it calls A2's three-valued `callNonClaims`). Nothing
+else in those two files — no new branch of behaviour, no new string, no change for `local` or `witness`; you do
+not edit `verify.ts` or any existing test. If your type check shows any other error, report the file.
+All shapes you export are in section 4A (C1) and are binding.
+**First step:** write the header comment of `tests/requester-remote/fake-executor.mjs` freezing the fake's
+arguments, its output files and the `testPausePoint` names (they are an interface for C2 and E1).
+Checklist: [E-2] loopback only, one accept; [E-3] sha256 preflight hook, allow-listed environment, output
+discarded, core dumps off; [E-4] `attach_sent` fsynced before sending; attempt-neutral refusal → view read → retry
+only on `404 session_not_found`, fresh directory / forwarder / supervisor each time, same nonce, at most 3 across
+restarts; [E-5] identity durable before the gate; parent death; the recovery check with `cleanup_unconfirmed` on
+ambiguity; a fresh supervisor per prove attempt with the directory rename; [E-6] the retention column of 5.5;
+[E-10] success = exit 0 + complete output + group empty; every answer validated as design 3.6; ALPN `http/1.1`
+only; the 30 s and 10 s thresholds with the user-facing message.
+Assume: A1's exports; A2's `callNonClaims` with the third kind; the front's behaviour as design 3 and 4 state it —
+use your own scripted `front-double.ts`, not B1's code. Tests: RT-7, RT-8a, RT-9, RT-17 (R), RT-19, RT-20, RT-22 (R), RT-30.
+Focused: `npx vitest run tests/runtime tests/requester-remote/requester-executor-transport.test.ts`.
+
+### C2 — Planning, verification, audit, resume; old-transport fix (W2, after C1)
+
+Context: the existing planning and verification code learns the third transport without changing what the two
+existing ones do; and the old witness client must treat "a session exists" as final.
+Read: requirements E-1, E-4, E-7, E-8, E-11, M-5, D-1; design 5.5 (resume table), 5.6, 6, 8.1; witness-design 6.1
+(the resume table this extends).
+Files: as section 3 (C2).
+Provide (C1 already widened two types without behaviour — `CallRecord.execution.transport` in `plan-call.ts` and
+the `transport` input in `verdict.ts`; it did not edit `verify.ts`; all behaviour in these files is yours): `REQUESTER_EXECUTOR_DISCLOSURES` in `plan-call.ts` (design 8.1,
+seven lines, verbatim) chosen by `transport.kind`; `plan-call`'s `call_execution` events and request id for the
+new kind; `resumeCall` delegating to C1's `resumeSession`; `verify.ts`'s bundle binding for the new kind (local
+digest = the Router's attested digest, `delivered_private`); `decideVerdict` / `recordUnverified` passing the new
+kind to `callNonClaims`; the audit rule of design 6; `hire.ts:846` passing the mode; `session_exists` in
+`TERMINAL_REFUSALS` of `transport-witness.ts`; `testPausePoint` calls at the frozen names.
+Checklist: [M-5] every existing test passes unchanged and existing records verify and audit as before; [E-7]
+tampered, re-serialized and foreign bundles are not verified; [E-1] no behavioural difference in policy, ledger
+order or repurchase rules; [E-11] after `409 session_exists` nothing is posted again, also on resume and after an
+execution-view `404`; [D-1] the seven lines printed before signing in this mode.
+Assume: A1, A2; C1 merged (`RequesterExecutorTransport`, `resumeSession`, the fake executor's frozen contract).
+Tests: RT-8 (the in-process crash cases, each resume row), RT-11, RT-23.
+Focused: `npx vitest run tests/requester-remote tests/flow.test.ts tests/ledger-verdict.test.ts`.
+
+### C3 — Toolkit: mode selection and no downgrade (W2, after C1)
+
+Context: the toolkit chooses the mode at setup, records it per task, and must never fall back to the other mode
+without the user's explicit, acknowledged choice — at setup or at run time.
+Read: requirements C-1, C-2, C-4, C-5, E-9, O-5, T-5a, A-10; design 7 (everything, including the matrix's toolkit
+column for the mode rows), 5.1.
+Files: as section 3 (C3).
+Provide: `PocConfig.executionMode`, `acceptance`; `poc setup` flags `--mode`, `--acknowledge-executor-plaintext`,
+`--acceptance`; the description parser reading `modes`, `modesRestricted`, `restricted`, `verifierSessions`
+(malformed → unavailable); `transportFor(home)` reading `<home>/mode.json`; `core.ts`'s `modeFor?: () =>
+ExecutionMode` dependency writing `mode.json` with `mandate.json`; the child's copy in `child-runner.ts`; the
+preflight passed to C1's transport (binary sha256, capabilities, SRS, the mode rule); the supervisor file shipped
+by `build.mjs` / `package.json`.
+Checklist: [C-1] setup stops when the mode is unavailable unless both flags select witness-executor; non-interactive
+exits non-zero and writes nothing; an existing configuration stays byte-identical on any capability failure;
+`--acceptance` only for a payer in `restricted.payers`; a configuration without the field keeps witness-executor;
+[C-2] before every paid call of a requester-executor home: `mode_unavailable` before any quote when the mode is
+omitted, malformed, withdrawn or unreadable — **no code path from such a home to `POST /v1/executions`**; recovery,
+verification and audit still run; [E-9] `mode.json` written once, inherited by children, never rewritten; [C-4]
+setup prints the 2 GiB requirement and the slow-link statement.
+Assume: A1; C1 merged. The zUSDC profile rows of the matrix are CZ1's. Tests: RT-10, RT-12 (inheritance), RT-13
+(the toolkit part), RT-25, RT-28 (toolkit decisions for the mode rows, table copied from design 7).
+Focused: `npx vitest run tests/requester-remote/requester-executor-toolkit.test.ts tests/requester-remote/toolkit.test.ts tests/requester-mcp.test.ts`.
+
+### ZR0 — Finding on the Coordinator's verify endpoint (W2, Router repository; first)
+
+Context: the requester-side recipient check (Z-16) may only be built if the Coordinator's `POST
+/p/<providerId>/exact/verify` can be relied on and its costs are known; this task answers that from source, by
+reading only.
+Read: requirements Z-16; design 14.9, 14.10, 12 (the not-verified list); in the Router repository
+`docs/private-subetha-exact-design.md` and `src/adapters/inbound/subetha-exact*.ts`; the protocol source the
+coordinator names for the Coordinator and the zUSDC token contract (read-only; if it is not available to you, say
+so — do not guess).
+File: `docs/private-subetha-exact-verify-finding.md` in the Router repository (new), no local absolute paths.
+Answer, each with the source line: needs no token? `isValid: true` exactly for an open order of that provider id?
+the answer for an unknown and for another tenant's recipient; **side effects** of a verify call on the order, on
+rate or per-source counters, on a later settle of the same authorization; **who can submit the signed
+authorization** (`transferWithAuthorization` by any holder, or `receiveWithAuthorization` by the payee only);
+whether verify stores the authorization; whether settle requires the Router's bind; one request / answer pair from
+the fixture Coordinator (`tests/fixtures/subetha-exact-facilitator.ts`) as the shape to freeze.
+Conclude with exactly one of: **"rely on it"** (CZ3 is built) or **"do not rely on it"** (Z-16 is dropped; D-6
+applies), and the reasons. Do not: call any hosted endpoint; change code. Acceptance: the document; the
+coordinator's review of its sources.
+
+### ZR1, ZR2, ZR3 — Router: private purchase paid through `subetha-exact` (W2, Router repository)
+
+Context: the witness Router must accept zUSDC for a private purchase through its existing `subetha-exact` rail;
+the detailed design is the Router's own note, summarised in design 14.2.
+**That repository's rules (its `AGENTS.md` and `CLAUDE.md`), which bind the writer:** answer in English; one
+controller, one dedicated worktree and branch (`task/private-subetha-exact`), one writer — check `git status
+--short --branch` and `git worktree list` first and never edit another worktree; the writer does not launch
+workers, update the controller's state, commit or push; no push, deployment, paid API, wallet or key access,
+faucet, signing or broadcasting; never copy or vendor the official `@zerc20/sdk` or BUSL source; preserve explicit
+approval, exact offer / route / amount / network binding, verify-before-settle, at-most-once and durable unknown
+outcomes — no blind payment retries; public artifacts in `docs/`, no local absolute paths or raw logs; run the
+product tests after implementation (`npm run types`, `npm test`); an independent review precedes any merge, and
+the merge is the owner's.
+Read: requirements Z-1…Z-5, T-17; design 14.1, 14.2; the Router's `docs/private-subetha-exact-design.md` (all).
+- **ZR1** — the `src/` changes of design 14.2's table: the rail accepted on a private dynamic profile (default off,
+  private-only, cap 20,000, Coordinator settings required); the adapter built for it; the payer recorded on the
+  settle row; `eventId` required before issuance; `createOffer` errors mapped to a quote refusal; release before
+  the issuance reservation; the completion report; no recipient in the listing. **Also deliver**, as a file for
+  task CZ1: one private zUSDC quote recorded from the fixture Coordinator (no secret in it).
+- **ZR2** — the tests listed in design 14.2 (config cases; happy path; replay; wrong recipient, amount, asset;
+  expired order; Coordinator down at quote, verify, bind or reconcile; release refused or unknown; missing
+  `eventId`; the same payment across the two entries; a non-private quote; the listing). The whole existing suite
+  passes unchanged.
+- **ZR3** — `tools/private-payer.ts` treats a zUSDC offer on 84532 as a signed x402 inbound; the note and the
+  deployment document updated (settings by name, the witness Provider, the limits of Z-15); the pull request text.
+Do not: touch the Coordinator; read or place any token; use funds; change behaviour without such a profile.
+Acceptance: `npm run types` and the full `npm test` in the Router repository; ZT-1.
+
+### CZ1 — Requester zUSDC: asset, pins, catalogue, setup (W3, after C2 and C3)
+
+Context: the requester may pay in zUSDC; it can no longer pin one recipient, so everything else is pinned and the
+remaining trust is disclosed.
+Read: requirements Z-6…Z-10, D-6, O-5, T-18; design 14.3, 14.4, 14.6, 7 (the matrix's restricted-profile rows),
+3.7 (units).
+Files: as section 3 (CZ1). Fixture: ZR1's recorded quote, saved as `tests/requester-remote/fixtures/zusdc-quote.json`.
+**Shapes: section 4A (A2 for what you consume, CZ1 for what you export) — binding; this brief does not restate
+them.** Provide: `InboundPin` and `checkInboundPin` in `policy.ts` with the refusal codes of design
+14.3; `routerFromAccess`'s pin argument taking `InboundPin` and checking it before the key is read;
+`PocConfig.inboundAsset`; `poc setup --inbound usdc|zusdc`; mandates built with the chosen asset; the catalogue's
+`inbound` entries parsed and the Router profile chosen by asset; the two zUSDC disclosure lines (14.6) added in
+`plan-call.ts`.
+**The `inboundPayment` record, end to end (you own the whole path; CZ3 later only produces other values of
+`recipientCheck`).** Names as section 4A: the mandate's existing `inbound.asset` stays the token address; the
+discriminator comes from `inboundAssetOf(mandate.inbound)`; the per-call record is `inboundPayment`.
+1. configuration → dependencies: `packages/toolkit/src/config.ts` (`inboundAsset`), `setup.ts` / `cli.ts`
+   (`--inbound`), `witness-client.ts` (the catalogue's `inbound` entries), `mcp.ts` (builds the `InboundPin` and the
+   mandate's `inbound: { network, asset: <address> }`, and leaves `PlanCallDeps.recipientCheck` unset — not
+   configured);
+2. call: `plan-call.ts` — `PlanCallDeps.recipientCheck` (declared here, unused until CZ3);
+   `CallRecord.inboundPayment` written with `asset: "zusdc"`, the quote's recipient and `recipientCheck:
+   "not_configured"` for a zUSDC call; absent for USDC;
+3. ledger: `ledger.ts` — the `call_purchase` line gains the optional `inboundPayment` (and the type admits the
+   outcome `not_released`, used by CZ3);
+4. verification: `verify.ts` — `verifyLocked` and `recordUnverified` read `call.inboundPayment` and pass it to
+   `decideVerdict`; `verdict.ts` — `decideVerdict`'s input gains `inboundPayment`, the verdict carries it under the
+   same name, and `nonClaims` = `callNonClaims(transport, inboundPayment)` (A2);
+5. task verdict and audit: `task-verdict.ts` and `hire.ts:846` pass `inboundAsset` to `taskNonClaims`; `audit.ts`
+   checks that `call.json`'s, the ledger's and the verdict's `inboundPayment` agree.
+Reports and MCP answers are CZ2's.
+Checklist: [Z-6] every row of 14.3, the lifetime bound through A2's `zusdcRemainingLifetimeMs` at the policy check
+**and** at the signer; [Z-7] the offer's recipient must equal the quote's, and nothing is compared to a pinned
+recipient for zUSDC; USDC's pinned-recipient check unchanged; [Z-9] opt-in only, offered only when advertised, old
+configurations read as USDC, a task never changes asset; a vanished zUSDC entry refuses the call
+(`inbound_asset_unavailable`), never USDC instead; [O-5] a `restricted` entry needs `--acceptance` and the own
+payer in `restricted.payers` (`profile_restricted` before any quote); [Z-10] the 0.1.2 reader's fields untouched.
+Assume: A2 (`InboundPin`, `UsdcPin`, `ZUSDC_PIN`, `inboundAssetOf`, the lifetime helpers, `InboundRecord`,
+`RecipientCheck`, `Verdict.inboundPayment`, the two-argument `callNonClaims`); C2 and C3 merged.
+Tests: ZT-2, ZT-3, ZT-4a (setup and configuration; the catalogue; the old reader — **not** `create_mandate`'s
+refusal, which is CZ2's ZT-4b), RT-28 (toolkit decisions for the profile rows), and `zusdc-plumbing.test.ts`: a
+zUSDC call's `inboundPayment` is identical in `call.json`, the ledger line and the verdict, the verdict's non-claims are
+the zUSDC ones, and a USDC call's three records are byte-identical to today's.
+Focused: `npx vitest run tests/policy.test.ts tests/requester-remote/zusdc-pin.test.ts tests/requester-remote/zusdc-toolkit.test.ts tests/requester-remote/zusdc-plumbing.test.ts tests/ledger-verdict.test.ts`.
+
+### CZ2 — Texts by asset (W3, after CZ1)
+
+Context: every place that says "test USDC" for the requester's own records must name the asset actually paid.
+Read: requirements Z-11, Z-12, T-20; design 14.5 (the table of places; "stays" rows are not to be changed).
+Files: as section 3 (CZ2).
+Checklist: amounts, symbols and explorer links in `report.ts`, `task-report.ts` and the MCP answers of `core.ts`
+come from A2's `inboundAssetOf(mandate.inbound)`; the per-order recipient is shown for a zUSDC payment;
+`create_mandate` refuses an API whose profile does not accept the mandate's asset; a USDC task's report, task
+report and answers are **byte-identical** to today's golden outputs; `agents/requester-mcp/src/server.ts`, `live/**`
+and `demo/**` are not touched.
+Assume: A2; CZ1 merged (`CallRecord.inboundPayment`, the ledger's and the verdict's `inboundPayment`, the catalogue's `inbound`
+entries as the toolkit parses them). Tests: ZT-5, ZT-4b (`create_mandate` refuses an API whose profile does not
+accept the mandate's asset, and never substitutes USDC).
+Focused: `npx vitest run tests/report.test.ts tests/requester-remote/zusdc-texts.test.ts tests/requester-mcp.test.ts`.
+
+### CZ3 — Recipient check through the Coordinator (W3, after CZ2; only if ZR0 concluded "rely on it")
+
+Context: before releasing a signed zUSDC authorization to the Router, the requester asks the Coordinator whether
+the recipient is an open order of the pinned Provider; the check has a disclosed cost.
+Read: requirements Z-16, A-12, D-6; design 14.9 in full (flow, exposure, strings), 14.10; ZR0's finding.
+Files: as section 3 (CZ3).
+Provide: `checkRecipient(input: { coordinator: { origin; providerId }; credential; offer; fetch?; now? }):
+Promise<"coordinator_verified" | "refused" | "unavailable">` (5 s for the whole exchange, one attempt, no
+redirects, 4 KiB, no credential of the requester's, the request shape frozen from ZR0's pair);
+`PocConfig.coordinator` (`config.ts`); the pinned origin in `pins.ts`; `witness-client.ts` reading the catalogue
+entry's `coordinator`; `setup.ts` / `cli.ts` recording the provider id and refusing another origin; **`mcp.ts`**
+assembling `PlanCallDeps.recipientCheck` from the configuration (bound to the pinned origin and provider id) and
+making the **run-time Provider-substitution check**: a description whose provider id differs from the recorded one
+stops `poc mcp` / `poc serve` until setup is run again; the call in `plan-call.ts` between `call_signed` and the
+purchase, setting `CallRecord.inboundPayment.recipientCheck` to the result and, when not released, appending the ledger
+outcome `not_released` with its reason. **You do not edit `verify.ts`, `verdict.ts` or the reports**: CZ1 already
+carries `inboundPayment.recipientCheck` from `call.json` into the ledger line and the verdict, A2 already holds the
+verified-check variant of the non-claim, and CZ2's reports print whatever value is recorded — if any of these does
+not show your value, report it instead of patching those files.
+Checklist: [Z-16] only HTTP 200 with boolean `isValid === true` releases; everything else is not released, the
+Router receives nothing, the reservation stays charged as spent-or-unknown, **"not paid" is never recorded after
+the authorization was sent**, no repurchase; before signing the wording is "will be asked"; a changed provider id
+stops `poc mcp` until setup; not configured → `not_configured` and D-6's lines.
+Assume: A2; CZ1 and CZ2 merged. Tests: ZT-9, ZT-9a, ZT-10.
+Focused: `npx vitest run tests/requester-remote/zusdc-recipient-check.test.ts tests/requester-remote/zusdc-pin.test.ts`.
+
+### D1 — Disclosure texts, README, toolkit README, `/hire` label (W3)
+
+Context: what the product says must be exactly what the design's strings and the stage of availability allow.
+Read: requirements section 0, 2, D-1…D-7, C-3, Z-12; design 8.3–8.5, 14.6, 14.9 (strings), 7 (the default and the
+flags a README must name).
+Files: as section 3 (D1).
+Checklist: README "What this does and does not prove" split by mode, with the who-sees-what facts of requirements
+section 2 and the zUSDC paragraph (D-6, D-7); `docs/ARCHITECTURE.md`: design 1's sequence, the front, the
+forwarder, the two inbound assets; the toolkit README: the default mode and `--mode`, `--inbound`, `--acceptance`,
+the cost (about 4.2 s and 1.5 GiB on an Apple-silicon Mac; 2 GiB free), the slow-link statement, "paid but not
+verified"; `/hire`: the `mode` disclosure (design 8.4, verbatim) and the mode label per hire, the page keeps
+"test USDC"; `specs/README.md`: rows for the three documents; the stage line (design 8.4) for the mode and for
+zUSDC reads "built and locally tested; not enabled on the public witness" — later stages are changed by S, not here
+and not by the rollout tasks.
+Do not: describe the next increment as existing; change any other string of `live/src/hire.ts`.
+Assume: A2's exports (to quote). Tests: the page's strings equal design 8.4; a forbidden-phrase test over the
+README, `docs/**`, the toolkit README and the page assets that **allows quoted negations and non-claims**; a
+stage-line test. Focused: `npx vitest run tests/hire-page tests/live-server.test.ts`.
+
+### B3 — Caddy v2.11.9 checks (W3)
+
+Context: the spike used a stand-in proxy; before any rollout it must be shown that the host's Caddy version
+carries the stream. Nothing on the host is changed by this task.
+Read: requirements O-5, appendix A; design 4.1, 11.
+File: `evidence/requester-executor-b3-caddy.md` (new).
+Do: with a local Caddy v2.11.9 using the host's `servers` options and B4's site block, and B1's front behind it:
+the non-WebSocket Upgrade passes and the first bytes are flushed at once; a stream with idle gaps runs past 10 s
+and up to 180 s; a config reload with a stream attached; the pinned binary's full session through it (the real
+binary, fixture provider, no funds). Read-only facts about the host's own Caddy (version, options) are obtained by
+the coordinator, not by the writer.
+Result: pass, or the failing check and the switch to the WebSocket fallback (which becomes new tasks for B and C).
+**Never cut; gates F1.** Acceptance: the written result with the commands and observed outcomes.
+
+### E1 — Integration on doubles; crash matrix (W4)
+
+Context: the pieces of B and C are put together for the first time and killed at every boundary.
+Read: requirements A-3, A-9, M-3, M-4, E-4…E-6, C-5; design 10 (RT-8, RT-12, RT-13, RT-22, RT-26), 5.5; the header
+of `tests/requester-remote/fake-executor.mjs` (the frozen pause points); `tests/integration/delegated-kill.test.ts`
+as the pattern.
+Files: as section 3 (E1).
+Provide: `startWorld(options?)` = the real `WitnessGateway` with the front on a loopback listener, the `FactsDouble`
+and Router double (imported, not edited), a counting Verifier double, the real transport, forwarder and gated
+supervisor with the fake executor; counters for payments signed, purchases, Verifier accepts, bytes to the
+Verifier and binary starts, **all outside the code under test**.
+Checklist: one verified call end to end; RT-8 with real SIGKILLs of the requester process at every frozen point,
+asserting the resume table, the retention column and that no process of the dead instance survives; RT-12
+(a delegated child call in this mode; a lost child session stays charged); RT-13 (the whole existing suite; the
+0.1.2 description reader); RT-22 end to end (replay after publication); RT-26 end to end (flag off during a
+session, restart, re-enable).
+Do not: patch a defect in B's or C's files — report it. Assume: B2, C2, C3 merged.
+Focused: `npx vitest run tests/integration/requester-executor-e2e.test.ts tests/integration/requester-executor-kill.test.ts`.
+
+### E2 — Local real-binary end to end (W4)
+
+Context: the same path with the real `delivery` binary and, if it can be composed, a real local Router from the
+Router repository's own fixtures; no funds.
+Read: requirements A-1, O-5 (what a partly met A-1 permits); design 10.1 in full; requirements appendix A (the
+spike's cases to re-create).
+Files: as section 3 (E2).
+Checklist: first establish whether the Router's fixture child runs with the facts port and a proxy profile
+together and whether this repository's client accepts its quote — report the answer before building further; then
+RT-14 with marker strings in payload and header found in no file or log of the front or the gateway; the spike's
+relays, drop-at-N-bytes, throttling and FIN-versus-destroy re-created in `requester-executor-relays.ts`. If the
+composition needs a change in the Router's fixture, report it — do not change the Router. **If only the fallback
+of design 10.1 is possible, the test's name and its report say "partly met (no Router)"**, never "passed" alone.
+The test is skipped, and reported as skipped, without the Router checkout (named by `SUBETHA_ROUTER_CHECKOUT`),
+the binary and the SRS.
+Assume: B2, C2, C3 merged. Focused: `npx vitest run tests/integration/requester-executor-local-real.test.ts`.
+
+### E3 — zUSDC on doubles; combinations; matrix agreement (W4, after E1)
+
+Context: both modes with both assets, and the client's and the server's restriction decisions compared cell by
+cell.
+Read: requirements A-6 (a), A-8, O-5, C-5; design 14.7 (ZT-6), 10 (RT-27, RT-28), 7 (the matrix).
+Files: as section 3 (E3).
+Checklist: ZT-6: one zUSDC call in each execution mode with a Router double issuing a per-order address, and a
+delegated child under a zUSDC root; RT-27: the four combinations each end verified; RT-28: for every cell of
+design 7's matrix (copied as one table) the toolkit's pre-quote decision and the server's answer are both
+asserted and agree; with CZ3 built, one zUSDC call recording `coordinator_verified` against a stand-in
+Coordinator.
+Assume: E1's harness; CZ2 (and CZ3) merged. Focused: `npx vitest run tests/integration/zusdc-e2e.test.ts tests/integration/requester-executor-matrix.test.ts`.
+
+### F1, F2, S, ZL, ZF — Rollout (W6; each step needs the owner's action named in section 7)
+
+Context: these are the only tasks that touch hosted systems and funds; they are run by the coordinator with the
+owner's go-ahead per step, never by a parallel writer on its own.
+Read: requirements O-5 (stages), A-2, A-6 (b), A-7, A-9, Z-13…Z-15, section 9.3; design 11, 14.8; `live/DEPLOY.md`
+as B4 left it.
+- **F1** (OA-1): deploy at `0`; add the Caddy matcher; repeat B3's checks on the host's own Caddy; set `restricted`
+  with a dedicated acceptance payer; RT-15 (USDC, toolkit set up with `--acceptance`), RT-2's real cases, RT-26
+  once (flag off during a session, restart, re-enable); write `evidence/requester-executor-f1-a2.md` (only that
+  file). If RT-14 was only partly met, the evidence states that A-2 has now shown the missing part.
+- **F2** (OA-1 for the flag, OA-6 for the release): set `1`; the toolkit release that makes requester-executor the
+  default (version in `pins.ts` and the toolkit's `package.json`); `evidence/requester-executor-f2-availability.md`.
+  Publication and merges are the owner's.
+- **S** (the coordinator; the only task that edits the stage lines): after F1 is approved, after F2, and after ZF,
+  one run each, never two at once — the stage line of `README.md`, `packages/toolkit/README.md` and
+  `docs/ARCHITECTURE.md` is set to the wording of design 8.4 that the newest approved evidence supports, for the
+  mode and for zUSDC separately. No rollout task edits those files.
+- **ZL** (OA-4, OA-5): a local Router with the rail on against the real testnet Coordinator, the Router's payer
+  tool, then this repository's requester (ZT-7, `tests/integration/zusdc-local-real.test.ts`);
+  `evidence/zusdc-zl-local.md` with the order released and completed; no token value in any output.
+- **ZF** (OA-2, OA-3, OA-5): the zUSDC rollout of design 14.8 on the witness Router (drain first), the limits of
+  Z-15 set and recorded, the catalogue entries marked restricted, the residual purchase exposure written down; one
+  paid hire in zUSDC in requester-executor mode (ZT-8), with `coordinator_verified` if CZ3 was built;
+  `evidence/zusdc-zf-a7.md` (only that file); then the asset's public availability (its stage line is S's).
+Acceptance: the evidence files; A-2, A-9, A-6 (b), A-7 recorded.
+
+## 6. Review gate (every ★)
+
+The coordinator commits the writer's work on the task branch and asks the independent reviewer (Codex CLI,
+`gpt-6-astra`, read-only), with the actual diff and the three spec documents:
+
+1. **Conformance**: does the diff implement exactly the requirement ids and design sections the task table cites —
+   nothing missing, nothing beyond its files?
+2. **The task's failure modes**, probed specifically:
+
+| Task | The reviewer probes |
+|---|---|
+| A1 | A vector that the prose forbids but the parser accepts (and the reverse); precedence pairs; units; throwing on hostile JSON; the two decisions against the early draft |
+| A2 | Any changed existing string or output; the seconds / milliseconds boundary |
+| B1 | Any path on which a byte, a dial or capacity precedes authentication and the claim; a claim released; capacity leaked on an exit; a cancelled request that still claims; a false `session_not_found`; a secret or payload in a log |
+| B2 | A cell of the matrix the server answers differently; published limits that differ from enforced ones; restriction applied to retrieval or before authentication; rollback losing a claim |
+| B4 | A secret or a real identity in a file; a route wider than the one path; the old catalogue reader broken |
+| C1 | A retry without an authoritative "no claim"; the binary started before identity is durable or after a non-`101`; a signal sent on an ambiguous identity; plaintext kept outside the retention rule; inherited environment or kept output; a listener not on loopback |
+| C2 | Any change of behaviour for the two existing transports; a repurchase path; a bundle verified without the digest binding; the old transport retrying after `session_exists` |
+| C3 | Any fallback to witness-executor without both flags; a configuration rewritten on failure; a path from a requester-executor home to `POST /v1/executions`; `mode.json` rewritten |
+| ZR0 | Conclusions without a source line; anything inferred presented as verified |
+| ZR1–ZR3 | Behaviour changed without such a profile; an issuance without the payment identity; a retry of an unknown outcome; a token or address of a person in tests or docs |
+| CZ1 | A zUSDC signature possible with any pin row violated; a comparison across units; USDC used when zUSDC was chosen; the recipient compared to a pin (or not compared to the quote) |
+| CZ2 | A USDC golden output that changed; a zUSDC amount labelled USDC |
+| CZ3 | Release on anything but `isValid === true`; "not paid" recorded after the authorization was sent; "was confirmed" before the check; a credential of the requester's in the request |
+| D1 | A forbidden phrase; a string differing from the design; a stage claimed that is not recorded |
+| B3 | A check asserted without its observed outcome |
+| E1–E3 | Counters inside the code under test; kills that are exceptions, not processes; a skipped test reported as passed; "partly met" reported as met |
+| F tasks | An enabled stage without its preconditions recorded; a token value anywhere; a paid run outside the stated funds |
+
+3. **Verdict**: APPROVE, or REQUEST_CHANGES with findings. **A task is merged only after APPROVE.** Findings are
+   fixed by the same writer in the same worktree; the fix is reviewed again (the changed part and anything it
+   touches, not the whole increment). Review outputs are kept under `specs/reviews/requester-executor-<task>-*`.
+
+G (W5) is the same reviewer on the whole diff of both repositories against all three documents, after E.
+
+## 7. Owner actions (W6 and the human-sensitive steps)
+
+| Id | Action | Tasks waiting |
+|---|---|---|
+| OA-1 | Approve each change to the demo host for the mode: the Caddy route, the flag (`restricted`, later `1`), the service restart | F1, F2 |
+| OA-2 | Register the dedicated witness Provider (`router-witness`) and its settle caller on the Coordinator; place its token file (0600) on the demo host; never the main token | ZF |
+| OA-3 | Approve the Router build with ZR1–ZR3 on the witness Router: merge the Router pull request, drain, the profile and settings, restart | ZF |
+| OA-4 | Name the Provider token file on the local machine that may be used for the local run (file name only) | ZL |
+| OA-5 | Fund the paying keys with test zUSDC on Base Sepolia (test ETH for three transactions; mint → approve → wrap) | ZL, ZF |
+| OA-6 | Merge the pull requests in both repositories; npm publication of the toolkit release | F2, release |
 
 Never done by an agent without the owner's explicit go-ahead: any change on the demo host; Caddy or DNS changes;
-placing or reading any facilitator token (file names only, values never printed, logged or committed); registering
-a Provider; minting, approving, wrapping or moving funds; npm publication; merges; Router-repository merges.
+placing or reading a facilitator token (file names only; values never printed, logged or committed); registering a
+Provider; minting, approving, wrapping or moving funds; npm publication; merges in either repository.
 
-## 6. Execution record
+## 8. Risks, never-cut list, cut order
 
-- **Combined draft** (`specs/requester-executor.md` at `64f670b`): three review rounds (G0), the last an approval
-  with carry-overs; then split into three phase documents (2026-12-05). The reviews of the split documents are
-  P1–P3 above and are outstanding.
-- **B0**, 2026-12-05: transport spike, pass with conditions (requirements appendix A). Run by a separate agent on
-  one Mac, loopback only, nothing hosted contacted, no payment. Its scripts are outside the repository; E2
-  re-creates the harness under `tests/`.
-- **Lane A early draft** (uncommitted in the worktree: `packages/protocol/src/verifier-session.ts`,
-  `tests/verifier-session-protocol.test.ts`, small edits in `packages/protocol/src/{witness,types,index}.ts`): it
-  comes from an execution step that started before the phases were gated. It is **not accepted work**. Its
-  independent review found design defects, now decided in design 3.4, 3.5, 5.2 and 5.6. Task A1 reconciles the
-  draft with the reviewed design (adopting, changing or discarding each part) in the execution phase; until then
-  nobody builds on it and it is left exactly as it is.
-- **Owner**, 2026-12-05: schedule constraint removed; default mode = requester-executor with witness-executor kept;
-  no owner confirmation between phases (independent reviews instead); zUSDC inbound in scope.
+**Risks**
 
-## 7. Implementation briefs (handed to the writers verbatim)
+| Risk | Effect | Handling |
+|---|---|---|
+| Caddy v2.11.9 does not carry the raw Upgrade, or cuts it at 10 s | The chosen wire cannot ship | B3 early in W3; the WebSocket fallback (proven in the spike with a stand-in) becomes new B and C tasks |
+| The Router's fixture child cannot be composed with the front locally | A-1 only partly met | Design 10.1's stated fallback; public availability then needs A-2 to show the rest |
+| ZR0 concludes "do not rely on it" | No recipient check | Z-16 dropped by its own fallback; D-6 applies; CZ3 not built |
+| The recipient check exposes the signed authorization | A failed check leaves the payment outcome unknown | Disclosed before signing; 150 s lifetime bound; the Coordinator-signed statement is the next increment |
+| Process containment differs between macOS and Linux (`ps`, core-dump limit) | E-5 / E-3 not shown on a platform | RT-8a and RT-30 on both; a platform without them is unsupported for the mode |
+| Shared files (`plan-call.ts`, toolkit, `gateway.ts`, `core.ts`) | Merge conflicts, hidden regressions | The order of section 3; one writer at a time per file; golden outputs for USDC |
+| The early lane A draft diverges from the approved design | Wrong contract frozen | A1's first duty is the reconciliation of section 9; RT-1's vectors come from the design, not from the draft |
+| Slow links | Paid, not verified | Disclosed (C-4, D-1); the 30 s threshold; no link estimation |
+| Owner-gated steps (Provider, funds, host) | W6 waits | Everything before W6 needs none of them |
+| Estimates | The 101 hours are optimistic | No date is attached; nothing on the never-cut list is traded for time |
 
-Common to every lane: work only in your lane's files (section 1); read the requirement ids your tasks name and the
-design sections named in your brief; nothing hosted is contacted, nothing is deployed, no real key or token is used
-or read; no value of a header, key, token, signature or payload is logged or put in an error. A needed change
-outside your files goes to lane A as a question, not into the file.
+**Never cut:** B3; the session-state read (F-1); authentication before the dial (F-2); the single claim and its
+exclusion with executions (M-3, F-4); the facts-only target (F-3); atomic capacity, bounded authentication and the
+deadline re-checks (F-6, F-4); the loopback-only endpoint (E-2); no downgrade without consent (C-1, C-2); "never
+re-run" and the authoritative read before a retry (E-4); containment (E-5); retention (E-6); the binary check and
+its launch rules (E-3); the disclosures (D-1…D-7); no regression of the default path (M-5); the stages of O-5; and,
+whenever zUSDC ships, Z-2, Z-3, Z-6, Z-7's disclosure, Z-13 and — if Z-16 ships — its exposure disclosure.
 
-**Lane A — protocol and formats** (A1, A2, A3; design 3, 8.2, 14.4, 14.6)
-- Provide in `verifier-session.ts`, importing from `witness.ts` (`canonicalJson`, `sha256Hex`, `isWitnessOrigin`,
-  `Parsed`, and the id and hex patterns, which you may export there):
-  - constants `SESSION_TEXT_HEADER`, `SESSION_UPGRADE_TOKEN = "subetha-verifier-stream/1"`,
-    `HEADER_SESSION_REQUEST`, `HEADER_SESSION_NONCE`, `SESSION_REQUEST_VERSION`, `SESSION_VIEW_VERSION`,
-    `SESSION_PAYMENT_ID` (the route's pattern), `MAX_SESSION_REQUEST_CHARS = 1024`, `MAX_SESSION_HEADER_LINES = 64`,
-    `MAX_SESSION_HEADER_BYTES = 8192`, `MAX_SESSION_RESPONSE_BYTES = 16384`, `MAX_SESSION_JSON_DEPTH = 8`,
-    `MAX_SESSION_SIGNATURE_AHEAD_MS = 120_000`, `MAX_RETRY_AFTER_MS = 60_000`, `MIN_ATTACH_MS = 15_000`,
-    `MIN_DIAL_MS = 10_000`, `MIN_CREDENTIAL_REMAINING_MS = 30_000`, `MIN_RELEASE_MS = 10_000`,
-    `MAX_ZUSDC_AUTHORIZATION_LIFETIME_MS = 150_000` and `MIN_ZUSDC_AUTHORIZATION_REMAINING_MS = 10_000` (in
-    `types.ts` with the zUSDC pin constants; the offer's `extra.expiresAt` is in Unix seconds, design 3.7), `MAX_ATTACH_ATTEMPTS = 3`,
-    `MAX_PROVE_ATTEMPTS = 2`, `MAX_SESSION_BYTES_EACH_WAY = 8 * 1024 * 1024`, `SESSION_IDLE_MS = 30_000`;
-  - `SESSION_ERRORS` (code → status, design 3.4), `type SessionError`, and the three sets
-    `ATTEMPT_NEUTRAL_SESSION_ERRORS`, `TERMINAL_SESSION_ERRORS`, `CLAIM_CONSUMED_SESSION_ERRORS`;
-  - types `VerifierSessionRequest`, `VerifierSessionState`, `SessionEndReason`, `VerifierSessionView`;
-  - `sessionRequestText(fields): string`, `sessionRequestTextOf(request, witnessOrigin): string`,
-    `sessionSignatureFresh(expiresAtMs, nowMs): boolean`, `encodeSessionRequest(request): string`,
-    `decodeSessionRequest(headerValue: unknown, pathPaymentId: string): Parsed<VerifierSessionRequest>`,
-    `parseVerifierSessionView(value: unknown): Parsed<VerifierSessionView>` (design 3.5's combinations),
-    `sessionErrorBody(code, extra?): string`, `parseSessionError(status: number, body: unknown): { code:
-    SessionError; retryAfterMs?: number; view?: VerifierSessionView } | undefined`, `switchingProtocolsHead(nonce):
-    string`, `parseSwitchingProtocols(statusCode, headers, nonce): boolean`.
-- In `types.ts`: `REQUESTER_EXECUTOR_NON_CLAIMS` (design 8.2 verbatim), `ZUSDC_NON_CLAIM` (design 14.6),
-  `callNonClaims(transport: "local" | "witness" | "requester-executor", inbound?: "usdc" | "zusdc")`,
-  `taskNonClaims(witness?: { ensWorker; commonOperator?; mode?; inbound? })`, `inboundAssetOf(mandateInbound: {
-  network: string; asset: string }): { kind: "usdc" | "zusdc"; symbol: string; decimals: 6; explorerTx: string;
-  explorerAddress: string } | undefined`, and the zUSDC pin constants; existing outputs unchanged for existing inputs.
-- Tests: RT-1 in full, with design 3.5's additional vectors; `tests/inbound-asset.test.ts`.
-- Assume nothing from other lanes. Others assume exactly these exports.
-- Acceptance: `npm run types && npx vitest run tests/verifier-session-protocol.test.ts tests/inbound-asset.test.ts
-  tests/witness-protocol.test.ts tests/protocol.test.ts tests/ledger-verdict.test.ts`.
+**Cut order (an ordering of value, not a schedule).** Already out: `/hire` in the new mode or on zUSDC. If scope
+must shrink for any reason, least valuable first: the session-payload cross-check (design 5.6, RE-8) → Linux arm64
+as a verified requester platform → CZ3 (Z-16; D-6 then applies) → F2 (stay in restricted acceptance) → F1 (ship
+switched off, described as built and locally tested) → and only after all of that, zUSDC inbound, in the order ZF
+→ ZL → E3's zUSDC part → CZ2 → CZ1 → ZR.
 
-**Lane B — witness front** (B1–B4; design 4, 7, 8.3, 11, 14.4, 14.8)
-- Provide:
-  - `class SessionStore { constructor(dataDir: string); read(paymentId): SessionRecord | undefined; write(record):
-    void /* temp, fsync, rename, fsync dir; PublishUncertain as the execution store */; list(): { records;
-    unreadable } }`;
-  - on `WitnessGateway`: `attachSession(input: { paymentId: string; sessionRequestHeader: string | undefined;
-    headers: RequestHeaders; ip: string; clientAlive: () => boolean }): Promise<{ ok: true; nonce: string; verifier:
-    net.Socket; sessionBy: number; release(): void; onEnd(reason: SessionEndReason, bytes?: { toVerifier: number;
-    fromVerifier: number }): void } | { ok: false; answer: Answer }>` (design 4.2 steps 2–12c under the existing
-    `#withLock`; `release` idempotent; `onEnd` writes the terminal record and releases exactly once, also when
-    writing `101` fails); `getSession(paymentId, headers, ip): Promise<Answer>`; `#admit` step 4 answering
-    `session_exists`; restart recovery of session records in `start()`; the `describe()` additions; `GatewayConfig`
-    fields `requesterExecutor: "off" | "restricted" | "on"`, `requesterExecutorPayers: readonly string[]`
-    and `restrictedProfiles: readonly string[]`, published as the `restricted: { modes, profiles, payers }` object
-    of design 7 whenever either restriction applies (also at mode `0`); membership required for a session when the
-    mode **or** the profile is restricted, and for an execution on a restricted profile; recovery that inspects the
-    surviving record state (design 4.3),
-    `verifierSessions: number`; the pre-authentication bounds and the 15 s budget of design 4.2 step 2; the limits
-    published in `describe()` equal to the enforced ones; a `dialVerifier?: (address: string) =>
-    Promise<net.Socket>` seam in `GatewayDeps`;
-  - `verifierUpgradeHandler(gateway, options): (req: IncomingMessage, socket: Duplex, head: Buffer) => void` in
-    `verifier-front.ts` (design 4.2 step 1 with 3.5's bounds, the `101` from lane A's builder, the pipe,
-    destroy-on-end, the idle / deadline / byte-cap rules of 4.3 and 3.5); `witnessHandler` routes the view read;
-    `live/src/main.ts` and `startWitnessServer` attach it with `server.on("upgrade", …)`;
-  - env `WITNESS_REQUESTER_EXECUTOR` (`0` / `restricted` / `1`), `WITNESS_REQUESTER_EXECUTOR_PAYERS`,
-    `WITNESS_VERIFIER_SESSIONS` in `witnessFromEnv`.
-- Tests: RT-2, RT-3, RT-4, RT-5, RT-6, RT-16, RT-17 (witness part), RT-18, RT-21, RT-22 (front part), RT-24, RT-26,
-  RT-13 (witness part), with a counting TCP server as the Verifier double and the existing `FactsDouble`; existing
-  `tests/witness/**` green unchanged. B3: the written Caddy result. B4: the example files.
-- Assume lane A's exports only. Lanes C and E assume the HTTP behaviour of design 3 and 4, nothing else.
-- Acceptance: `npm run types && npx vitest run tests/witness`.
+**Enabling rule, by the stages of O-5.** Restricted acceptance of the mode needs: B3 passed (raw Upgrade or the
+fallback); RT-4, RT-8, RT-8a, RT-16, RT-22, RT-24, RT-25, RT-26, RT-28 and RT-29 green; RT-14 passed or explicitly
+recorded as partly met; G approved; OA-1. Public availability and the default-making release need A-2 recorded in
+addition and, where RT-14 was only partly met, A-2 having shown the part it lacked. For zUSDC: restricted needs
+ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 
-**Lane C — requester and toolkit** (C1–C3; design 5, 6, 7, 8.1)
-- Provide:
-  - `gated-supervise.mjs`: `node gated-supervise.mjs --id <token> <timeoutMs> <graceMs> <file> [args…]`; fd 3 =
-    status lines (`{"ready":{"pgid","token"}}`, `{"code":N}`, `{"group":"empty"|"killed"}`); fd 4 = control (`go\n`
-    opens the gate; end-of-file stops everything); the binary started through the fixed core-dump wrapper of
-    design 5.3 (arguments positional, never interpolated);
-  - `gated-exec.ts`: `startGated(file, args, options: { cwd; env; timeoutMs; killGraceMs? }): Promise<{ identity:
-    SupervisorIdentity; release(): void; stop(): Promise<void>; done: Promise<{ code: number; groupConfirmedEmpty:
-    boolean }> }>`; `interface SupervisorIdentity { pgid: number; token: string; bootId: string; startedAtMs: number
-    }`; `confirmGroupGone(identity, options?: { limitMs?; list?: () => Promise<ProcessRow[]> }): Promise<"empty" |
-    "ambiguous">`;
-  - `forwarder.ts`: `startForwarder(options: { connectUpstream: () => Promise<Duplex> | Duplex }): Promise<{ port:
-    number; closed: Promise<void>; close(): void }>` (binds `127.0.0.1` only, one accept);
-  - `transport-requester-executor.ts`: `class RequesterExecutorTransport implements RequesterTransport { readonly
-    kind = "requester-executor"; readonly witnessOrigin: string; constructor(options: { home; witnessOrigin; access;
-    signText; delivery: { file; srsFile; pathEnv? }; preflight: () => Promise<{ ok: true } | { ok: false; reason }>;
-    request?; now?; sleep?; supervisor?: typeof startGated; confirmGone?: typeof confirmGroupGone }) }`, and the
-    session resume used by `resumeCall`;
-  - the transport unions gain `"requester-executor"`; `ExecutionRecord.session` (design 6);
-    `REQUESTER_EXECUTOR_DISCLOSURES` in `plan-call.ts` (design 8.1 verbatim); the three-way branches in
-    `plan-call.ts`, `verify.ts`, `verdict.ts`, `audit.ts`, `hire.ts:846`; `testPausePoint` calls at RT-8's
-    boundaries; `session_exists` added to `TERMINAL_REFUSALS` in `transport-witness.ts`;
-  - `mode.json` in `core.ts` (`modeFor?: () => ExecutionMode`) and `child-runner.ts`; toolkit:
-    `PocConfig.executionMode` and `acceptance`, the setup rules of design 7 (stop without the explicit
-    `--mode witness-executor --acknowledge-executor-plaintext`; non-interactive failure; `--acceptance` for a
-    restricted mode; an existing configuration never rewritten by a capability failure), `transportFor(home)`
-    reading `mode.json`, the run-time refusal `mode_unavailable` with **no code path from a `requester-executor`
-    home to `POST /v1/executions`**, the supervisor file shipped by `build.mjs` / `package.json`.
-- First, before anything else in C1: the header comment of `tests/requester-remote/fake-executor.mjs` freezes the
-  fake's session and prove arguments, its output files and the `testPausePoint` names lane E will kill at.
-- The binary's environment is the allow-list of design 5.3 and its stdout and stderr are discarded (not
-  `packages/runtime/src/lab.ts`'s logging runner) for session and prove; R validates every answer as design 3.6.
-- Tests: RT-7, RT-8 (double part), RT-8a (with the core-dump limit asserted from a child), RT-30, RT-9, RT-10, RT-11,
-  RT-17 (R part), RT-19, RT-20, RT-22 (R part), RT-23, RT-25, RT-13 (toolkit part), with the fake executor and a scripted front double; existing requester and toolkit tests
-  green.
-- Assume lane A's exports; the front's HTTP behaviour as the design states it (not lane B's code).
-- Acceptance: `npm run types && npx vitest run tests/runtime tests/requester-remote tests/requester-mcp.test.ts
-  tests/flow.test.ts tests/integration/delegated-e2e.test.ts`.
+## 9. W0: what exists before W1
 
-**Sub-lane C-Z — requester zUSDC** (CZ1, CZ2; after C3; design 14.3–14.6)
-- Provide: `type InboundPin` and `checkInboundPin(pin: InboundPin, quote: PrivateQuote): { ok: true } | { ok: false;
-  reason: string }` in `agents/requester/src/policy.ts`, called by `routerFromAccess`'s `signInbound` path before the
-  key is read (`router.ts`, replacing `expectInbound`'s shape) and by `checkQuote`; the refusal codes of design
-  14.3; `PocConfig.inboundAsset`, `poc setup --inbound usdc|zusdc`, mandates built with the chosen asset, the
-  catalogue's `inbound` entries parsed and the profile chosen by asset, `create_mandate` refusing an API without
-  the asset, and a vanished zUSDC entry refusing the call (`inbound_asset_unavailable`, never USDC instead); `--inbound
-  zusdc --acceptance` for a restricted entry; the two zUSDC disclosure lines of design 14.6; the recipient of each payment in the call record and the ledger line; all
-  amounts and labels through lane A's `inboundAssetOf` in `report.ts`, `task-report.ts`, `core.ts`.
-- Fixture: `tests/requester-remote/fixtures/zusdc-quote.json`, a recorded private quote from ZR1's fixture
-  Coordinator run (no secret in it); the nonce encoding vector comes from it.
-- CZ3 (only after ZR0's "rely on it"): `checkRecipient(input: { coordinator: { origin: string; providerId: string };
-  credential: string; offer: unknown; fetch?: typeof fetch; now?: () => number }): Promise<"coordinator_verified" |
-  "refused" | "unavailable">` in `recipient-check.ts` (5 s, one attempt, no redirects, 4 KiB, no credential of R's),
-  called in `plan-call.ts` between signing and the purchase for zUSDC calls; the ledger outcome `not_released`;
-  `inbound.recipientCheck` in `call.json`, the ledger line and the verdict; `PocConfig.coordinator`; the string
-  variants of design 14.9. Cut order inside the sub-lane: CZ3 goes first.
-- Tests: ZT-2, ZT-3 (with the 150 s lifetime bound), ZT-4, ZT-5, and with CZ3 ZT-9, ZT-9a, ZT-10; every existing USDC golden output byte-identical.
-- Assume lane A's `inboundAssetOf` and pin constants; the Router's behaviour as the recorded quote shows it.
-- Acceptance: `npm run types && npx vitest run tests/policy.test.ts tests/report.test.ts tests/requester-remote`.
+- **B0, the transport spike** (2026-12-05): pass with conditions; facts in requirements appendix A; each condition
+  mapped to its design section in design 13. Its scripts are outside the repository; E2 re-creates the harness.
+- **The early lane A draft**: `packages/protocol/src/verifier-session.ts`, `tests/verifier-session-protocol.test.ts`
+  and small edits in `packages/protocol/src/{witness,types,index}.ts`, uncommitted in the increment's main
+  worktree, written before the phases were gated. **It is not accepted work.** The coordinator hands it to A1 (and
+  the `types.ts` part to A2) as a starting point. **A1 reconciles it with design revision 6**, which is the
+  authority wherever they differ. Known differences to resolve:
+  1. the draft's view parser requires `bytes` for state `attached`; the design forbids them (counts only in
+     terminal states, and never for `interrupted`) — design 3.5;
+  2. unknown route versus malformed request: an unknown route under the prefix is `404 not_found`, a malformed
+     request to the known route is `400 session_request_invalid` — design 3.5, 3.6 (the draft's `404` for an
+     invalid route stands; the id pattern is the route's);
+  3. the stricter rules the draft introduced are **adopted** as the contract with matching front behaviour:
+     `retryAfterMs` 1…60,000 on `429` only; terminal timestamps and `end` exactly in terminal states; the state /
+     reason combinations; monotonic times; byte counts ≤ 8 MiB counting forwarded bytes only; bounds before
+     parsing; the scoped "never throws" — design 3.5;
+  4. additions the draft lacks: the rejection precedence and response validation of design 3.6
+     (`classifySessionRequest`), the unit table of 3.7, the attempt-neutral / terminal / claim-consumed sets of
+     3.4, `claim_lapsed`, the constants `MIN_CREDENTIAL_REMAINING_MS` and `MAX_SESSION_BUFFERED_BYTES`, and the
+     extra vectors of 3.5.
+  The draft review's two findings that are not protocol-file matters are assigned elsewhere: the retry rule
+  (an authoritative "no claim" read before any retry) to **C1**; `session_exists` as a terminal refusal of the old
+  transport (`agents/requester/src/transport-witness.ts`) to **C2**.
 
-**Lane ZR — Router zUSDC** (ZR1–ZR3; Router repository; design 14.1, 14.2 and the Router's own design note)
-- Work in `the Router repository (subetha-labs/subetha-router) at ` under that repository's own
-  instructions (its `CLAUDE.md` / `AGENTS.md`), on branch `task/private-subetha-exact`.
-- Provide: the `src/` changes the note's section 2 lists (default off; private-only; payer recorded; `eventId`
-  required; `createOffer` errors mapped; release before the reservation; completion report; no recipient in the
-  listing); `tools/private-payer.ts` for the rail; the tests of the note's section 4; a recorded zUSDC private
-  quote from the fixture Coordinator, handed to C-Z.
-- Do not: touch the Coordinator, deploy, read or place any token, use real funds. The fixture Coordinator
-  (`tests/fixtures/subetha-exact-facilitator.ts`) is the only counterpart.
-- Acceptance: the Router's `npm run types` and full `npm test`; its independent review; a pull request (not merged).
+## 10. Execution record
 
-**Lane D — disclosures, docs, page** (D1; design 8, 14.6)
-- Provide: the README's "What this does and does not prove" split by mode with design 8's texts verbatim where a
-  string is given, plus the zUSDC paragraph (D-6, D-7 wording of design 14.6); `docs/ARCHITECTURE.md`: design 1's
-  sequence, the who-sees-what table of the requirements, the front and the forwarder, the two inbound assets; the
-  toolkit README: `poc setup --mode` and `--inbound`, the cost (about 4.2 s and 1.5 GiB on an Apple-silicon Mac;
-  2 GiB free required), the slow-link warning, "paid but not verified" on a dropped session, the default mode;
-  `specs/README.md`: rows for the three documents; `/hire`: the mode label per hire and the `mode` disclosure.
-- Stage wording (design 8.4, D-5), separately for the mode and for zUSDC; D1 writes "built and locally tested; not
-  enabled on the public witness" (with the "local acceptance incomplete" addition while RT-14 is partly met); the
-  later stages' wording is changed by F1 and ZF's follow-up edits through this lane.
-- Tests: the page's strings equal design 8.4; a forbidden-phrase test over `README.md`, `docs/**`,
-  `packages/toolkit/README.md` and the page assets that **allows quoted negations and non-claims** (design 8.5).
-- Assume lane A's non-claim exports (to quote, not to change).
-- Acceptance: `npm run types && npx vitest run tests/hire-page tests/live-server.test.ts`.
+(One row per task as it completes; a re-review adds a round, not a row.)
 
-**Lane E — integration tests** (E1–E3, ZL with ZR; design 10, 14.7)
-- Provide:
-  - `requester-executor-harness.ts`: `startWorld(options?): Promise<World>` = the real `WitnessGateway` with the
-    front on a loopback listener, the `FactsDouble` and Router double (`tests/witness/harness.ts`, `tests/fakes.ts`,
-    imported, not edited), a counting Verifier double, the real transport, forwarder and gated supervisor with lane
-    C's fake executor; counters for payments signed, purchases, Verifier accepts, bytes to the Verifier and binary
-    starts, all outside the code under test;
-  - `requester-executor-relays.ts`: the spike's relays (raw TCP, Upgrade, TLS + proxy), drop-at-N-bytes, delay and
-    throttle, FIN-only versus destroy;
-  - `requester-executor-e2e.test.ts`: one verified call; RT-9; RT-12; RT-13; RT-22 end to end; the spike's adverse
-    cases against the real front;
-  - `requester-executor-kill.test.ts` + `requester-executor-kill-daemon.ts`: RT-8 with real SIGKILLs at the pause
-    points lane C froze (the pattern of `delegated-kill.test.ts` / `kill-daemon.ts`);
-  - `requester-executor-local-real.test.ts`: RT-14 as design 10.1, **keeping its explicit "partly met" fallback**
-    in the acceptance wording; skipped, and reported as skipped, without `SUBETHA_ROUTER_CHECKOUT`, the binary and
-    the SRS;
-  - `zusdc-e2e.test.ts` (ZT-6) and `zusdc-local-real.test.ts` (ZT-7; skipped without the owner's prerequisites,
-    which it names by environment variable, never reading a token's value into a log).
-- Assume lanes A, B and C merged (E1 needs B1 and C2; E2 needs B2 and C3; E3 needs CZ2). Report defects to the
-  owning lane; do not patch their files.
-- Acceptance: `npm run types && npm test` (the whole suite); and, with the prerequisites present, the two
-  local-real tests not skipped.
+| Task | Branch | Commit | Review rounds | Outcome | Notes (decisions, deviations reported) |
+|---|---|---|---|---|---|
+| B0 | — | — (scripts outside the repository) | — | Pass with conditions, 2026-12-05 | Requirements appendix A; design 13 |
+| Phase 1 (requirements) | `task/requester-executor` | `e2cf17c` | 3 | APPROVE at revision 3 | Z-16, A-12, ZD-5 added afterwards with the design |
+| Phase 2 (design) | `task/requester-executor` | `dfd34e7` | 3 | APPROVE at revision 6 | Touch-ups with this document: RT-26, RT-28 prose; 3.7 `returnBundleBy` |
+| Phase 3 (tasks) | `task/requester-executor` | | | outstanding | |
+| A1 | | | | | |
+| A2 | | | | | |
+| B1 | | | | | |
+| B2 | | | | | |
+| B4 | | | | | |
+| C1 | | | | | |
+| C2 | | | | | |
+| C3 | | | | | |
+| ZR0 | (Router) | | | | conclusion: rely on it / do not rely on it |
+| ZR1 | (Router) | | | | |
+| ZR2 | (Router) | | | | |
+| ZR3 | (Router) | | | | pull request: |
+| CZ1 | | | | | |
+| CZ2 | | | | | |
+| CZ3 | | | | | built / dropped (ZR0) |
+| D1 | | | | | |
+| B3 | | | | | raw Upgrade / WebSocket fallback |
+| E1 | | | | | |
+| E2 | | | | | RT-14: passed / partly met (no Router) |
+| E3 | | | | | |
+| G | | | | | |
+| F1 | | | | | A-2: |
+| S (after F1 / F2 / ZF) | | | | | stage lines now read: |
+| F2 | | | | | |
+| ZL | | | | | A-6 (b): |
+| ZF | | | | | A-7: |
