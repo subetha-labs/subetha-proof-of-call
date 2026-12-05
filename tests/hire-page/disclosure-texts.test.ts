@@ -56,9 +56,11 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { llmsTxt } from "../../live/src/guide.js";
 import { HIRE_DISCLOSURES, HIRE_EXECUTION_MODE, HIRE_NON_CLAIMS, hireNoscript } from "../../live/src/hire.js";
 import { BODY_PRIVACY_STATE, bodyPrivacySentence } from "../../packages/protocol/src/index.js";
 import { MODE_LINES } from "../../packages/toolkit/src/setup.js";
+import { testConfig } from "../live-doubles.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (relative: string): string => readFileSync(path.join(repo, relative), "utf8");
@@ -410,6 +412,23 @@ function unitsOf(name: string, text: string): Unit[] {
   return units.flatMap(sentences).map((sentence) => ({ surface: name, sentence }));
 }
 
+/**
+ * `/llms.txt` as a service with `/hire` (and its nested option) serves it: covered by the body-privacy check only
+ * (worker-executor task WD1; the forbidden-phrase scan keeps its surfaces).
+ */
+const llmsText = (): string =>
+  llmsTxt(testConfig(path.join(repo, "no-data-dir")), "https://demo.example.org", undefined, true, {
+    defaultName: "research.subetha-agents.eth",
+    maxApis: 2,
+    maxCalls: 3,
+    totalMaxAtomic: "30000",
+    directoryParent: "subetha-agents.eth",
+    ensAddressCommand: "cast call …",
+    ensViemCommand: "node -e …",
+    nested: { rootNames: ["research.subetha-agents.eth"], childNames: ["worker-01.subetha-agents.eth"] },
+  });
+const llmsUnits = (): Unit[] => unitsOf("llms.txt", llmsText());
+
 /** Every scanned sentence of the documentation, the page assets and the exported `/hire` texts. */
 function allUnits(): Unit[] {
   return [
@@ -608,6 +627,8 @@ describe("the scanner", () => {
     expect(bodyHits(unitsOf("x.md", "SubEtha does **not** see the response body.")).length).toBeGreaterThan(0);
     expect(bodyHits(unitsOf("x.md", "> SubEtha cannot see\n> the response."))).toHaveLength(1);
     expect(bodyHits([{ surface: "README.md", sentence: RELEASE_BLOCKERS[0]!.text }])).toHaveLength(demonstrated ? 0 : 1);
+    // The llms.txt wording before WD1 (an unconditional statement): a hit there too.
+    expect(bodyHits(unitsOf("llms.txt", "What /hire does not say: the Verifier sees the full\nGET request (with its payment header) but not the response body; SubEtha operates the requester."))).toHaveLength(demonstrated ? 0 : 1);
   });
 });
 
@@ -624,6 +645,11 @@ describe("forbidden phrases and body privacy over the documentation, the page as
   it("no body-privacy statement the release's state does not allow, except the listed release blockers", () => {
     expect(bodyHits(allUnits())).toEqual([]);
     for (const file of ["README.md", "docs/ARCHITECTURE.md", "packages/toolkit/README.md", "live/public/hire.html"]) expect(collapse(read(file))).toContain(bodyPrivacySentence(BODY_PRIVACY_STATE));
+  });
+
+  it("/llms.txt: no body-privacy statement the release's state does not allow; it carries the state's sentence", () => {
+    expect(bodyHits(llmsUnits())).toEqual([]);
+    expect(collapse(llmsText())).toContain(bodyPrivacySentence(BODY_PRIVACY_STATE));
   });
 
   it("every release blocker is still in its source and still reaches its surface (remove the entry when it is fixed)", () => {

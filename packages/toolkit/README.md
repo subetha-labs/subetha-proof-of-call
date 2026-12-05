@@ -17,9 +17,12 @@ in which your machine runs the session too, is built in this repository but not 
 - **requester-executor mode (built from this repository; not enabled on the public witness):** your machine runs the
   TLS session and the proof, and SubEtha's executor is not used. SubEtha's Verifier still sees the request, including
   the payment header SubEtha's Router issued, the status line and the receipt header, and the request with that header
-  stays on the witness host. Whether SubEtha's Verifier or front can obtain the response body has not been
-  demonstrated. The worker you hire receives the response afterwards, and whoever operates it or the provider learns
-  it.
+  stays on the witness host. <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence -->
+  The worker you hire receives the response afterwards, and whoever operates it or the provider learns it.
+- **worker-executor mode (being built in this repository; in no toolkit yet):** the worker you hire would run the
+  TLS session and the proof on its own host and receive the payment credential of each call it runs. Neither the
+  released 0.1.2 nor this repository's toolkit source has an option for it; no worker host runs it. See the
+  repository README, section "Worker-executor mode (being built)".
 - **The requester keeps its own keys and its own record.** Your funding key stays in a file on your machine and is
   read only when a payment or an execution request is signed. The proof is verified and the response decrypted
   locally; the ledger, the verdicts and the evidence stay in your data directory.
@@ -241,6 +244,12 @@ log to `<data dir>/serve.log`. It listens only on a Unix socket inside the data 
 listens on a network interface. On a stop request no new hire or call starts, and a call in flight is given up to two
 minutes to finish.
 
+Recovery after a crash is not unattended. A service that was killed or crashed (rather than stopped with SIGTERM or
+SIGINT) can leave lock files in the data directory. The next start then refuses the data directory, naming the
+file to remove, or marks the affected tasks failed (`stale_lock`) instead of resuming them, until you remove the
+leftover files by hand; a call already paid can pass its deadlines meanwhile and end paid and not verified.
+Automatic takeover of a dead process's locks is not in this toolkit yet.
+
 ```sh
 poc serve                                   # terminal 1, keeps running
 
@@ -292,7 +301,7 @@ What an agent does with these tools (amounts in the token's smallest unit, 6 dec
 
 This is about `poc mcp` started on its own. When `poc serve` runs on the data directory, the hires belong to the
 service: closing or restarting the MCP session does not touch them, and the service resumes unfinished tasks when it
-starts again.
+starts again after a clean stop (after a crash, see "Recovery after a crash" above).
 
 On its own, the MCP server keeps its list of hires in memory and does not resume them when it starts again. After a restart
 (or a crash) `task_status`, `get_result` and `audit_task` answer `unknown_task` for hires started before it, and a hire

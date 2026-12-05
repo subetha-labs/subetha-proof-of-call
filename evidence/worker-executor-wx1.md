@@ -1,5 +1,7 @@
 # WX-1 — Router attestation across parties: **PASS**
 
+Record kind: experiment or gate (no run of worker-executor mode)
+
 Gate of `specs/worker-executor-requirements.md` section 7; procedure of `specs/worker-executor-design.md`
 section 15 (revision 3). Synthetic: fixture provider, fixture CA (`lab-fixture-ca`), loopback only, no funds.
 

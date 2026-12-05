@@ -1243,7 +1243,7 @@ available only after WZ2.
 | WR2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 7 | APPROVE | See "From WR2" below. Order with CZ1 / CZ3: WR2 first (CZ not started). Full suite on the integrated tree: 2799 passed, 1 skipped. Ownership extended by the coordinator to `ledger.ts` (two optional members), `router.ts` (quote binding on the timed path) and eight lines of the C2 resume test |
 | WR3 | | | | | order with CZ2: |
 | WT1 | | | | | order with CZ1 / CZ3: |
-| WD1 | | | | | |
+| WD1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WD1" below. Full suite on the integrated tree: 2962 passed, 1 skipped. Ownership extended to `live/src/guide.ts` (the llms.txt text) and one declaring line in two evidence files; the `WITNESS_NON_CLAIMS` blocker stays open as a follow-up |
 | WE1 | | | | | |
 | WE2 | | | | | WET-16: passed / skipped (no lab) |
 | WX2b | | | | | constants shipped: |
@@ -1715,3 +1715,35 @@ exception for a run-root entry whose name cannot be recorded), listed in 18.7.
   wait for the statement; what the record holds), 8.3 (add `statement_malformed`), 10 row 8 (a bundle refused at
   the answer level ends `no_bundle`), and section 4A of this document (the new reader and defect type).
 - **Not shown:** a real worker or MCP client; WR3's adapter with these answers.
+
+### From WD1 (binding for WT1, WB, the rollout tasks and every later edit of the documents; reviews `specs/reviews/worker-executor-wd1-review{1..4}.md`)
+
+- **Generated regions:** every body-privacy sentence in `README.md`, `docs/**` and `packages/toolkit/README.md`
+  stands between markers and is written by `node scripts/sync-body-privacy-texts.mjs` from the release's
+  `BODY_PRIVACY_STATE`; `--check` compares only. The command takes no state argument. When the state changes
+  (task WB), run the command; do not edit the sentences by hand.
+- **Outside a region** a sentence that names the response, a word of seeing, learning or secrecy, and a party
+  on SubEtha's side fails the check unless it is one of 24 exact sentences about another party (the executor in
+  witness-executor mode, the worker or provider, the requester's own decryption, coincidental wording), each
+  with its reason in the script. An unused entry is reported; a changed sentence is a hit again. The script
+  header lists what the guard does not cover.
+- **Run records (WD-5), a closed rule:** every `evidence/worker-executor-*.md` declares itself with one line,
+  either a run of the mode or an experiment or gate; a run record carries one line naming the body-privacy
+  state at the time of the run and the label of that state; every paragraph, list item or table row that cites
+  a run record carries that run's label; "SubEtha did not see the response" needs a demonstrated-state run, an
+  operator's label and the trust statement in the same paragraph. The exact line texts are in the script and in
+  the test header. WX1 and WX2a are declared gates.
+- **Status in the documents:** worker-executor is "being built": what exists and what does not, no deployment, no
+  toolkit; recovery after a crash is not unattended. No stage line was added for this mode (stage lines are task
+  S's).
+- **Release blockers:** the llms.txt text is fixed and covered by D1's body-privacy test. **Still open:**
+  `WITNESS_NON_CLAIMS` in `packages/protocol/src/types.ts` (D1's test still names it). Decision: a small
+  follow-up moves the state constant and the sentence function into a leaf module that both
+  `execution-grant.ts` and `types.ts` import (no import of `execution-grant.ts` from `types.ts`), builds the line
+  from it, proves each protocol entry point loads first in a fresh process, and removes D1's entry. No saved
+  verdict is rejected by that change (the exact non-claims comparison applies only to the two newer modes);
+  already verified witness verdicts keep their historical wording.
+- **Open, small (D1's file):** D1's scanner leaves one underscore of strong emphasis written with two
+  underscores; the generator's copy of the rule is fixed.
+- **Not shown by WD1:** the documents rendered on GitHub; the demonstrated and contrary states in the repository
+  (generated only in scratch copies).

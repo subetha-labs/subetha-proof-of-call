@@ -1,5 +1,7 @@
 # WX-2a — timing against the credential's minimum lifetime, conservative harness: **PASS (condition C)**
 
+Record kind: experiment or gate (no run of worker-executor mode)
+
 Gate of `specs/worker-executor-requirements.md` section 7 (WX-2, first part); procedure of
 `specs/worker-executor-design.md` section 15, revision 3 ("WX-2a: the harness"). **The front, the registration
 and the worker service are stand-ins** written in the test file; the Router, its facts listener, the Verifier, the

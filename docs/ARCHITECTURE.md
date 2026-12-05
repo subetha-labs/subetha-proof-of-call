@@ -12,7 +12,8 @@ the hackathon) or **[planned]** (described, not built yet). The marks are update
 > - "Authority" and "Evidence" hold for both; "Where the call runs" lists every entry point with its flow.
 > - The witness flow has two execution modes: **witness-executor** (above; the only mode the public witness runs) and
 >   **requester-executor** (the requester's own machine runs the session and the proof; built, not enabled), described
->   in "Requester-executor mode".
+>   in "Requester-executor mode". A third, **worker-executor** (the hired worker's own host runs them), is being
+>   built and is not deployed: "Worker-executor mode".
 
 ## Witness topology (the main flow since 2026-12-04) **[new]**
 
@@ -55,12 +56,13 @@ executor's sha256, the catalogue, the limits, the retention and the disclosures.
 | Requester R | Funding key, per-order decryption secret, mandate, ledger, hire records | Task, approved request, its own decrypted response, worker answer | — (it is the party the record is for) |
 | SubEtha Router | Its outbound payment key and balance, purchase state | Quotes and payment metadata | Issuing one credential per paid quote; attesting the bundle |
 | SubEtha executor | One upstream payment credential per call, TLS client state | **The full request and response in plaintext** | Running the session it was asked for, once; removing plaintext afterwards (operational, not cryptographic) |
-| SubEtha Verifier | Its view of the session | The full GET request **including its payment header**, the status line and receipt header. Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated (in this flow the executor sees the response anyway) | Witnessing that this session, with this credential, reached the named API and got 200 |
+| SubEtha Verifier | Its view of the session | The full GET request **including its payment header**, the status line and receipt header. <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence --> In this flow the executor sees the response anyway | Witnessing that this session, with this credential, reached the named API and got 200 |
 | SubEtha network path (proxy mode) | — | Encrypted traffic to the provider | Not being an attacker colluding against the session |
 | Worker W | Its identity key, a per-task secret, a model credential if it uses a model | The task, the permitted API names, the verified responses R chooses to return | Nothing: its answer is untrusted text; only its signatures are checked |
 | Provider | TLS server keys | Request, payment credential, response | Its own answer |
 
-R's keys never leave R; W receives none of R's keys, no payment credential and no Verifier address. SubEtha runs the witness and the demonstration worker, and on `/hire` also the sponsored requester;
+R's keys never leave R; W receives none of R's keys, no payment credential and no Verifier address (in this mode and
+in requester-executor mode; in worker-executor mode W receives the payment credential of each call it runs). SubEtha runs the witness and the demonstration worker, and on `/hire` also the sponsored requester;
 this common operator is disclosed on `/hire` and in the README.
 
 Limits of this topology, in short: the record is a statement to a requester who trusts SubEtha as the witness (and, in
@@ -112,8 +114,8 @@ R (toolkit)                         witness host S                              
 
 Who sees what changes only for the executor's cells: no executor runs on S for the call. The Verifier still sees the
 request with the payment header SubEtha's Router issued, the status line and the receipt header, and the request with
-that header stays on the witness host. Whether SubEtha's Verifier or front can obtain the response body has not been
-demonstrated. Afterwards R supplies the response to the worker; whoever operates the worker or the provider learns it.
+that header stays on the witness host. <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence -->
+Afterwards R supplies the response to the worker; whoever operates the worker or the provider learns it.
 The provider still sees SubEtha's address. A dropped session is never repeated: the call is then paid and not
 verified, and nothing is refunded. `/hire` stays in witness-executor mode: there SubEtha is the requester and operates
 the demonstration workers, so the other mode would hide nothing.
@@ -128,6 +130,53 @@ Requirements, design and tasks: [specs/requester-executor-requirements.md](../sp
 [specs/requester-executor-design.md](../specs/requester-executor-design.md),
 [specs/requester-executor-tasks.md](../specs/requester-executor-tasks.md).
 
+## Worker-executor mode **[new]** (being built; not deployed)
+
+In this mode the hired worker W runs the TLS session and the proof **on its own host** with the published `delivery`
+binary; SubEtha's executor is not used and R's machine does not run the call. R buys the call exactly as in the other
+modes, then, for that one purchase, registers with the witness an **execution grant** (signed by the purchase's
+payer, naming the purchase, the key W's ENS name resolved to at hire, and an expiry) and hands W the final order and
+the grant. W attaches to the purchase's Verifier through the Verifier front, authenticated by the registered grant and
+its own signature, makes the call, proves it and returns the bundle with a signed statement naming it. R verifies the
+Router's attestation, the proof and the decryption with its own key before it treats the call as verified.
+
+What exists (each part reviewed and passing automated tests on doubles and local processes, not on any host): the
+protocol module (`packages/protocol/src/execution-grant.ts`); the witness's grant registration, grantee attach,
+stages and published limits; the worker service's execution store, tools and runner, with its start-up
+reconciliation (an entry it cannot settle waits for an operator command); the requester's
+transport, planning, verification, attribution and audit. Not done: the hire flow, the toolkit option, the
+integration tests, the body-privacy experiment WX-4, any deployment; no worker host exists. The witness switch is
+`WITNESS_WORKER_EXECUTOR` (`0`, `restricted`, `1`); `1`, the public stage, refuses to start while the body-privacy
+state is not "demonstrated", so today only `0` and `restricted` are possible.
+
+| Data, per call | witness-executor | requester-executor | worker-executor |
+|---|---|---|---|
+| Request line, `Host`, payment header | R, Router, executor, Verifier, provider | R, Router, Verifier (the front relays), provider | R, **W**, Router, Verifier (the front relays), provider |
+| Status line, receipt header | R, executor, Verifier, provider | R, Verifier, provider | **W**, R (from the bundle), Verifier, provider |
+| Response in plaintext, during the call | R, executor, provider | R, provider | **W** (and whoever operates it, and its model provider if the model is given it), provider; R only once it decrypts the bundle |
+| Response after the call | R; W once R supplies it | the same | W already has it; R by decrypting. SubEtha learns it if it operates W or the provider |
+| Bundle | the executor produces it | R produces it | **W produces it; W can withhold it** |
+| Who connects to the witness for the session | — (same host) | R | **W** (the witness sees W's network address; R's for the registration) |
+
+For body privacy this mode is in the same state as requester-executor mode:
+<!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence -->
+For each purchase of this mode the witness also records which key's signed request it authenticated under the grant
+and connected to the Verifier; the proof itself does not identify the worker. A verified call is **worker attributed**
+only when the grant, that session record and the worker's statement all agree; otherwise it is recorded as "verified;
+worker not attributed" with the missing evidence. A call the worker fails to make, makes outside the verified session
+or does not prove is paid and not verified, costs at most its price and is not refunded; a session is never repeated.
+
+What R shows before signing in this mode includes the line (generated for the release's state):
+"<!-- body-privacy:worker-executor-disclosure -->The worker you hired runs the TLS session and the proof on its own host. SubEtha's executor is not used and this machine does not run the call. SubEtha's Verifier sees the request (request line, Host and the payment header), the status line and the receipt header. Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:worker-executor-disclosure -->"
+The witness's published description of the mode (`disclosures.workerExecutor`; published by a witness running this
+code, not by the public witness today): "<!-- body-privacy:witness-disclosure -->In worker-executor mode the hired worker runs the TLS client and the proof on its own host under a grant the requester registered here. For each purchase this witness records which key's request it authenticated under the grant and connected to the Verifier. The request, including the payment header this witness's Router issued, is visible to the witness. Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated. Whoever operates the worker sees the response.<!-- /body-privacy:witness-disclosure -->"
+For comparison, its description of requester-executor mode (`disclosures.requesterExecutor`):
+"<!-- body-privacy:requester-executor-disclosure -->In requester-executor mode the requester runs the TLS client and the proof on its own machine, and the executor on the witness host is not used. The witness relays the session between the requester and its Verifier. Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated. The request, including the payment header the witness Router issued, the status line and the receipt header are visible to the witness, and the request remains on the witness host. The requester later supplies response data to its worker; the witness operator learns that data if it operates that worker or the Provider.<!-- /body-privacy:requester-executor-disclosure -->"
+
+Requirements, design and tasks: [specs/worker-executor-requirements.md](../specs/worker-executor-requirements.md),
+[specs/worker-executor-design.md](../specs/worker-executor-design.md),
+[specs/worker-executor-tasks.md](../specs/worker-executor-tasks.md).
+
 ## Roles
 
 | Role | What it does | Holds |
@@ -139,7 +188,7 @@ Requirements, design and tasks: [specs/requester-executor-requirements.md](../sp
 | **SubEtha Coordinator** | For zUSDC payments: prepares a receiving address per order, binds the order to the buyer's signed authorization, confirms the payment from the mined receipt. Sends no transaction. | The provider's POS key. |
 | **Settle facilitator** (x402 sense) | Broadcasts the buyer's signed authorization and pays the gas. | A broadcaster key. |
 | **Upstream provider** | A paid API that accepts x402. Sees a normal x402 payment from the Router's address and a request from B's network address. | — |
-| **zkTLS Verifier** (run by the Router) | Takes part in, or relays, the TLS session between B and the provider, and records what was publicly revealed: host, path, method, the payment header it issued, status line and receipt header. Whether it can obtain the response body has not been demonstrated. | Its view of the session. |
+| **zkTLS Verifier** (run by the Router) | Takes part in, or relays, the TLS session between B and the provider, and records what was publicly revealed: host, path, method, the payment header it issued, status line and receipt header. <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence --> | Its view of the session. |
 
 ## Money
 
@@ -201,6 +250,7 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
 | Public demo, `/mcp` (your agent as the worker) | The visitor's model, remotely | A worker process on the demo host, on the agent's behalf |
 | Witness flow: toolkit `poc` or `/hire` (requester and worker anywhere) | The worker's model, remotely, by naming a permitted API | SubEtha's executor on the witness host, for the requester's purchase **[new]** |
 | Witness flow, requester-executor mode: toolkit `poc` built from this repository (not enabled on the public witness) | The worker's model, remotely, by naming a permitted API | The requester's own machine, through the Verifier front on the witness host **[new]** |
+| Witness flow, worker-executor mode (being built; not deployed, in no toolkit) | The worker's model, remotely, by naming a permitted API | The hired worker's own host, through the Verifier front on the witness host, under the requester's grant **[new]** |
 
 The Verifier listens on loopback, so in the local flow and in witness-executor mode a verifiable call runs on the
 Verifier's host. **[exists]** constraint. Witness-executor mode keeps it and runs every call on SubEtha's executor

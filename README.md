@@ -25,14 +25,15 @@ Words used below:
   signed x402 payment) that the API accepts, paid from the Router's own balance.
 - **Executor**: the program on SubEtha's server that makes the TLS call to the API with that credential.
 - **Verifier**: a second SubEtha program that takes part in that TLS session and attests which API was called, with
-  which credential, and that it answered 200. Whether SubEtha's Verifier or front can obtain the response body has
-  not been demonstrated. The technique is zkTLS.
+  which credential, and that it answered 200. <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence -->
+  The technique is zkTLS.
 - **Witness**: the Router, the executor and the Verifier together, all run by SubEtha.
 - **Execution mode**: who runs the TLS session and the proof of a paid call. **witness-executor**: SubEtha's
   executor on the witness host (the only mode the public witness runs, and the mode of `/hire`).
   **requester-executor**: the requester's own machine, through a relay on the witness host to the Verifier (the
   Verifier "front"); built in this repository, not enabled on the public witness and not in a released toolkit
-  ([stages](#status-of-each-piece)).
+  ([stages](#status-of-each-piece)). **worker-executor**: the hired worker's own host; being built in this
+  repository, not deployed and in no toolkit ([its section](#worker-executor-mode-being-built)).
 - **Continuity track**: ETHGlobal's track for projects that build on earlier, disclosed work.
 
 ## Three ways in
@@ -82,7 +83,9 @@ mode": S connects to the API and relays the encrypted traffic, so S's network pa
 returns an encrypted proof bundle; R verifies the proof, decrypts its own copy,
 hands W the verified response, and finally checks W's signed answer and each value it quotes. **W never receives R's
 funding or decryption keys, a payment credential or a Verifier address; W's own
-account of what it did is not an input to R's record.**
+account of what it did is not an input to R's record.** (This is witness-executor mode, and holds for
+requester-executor mode too. In worker-executor mode, which is being built, W receives the single-use payment
+credential of each call it runs: [Worker-executor mode](#worker-executor-mode-being-built).)
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); requirements, design and tasks in
 [specs/witness-requirements.md](specs/witness-requirements.md), [specs/witness-design.md](specs/witness-design.md),
@@ -91,7 +94,11 @@ runs the session and the proof (built; not enabled on the public witness): [docs
 section "Requester-executor mode" and
 [specs/requester-executor-requirements.md](specs/requester-executor-requirements.md),
 [specs/requester-executor-design.md](specs/requester-executor-design.md),
-[specs/requester-executor-tasks.md](specs/requester-executor-tasks.md).
+[specs/requester-executor-tasks.md](specs/requester-executor-tasks.md). The worker-executor mode (being built; not
+deployed): [its section below](#worker-executor-mode-being-built), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+section "Worker-executor mode" and [specs/worker-executor-requirements.md](specs/worker-executor-requirements.md),
+[specs/worker-executor-design.md](specs/worker-executor-design.md),
+[specs/worker-executor-tasks.md](specs/worker-executor-tasks.md).
 
 ### Sub-workers (variant D)
 
@@ -118,6 +125,12 @@ section "Requester-executor mode" and
   your requester verified back a claim, including the worker's claims that cite a sub-worker's call.
 - Limits: new paid calls stop when `poc serve` stops (the machine must stay on); the budget does not protect against
   compromise of its funding key; workers can spend an authorized budget on useless calls or sub-hires.
+- Recovery after a crash is not unattended. A `poc serve` stopped with SIGTERM or SIGINT resumes its unfinished
+  tasks when it starts again; one that is killed or crashes can leave lock files behind, and then the next start
+  refuses the data directory, or marks the affected tasks failed instead of resuming them, until a person removes
+  those files. A call already paid can meanwhile pass its deadlines and end paid and not verified. Taking over the
+  locks of a dead process is specified ([specs/requester-crash-recovery.md](specs/requester-crash-recovery.md)) and
+  not yet in place.
 - Future work, not built:
   - Worker-generated per-order keys with a sealed envelope to the requester, so a worker can read its own results.
   - ERC-7710 delegation, so a spending authority can be delegated on chain instead of every payment being signed by `poc serve`.
@@ -129,9 +142,10 @@ claims that cite sub-worker calls. Spec: [specs/delegated-d.md](specs/delegated-
 
 ## What this does and does not prove
 
-This is the one place the claims are stated in full; everything else links here. The points hold in both execution
-modes unless a point names one; every recorded run so far, and everything the public witness and `/hire` run today,
-is witness-executor mode. To a requester **who trusts SubEtha's witness**, the record proves:
+This is the one place the claims are stated in full; everything else links here. The points hold in the two
+execution modes this section covers, witness-executor and requester-executor, unless a point names one; every
+recorded run so far, and everything the public witness and `/hire` run today, is witness-executor mode. The third
+mode, worker-executor, is being built and has its own section below. To a requester **who trusts SubEtha's witness**, the record proves:
 
 - **A verified call**: the mandated API (host, path, method) was called with the upstream payment credential issued for
   this purchase, in a TLS session its Verifier witnessed and that SubEtha's executor ran (witness-executor) or the
@@ -154,11 +168,14 @@ It does **not** prove:
     request and response in plaintext**. The requester decrypting its own copy hides nothing from SubEtha. Removing
     plaintext after each run is an operational control.
   - **requester-executor** (built; not enabled on the public witness): the requester runs the TLS session and the
-    proof on its own machine and SubEtha's executor is not used. Whether SubEtha's Verifier or front can obtain the
-    response body has not been demonstrated. SubEtha also learns the network address the requester connects from.
+    proof on its own machine and SubEtha's executor is not used.
+    <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence -->
+    SubEtha also learns the network address the requester connects from.
     Afterwards the requester supplies the response to the worker it hired; whoever operates that worker or the
     provider learns it, and that is SubEtha when SubEtha operates either (it operates the demonstration workers). The
     claim still trusts SubEtha and its network path to the provider.
+  - **worker-executor** (being built; not deployed): the hired worker reads the response; see
+    [its section](#worker-executor-mode-being-built).
 - **A repeatable session (requester-executor)**: a purchase allows one session. If the connection to SubEtha's
   Verifier drops, the requester's machine stops, or a very slow link (around 1 Mbit/s or below) outlasts the payment
   credential after the session was requested, the call is paid, not verified and not refunded. A machine whose
@@ -198,6 +215,57 @@ Where the same points travel: `/hire` prints them as `disclosures`; the toolkit 
 each verdict carries `nonClaims` (witness calls add the witness points, hire verdicts the ENS signature scope and, on
 `/hire`, the common operator; local-flow verdicts keep their earlier list; the two recorded `/hire` answers predate
 these lines and state the same points in their `disclosures`).
+
+## Worker-executor mode (being built)
+
+The third execution mode: **the worker you hire runs the TLS session and the proof on its own host**, under an
+execution grant the requester registers with the witness. SubEtha's executor is not used and the requester's machine
+does not run the call. The requester still quotes, checks the mandate, reserves, signs and pays exactly as in the
+other modes, and accepts a call only after it has verified the proof and decrypted the response itself.
+
+**Where it stands.** Built in this repository and passing automated tests (on test doubles and local processes): the
+protocol's formats and texts, the witness's grant registration and grantee sessions, the worker service's executor,
+and the requester's transport, verification, attribution and audit. Not done yet: the hire flow and the toolkit
+option for the mode, the integration tests, the body-privacy experiment (WX-4) and any deployment. No worker host runs
+it, the public witness does not run this code, and no toolkit, released or built from this repository, offers the
+mode. A witness running this code can switch the mode on only at `restricted` (for named payers); the public stage
+(`WITNESS_WORKER_EXECUTOR=1`) is refused at start while the body-privacy state below is not "demonstrated".
+
+**Who sees what, as designed** ([requirements](specs/worker-executor-requirements.md), section 2):
+
+- **The worker** receives, for each call it runs, the final order with the single-use payment credential, and reads
+  the response in plaintext before the requester does. Whoever operates the worker, and its model provider if it
+  uses one, can see the response. When SubEtha operates the worker (as it operates the demonstration workers of the
+  other modes), SubEtha sees the response as the worker.
+- **SubEtha's Verifier** sees the request, including the payment header SubEtha's Router issued, the status line and
+  the receipt header, and the request stays on the witness host.
+  <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence -->
+  The provider sees SubEtha's address; the claim trusts SubEtha and its network path to the provider.
+- **The witness records which key attached each session**: for each purchase, which key's signed request it
+  authenticated under the grant and connected to the purchase's Verifier. The proof itself does not identify the
+  worker.
+- **Two results per call.** *Verified*: as in the other modes. *Worker attributed*, only for a verified call: the
+  grant, the witness's session record and the worker's signed statement naming the proof all agree. A verified call
+  without all three is recorded as "verified; worker not attributed" with the missing evidence, and nothing is said
+  about who ran it.
+- **What the worker can do**: fail to make the call, use the credential outside the verified session, or keep the
+  proof. Each such call is paid and not verified, costs at most that call's price, and nothing is refunded; over a
+  task that can add up to the mandate's whole remaining budget. A session is never repeated.
+
+**Texts that follow the body-privacy state.** What may be said about body privacy, in this mode and in
+requester-executor mode, is chosen by one constant of the release (`BODY_PRIVACY_STATE`; today "inconclusive"), set
+only from the recorded result of experiment WX-4. Every such sentence in this README, in `docs/` and in the toolkit README sits in a
+generated region (an HTML comment pair `body-privacy:<id>`) and is written by
+`node scripts/sync-body-privacy-texts.mjs` from the protocol's functions; `--check` only compares. The description of
+the mode that a witness running this code publishes in `GET /v1/witness` (`disclosures.workerExecutor`), as generated:
+"<!-- body-privacy:witness-disclosure -->In worker-executor mode the hired worker runs the TLS client and the proof on its own host under a grant the requester registered here. For each purchase this witness records which key's request it authenticated under the grant and connected to the Verifier. The request, including the payment header this witness's Router issued, is visible to the witness. Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated. Whoever operates the worker sees the response.<!-- /body-privacy:witness-disclosure -->"
+
+**Run labels.** Every cited run of this mode whose worker SubEtha operates will carry this label:
+"<!-- body-privacy:run-label-subetha -->SubEtha operated the worker in this run and therefore saw the response as the worker; the run shows the mechanism, not that SubEtha did not see the response.<!-- /body-privacy:run-label-subetha -->" A run with a worker that someone
+else operates names that operator. Each evidence file of this mode declares whether it records a run or an
+experiment; a run record states the body-privacy state at the time of the run and keeps that state's label, and every
+citation of the run carries the same label. Evidence files are not rewritten when the state changes. No run of this
+mode exists yet (the two experiment records, WX-1 and WX-2a, are not runs).
 
 ## Check it yourself
 
@@ -272,6 +340,7 @@ it from the public `zktls/` source.
 | Independent review | Every step reviewed by a second model; indexed in [specs/reviews/README.md](specs/reviews/README.md) |
 | Sub-workers (variant D: `poc serve`, nested hire, budget tree) | Run on Base Sepolia on 2026-12-04 (UTC): one real nested hire with the sub-worker's call verified; see [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md). Both workers ran deterministic programs in the recorded nested hires (row "Which worker program ran"). A real refusal and a real restart in the middle of a sub-worker hire are covered by tests only. A nested hire also ran on the public `/hire` service (through its API) on 2026-12-05 (UTC): [evidence/witness-hire-nested-20261205T0019Z.md](evidence/witness-hire-nested-20261205T0019Z.md) |
 | Toolkit on npm | `@subetha/proof-of-call` is on npm (first published 2026-12-05 as 0.1.0) with the prebuilt `delivery` packages for macOS arm64 and Linux arm64. Checked on macOS arm64 from the packed form: install, `poc fetch-srs` (real download), `poc setup`, one hire with its call verified, `poc audit` 0 disagreements. Checked on Linux arm64: install, and `poc setup` finding the packaged binary as the pinned build. Not run on Linux arm64: `poc fetch-srs` and a hire |
+| Worker-executor mode (the hired worker runs the session and the proof) | Being built in this repository: the protocol, the witness's grant path, the worker's executor and the requester's verification and audit pass automated tests; the hire flow, the toolkit option and the integration tests are not done. Not deployed; no worker host; in no toolkit. Only a restricted stage is possible while body privacy is not demonstrated ([section](#worker-executor-mode-being-built)) |
 | Not built | Delegated budgets held at the Router, worker-generated keys with a sealed envelope, ERC-7710 delegation, POST with a private body, a Router-signed portable receipt, paying the worker |
 
 Stages of the requester-executor increment ([specs/requester-executor-requirements.md](specs/requester-executor-requirements.md),
