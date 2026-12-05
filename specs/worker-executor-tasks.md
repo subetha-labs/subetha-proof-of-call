@@ -1230,7 +1230,7 @@ available only after WZ2.
 |---|---|---|---|---|---|
 | WX1 | Router `8c7b0fa`; harness sha256 `03c5d655…79bee4` | (evidence file, to be integrated) | | | result: **PASS**, 2026-12-05 |
 | WX2a | the same worktree, harness file and sha256 | (evidence file, to be integrated) | | | result and condition: **PASS, condition C** (RTT 300 ms, 1 Mbit/s); A and B also pass |
-| WP1 | | | | | |
+| WP1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WP1" below. Full suite on the integrated tree: 1596 passed, 1 skipped |
 | WK1 | | | | | |
 | WS3 | | | | | |
 | WX4 | | | | | state: |
@@ -1330,3 +1330,41 @@ or estimate changed):
 | 8 SHOULD | Local acceptance as a real dependency | The gate WL (section 2); WZ1 depends on WL, CZ2, E3 and not on WF3; "recorded" defined in the enabling rule |
 | 9 SHOULD | Critical path; dependencies versus waves | Section 2: 41.5 h along WP1 → WR1 → WR2 → WR3 → WT1 → WE1 → WG (the reviewer's 34 h path plus WT1, now after WR3, and the larger WP1 and WR3); section 1: tasks start by dependency; all files acquired together |
 | Also | F2 → WF4; design 16 versus this document; WS-6; the decisions list | Sections 2 and 3 (F2 before WF4); design 16's first paragraph; section 4 (WS-6: WN1, WN2); this section |
+
+### From WP1 (binding for the tasks named; reviews `specs/reviews/worker-executor-wp1-review{1,2,3}.md`)
+
+Where these differ from section 4A, these win, because they describe the committed code
+(`packages/protocol/src/execution-grant.ts`; read its header decisions 1–14 before writing a consumer).
+
+- **Readers come first.** Grant views and grant errors are read with `parseGrantJson` (16 KiB, duplicate keys
+  refused) before `parseGrantView` / `parseGrantError`; worker answers with `parseWorkerToolJson` (256 KiB,
+  `reserve_execution`) or `parseWorkerExecutionJson` (512 KiB, `execute_call` / `execution_state`) before the
+  object parsers. The object parsers alone cannot see duplicate keys. (WR1, WR3, WS1)
+- **4A additions:** `attributionLine(result)` with `AttributionEvidence = "grant" | "session_record" |
+  "statement"` — the only producer of the WD-3 line (`not verified`, `verified; worker attributed`,
+  `verified; worker not attributed (missing: …)`); `handoverOrderOf(input)` (the committed
+  `canonicalFinalOrder(…, "exact")`; reasons `handover_invalid`, `order_not_canonical`); `acceptanceSha256V2`;
+  `grantBody` / `parseGrantBody` (the registration body is the canonical JSON of the grant, byte for byte, with
+  `content-type: application/json` exactly); `grantViewBody`, `granteeAttachHeaders`, `grantErrorHeaders`,
+  `grantExpiryFresh`, `parseReserveExecutionInput`, `parseExecutionStateInput`, `parseSupplyResultInputV2`, the
+  refusal-code sets. `WORKER_EXECUTOR_THRESHOLDS` also carries `rAttMs` and `rDialMs`.
+- **Worker tools (WK2):** `reservationId` matches `^[A-Za-z0-9_-]{16,64}$`; `retryAfterMs` is required exactly with
+  `no_capacity` (1…360,000) and forbidden otherwise; failure reasons have no colon; the statement reason is
+  `<stage>:<reason>`; `acceptanceSha256V2` for the statement; `taskBodyV1Of` for the model's view;
+  `acceptedTargetOf` + `targetMatchesOrder` for the target check; then `handoverOrderOf`, comparing its `sha256`
+  with the grant's `finalOrderSha256` and writing its `bytes` as the order file. `accept_task` answers the
+  unchanged `{accepted, signer, signature}`; a `sponsored:` requester is refused in this mode.
+- **Witness (WS0, WS1):** `registeredAtMs` is the clock value used for the expiry check and must not exceed the
+  session record's later times (a backward clock makes the view unusable: fail closed, never "no session");
+  purchase-dependent failures on the grantee path answer `GRANT_NOT_REGISTERED_BODY` verbatim; an attach carrying
+  any Router credential header is refused by `classifyGrantRequest`; the 101 uses the existing nonce header.
+- **Requester (WR1, WR2):** R sends W `canonicalFinalOrder(file, "lab").bytes` in base64, never the file's bytes; a
+  grantee claim's `grantSha256` / `attachedBy` are not checked against the registration by the parser —
+  attribution compares them; R rebuilds `acceptanceTextV2` per acceptable published pin and never trusts a
+  returned commitment; the thresholds are literal-typed (tests injecting other numbers widen the type on their
+  side).
+- **Texts (WD1):** the operator's name in a run label is quoted and escaped; no alias exists for the region id
+  `requester-executor-disclosure` (WR2/WD1 resolve the mapping).
+- **Not shown by WP1:** no production signature verification lives in the protocol package; the worker's own
+  response path and the client's pinned limit (WK2, WR3); downstream use of any of this.
+
