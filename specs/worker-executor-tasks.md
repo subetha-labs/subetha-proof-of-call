@@ -1238,7 +1238,7 @@ available only after WZ2.
 | WS0 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WS0" below. The last fix (data directory resolved with realpath) was made by an Opus writer and confirmed in round 4 |
 | WR1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WR1" below |
 | WS1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WS1" below |
-| WS2 | | | | | |
+| WS2 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WS2" below |
 | WK3 | | | | | |
 | WR2 | | | | | order with CZ1 / CZ3: |
 | WR3 | | | | | order with CZ2: |
@@ -1561,4 +1561,28 @@ Where these differ from the design or section 4A, these win (`witness/src/gatewa
   `releaseGranteeSession` failure leaves the grantee-key counter occupied (the test shows shared capacity returned
   only). **Known flaky, pre-existing:** `tests/witness/verifier-front.test.ts` "fromVerifier: one large TCP write
   against a peer that does not read" failed once in six runs (kernel socket buffering); to be stabilised.
+
+### From WS2 (binding for WT1, WD1, WE1 and the rollout; reviews `specs/reviews/worker-executor-ws2-review{1,2}.md`)
+
+- **`WITNESS_WORKER_EXECUTOR`:** `0` (also unset or empty), `restricted`, `1`. An invalid value makes the whole
+  witness refuse to start (fixed message, as for the sibling variable). **`1` refuses to start while
+  `BODY_PRIVACY_STATE` is not "demonstrated"** (WO-2 / WM-7): today only `0` and `restricted` are possible. The
+  allow-list (`WITNESS_REQUESTER_EXECUTOR_PAYERS`), the pause file and the restricted profiles are shared by both
+  modes. A broken grant store stops nothing: the mode is off and not offered, the other mode runs.
+- **Description:** `verifierGrants` (design 5.4's shape) and `disclosures.workerExecutor` at every stage;
+  `"worker-executor"` in `modes` at stage `1`, in `modesRestricted` / `restricted.modes` at `restricted`; the mode is
+  published by its EFFECTIVE state (not before recovery, not with an unusable grant store, not while stopping, not
+  under withdraw or pause). The drain read's JSON is unchanged and its `stage` is the requester-executor stage
+  (runbook follow-up: say so).
+- **WD-7 applied to the sibling mode:** `disclosures.requesterExecutor` now comes from
+  `requesterExecutorWitnessDisclosure(state)` in `witness/src/gateway.ts`; today (inconclusive) its third sentence
+  is "Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated." WD1 may move
+  the function into the protocol module.
+- **DEPLOYMENT ORDER (binding for WT1 and the rollout tasks):** the committed toolkit's `parseModeAdvertisement`
+  reads `"worker-executor"` in `modes` or `restricted.modes` as malformed (`modes_malformed` /
+  `restricted_malformed`), which makes the requester-executor capability unavailable to it. **WT1 widens the
+  reader; the widened toolkit is released and clients updated BEFORE any non-zero worker stage is deployed.** The
+  witness keeps truthful advertising. `tests/witness/grant-stages.test.ts` asserts today's incompatibility on
+  purpose; WT1 updates those rows.
+- **Not shown by WS2:** Linux; Caddy; a real process restart (restarts are a new gateway on the same directories).
 

@@ -71,10 +71,17 @@ import {
   type VerifierSessionView,
 } from "../../packages/protocol/src/verifier-session.js";
 import {
+  BODY_PRIVACY_STATE,
+  bodyPrivacySentence,
   decodeGranteeRequest,
   GRANT_ERRORS,
+  GRANT_PATH,
+  GRANT_UPGRADE_TOKEN,
   GRANT_VIEW_VERSION,
   grantExpiryFresh,
+  MAX_GRANT_AHEAD_MS,
+  witnessDisclosureWorkerExecutor,
+  type BodyPrivacyState,
   granteeSessionText,
   grantSha256,
   grantTextOf,
@@ -144,6 +151,13 @@ export const MAX_SESSION_RETAINED_BYTES = 256 * 1024;
 
 /** The stage of the requester-executor mode (design 7; `WITNESS_REQUESTER_EXECUTOR` = `0` / `restricted` / `1`). */
 export type RequesterExecutorStage = "off" | "restricted" | "on";
+
+/**
+ * The stage of the worker-executor mode (worker-executor design 5.5; `WITNESS_WORKER_EXECUTOR` = `0` / `restricted` /
+ * `1`). The same three stages with the same meaning as the requester-executor mode's, for NEW registrations and NEW
+ * grantee attaches; the ONE allow-list and the ONE pause file are shared with that mode.
+ */
+export type WorkerExecutorStage = RequesterExecutorStage;
 
 /**
  * What the pause file says right now (`WITNESS_SESSION_PAUSE_FILE`): `none` = no file; `withdraw` = the description
@@ -287,12 +301,15 @@ export interface GatewayConfig {
   /** `WITNESS_SESSION_PAUSE_FILE`: the pause file of session admission (see `readSessionPause`). Default: none. */
   readonly sessionPauseFile?: string;
   /**
-   * The worker-executor mode (specs/worker-executor-design.md 5): whether NEW grant registrations and NEW grantee
-   * attaches are admitted. Default `false`: both answer `503 mode_off` (a registration after its owner was
-   * authenticated, a grantee attach after the grantee was). Registrations on record are read at every value. The
-   * stages of design 5.5 (`restricted`, the description) are added on top of this seam by task WS2.
+   * `WITNESS_WORKER_EXECUTOR`: the stage of the worker-executor mode (specs/worker-executor-design.md 5.5) for NEW
+   * grant registrations and NEW grantee attaches. Default `off`: both answer `503 mode_off` (a registration after its
+   * owner was authenticated, a grantee attach after the grantee was). `restricted`: only for a purchase whose PAYER
+   * (from the Router's facts) is on `requesterExecutorPayers` — the one allow-list — checked after authentication;
+   * published under `modesRestricted`. `on`: published under `modes`. Registrations on record, their retrieval and
+   * the grant view are served at every stage. (`true` / `false` are accepted as `on` / `off`.) The gateway does not
+   * check the body-privacy state: the public stage's condition on it is `main.ts`'s, at start.
    */
-  readonly workerExecutor?: boolean;
+  readonly workerExecutor?: WorkerExecutorStage | boolean;
 }
 
 export interface GatewayDeps {
@@ -342,6 +359,11 @@ export interface GatewayDeps {
   readonly grantStoreUnavailable?: boolean;
   /** Test seam: a LOWER bound on the owners' credentials kept in memory, 1 to `MAX_GRANT_CREDENTIALS` (the default). */
   readonly grantCredentialsMax?: number;
+  /**
+   * Test seam: the body-privacy state the description's texts are worded for (WD-7). Default and production value:
+   * the release's `BODY_PRIVACY_STATE`; `main.ts` never sets it.
+   */
+  readonly bodyPrivacyState?: BodyPrivacyState;
 }
 
 export interface Answer {
@@ -489,6 +511,13 @@ function stageOf(value: RequesterExecutorStage | boolean | undefined): Requester
   throw new Error("the requester-executor stage must be off, restricted or on");
 }
 
+function workerStageOf(value: WorkerExecutorStage | boolean | undefined): WorkerExecutorStage {
+  if (value === true || value === "on") return "on";
+  if (value === "restricted") return "restricted";
+  if (value === false || value === undefined || value === "off") return "off";
+  throw new Error("the worker-executor stage must be off, restricted or on");
+}
+
 function bump(counts: Map<string, number>, key: string, by: 1 | -1): void {
   const next = (counts.get(key) ?? 0) + by;
   if (next <= 0) counts.delete(key);
@@ -573,13 +602,21 @@ export const DISCLOSURES = Object.freeze({
 });
 
 /**
- * The disclosures of the requester-executor mode (requester-executor design 8.3, verbatim). Published in the
- * description's `disclosures` at every stage, `off` included: a session admitted before a switch-off is still
- * running under them.
+ * `disclosures.requesterExecutor` (requester-executor design 8.3), with its body-privacy sentence conditional on the
+ * body-privacy state (worker-executor requirement WD-7, design 11): the third sentence is `bodyPrivacySentence(state)`
+ * of the protocol module, never typed here. Every other sentence is design 8.3's, verbatim.
+ */
+export function requesterExecutorWitnessDisclosure(state: BodyPrivacyState = BODY_PRIVACY_STATE): string {
+  return `In requester-executor mode the requester runs the TLS client and the proof on its own machine, and the executor on the witness host is not used. The witness relays the session between the requester and its Verifier. ${bodyPrivacySentence(state)} The request, including the payment header the witness Router issued, the status line and the receipt header are visible to the witness, and the request remains on the witness host. The requester later supplies response data to its worker; the witness operator learns that data if it operates that worker or the Provider.`;
+}
+
+/**
+ * The disclosures of the requester-executor mode (requester-executor design 8.3), for the release's body-privacy
+ * state. Published in the description's `disclosures` at every stage, `off` included: a session admitted before a
+ * switch-off is still running under them.
  */
 export const SESSION_DISCLOSURES = Object.freeze({
-  requesterExecutor:
-    "In requester-executor mode the requester runs the TLS client and the proof on its own machine, and the executor on the witness host is not used. The witness relays the session between the requester and its Verifier. The execution protocol does not disclose the response body to the Verifier or the front. The request, including the payment header the witness Router issued, the status line and the receipt header are visible to the witness, and the request remains on the witness host. The requester later supplies response data to its worker; the witness operator learns that data if it operates that worker or the Provider.",
+  requesterExecutor: requesterExecutorWitnessDisclosure(BODY_PRIVACY_STATE),
   sessionOnce: "A purchase's Verifier accepts one session. A dropped or interrupted session is not repeated; the call is then not verified and nothing is refunded.",
 });
 
@@ -634,7 +671,10 @@ export class WitnessGateway {
   /** The registration store; `undefined` when the default one could not be opened (every grant path then fails closed). */
   readonly #grants: GrantStore | undefined;
   readonly #grantLimits: GrantLimits;
-  readonly #workerExecutor: boolean;
+  /** The worker-executor stage in force (design 5.5); the pause file does not change it. */
+  #workerStage: WorkerExecutorStage;
+  /** The body-privacy state the description is worded for (the release's constant; a test seam). */
+  readonly #bodyPrivacy: BodyPrivacyState;
   /** Set when the registrations on disk could not be taken into account at start: the mode is off for this process. */
   #grantTrouble: string | undefined;
   /**
@@ -682,9 +722,11 @@ export class WitnessGateway {
     this.#postLimiter = new SlidingLimiter(rate.postsPerMinute, 60_000);
     this.#getLimiter = new SlidingLimiter(rate.getsPerMinute, 60_000);
     this.#slots = new SlotBook((ticket) => deps.scheduler.release(ticket));
-    const workerExecutor = deps.config.workerExecutor;
-    if (workerExecutor !== undefined && typeof workerExecutor !== "boolean") throw new Error("the worker-executor switch must be a boolean");
-    this.#workerExecutor = workerExecutor === true;
+    this.#workerStage = workerStageOf(deps.config.workerExecutor);
+    const bodyPrivacy = deps.bodyPrivacyState ?? BODY_PRIVACY_STATE;
+    // Throws for anything that is not one of the three states: no text is published from an unknown one.
+    bodyPrivacySentence(bodyPrivacy);
+    this.#bodyPrivacy = bodyPrivacy;
     this.#grantLimits = deps.grantLimits ?? new GrantLimits(GRANT_LIMITS_V1, this.#now);
     const credentialsMax = deps.grantCredentialsMax ?? MAX_GRANT_CREDENTIALS;
     if (!Number.isSafeInteger(credentialsMax) || credentialsMax < 1 || credentialsMax > MAX_GRANT_CREDENTIALS) throw new Error("the grant credential bound must be 1 to its maximum");
@@ -1690,10 +1732,57 @@ export class WitnessGateway {
 
   /**
    * Whether NEW registrations and NEW grantee attaches can be admitted at all (design 5.1 step 6, 5.3 step G6): the
-   * switch is on, the registration store is usable, recovery is done, nothing is wrong.
+   * stage is `restricted` or `on`, the gateway is not stopping, the registration store is usable, recovery is done,
+   * nothing is wrong. At `restricted` a registration or attach still needs its payer on the allow-list. This is the
+   * EFFECTIVE state `describe()` publishes: the mode is offered only while this is true (and no pause file is in place).
    */
   get workerExecutorOn(): boolean {
-    return this.#workerExecutor && !this.#grantStopping && this.#grants !== undefined && this.#grantTrouble === undefined && this.#ready && this.#fatalReason === undefined && this.#trouble === undefined;
+    return this.#workerStage !== "off" && !this.#grantStopping && this.#grants !== undefined && this.#grantTrouble === undefined && this.#ready && this.#fatalReason === undefined && this.#trouble === undefined;
+  }
+
+  /** The worker-executor stage in force (the pause file does not change it). */
+  get workerExecutorStage(): WorkerExecutorStage {
+    return this.#workerStage;
+  }
+
+  /**
+   * The worker-executor stage, changed in a running process (tests; the deployment's switch is the environment
+   * variable, read at start, and, for a running service, the pause file). Attached grantee sessions finish;
+   * registrations, their retrieval and the grant view are kept. `true` / `false` are `on` / `off`.
+   */
+  setWorkerExecutor(stage: WorkerExecutorStage | boolean): void {
+    this.#workerStage = workerStageOf(stage);
+  }
+
+  /**
+   * Restricted acceptance of the worker-executor mode (design 5.5, WF-7, WDD-9), on the PAYER the Router's facts name:
+   * a NEW registration or grantee attach needs that payer on the one allow-list when the stage is `restricted` OR the
+   * purchase's profile is a restricted one. An additional condition, applied after authentication and after the
+   * existing-record checks; never to a retrieval, a view or a stream already admitted. The grantee needs no listing.
+   */
+  #grantMembershipMissing(payer: string, profileId: string): boolean {
+    return (this.#workerStage === "restricted" || this.#restrictedProfiles.includes(profileId)) && !this.#payers.includes(payer);
+  }
+
+  /**
+   * The published limits of the worker-executor mode (design 5.4: `verifierGrants`), built from the objects the
+   * checks read — the grant limits' `published()` (the per-payer and per-grantee-key values every charge reads) and
+   * `#sessionLimits()` (the pools shared with payer attaches: the per-address and per-principal rates, the session
+   * units per payer, per address and in total) — and the protocol's path, token and grant horizon. One source.
+   */
+  #grantLimitsPublished() {
+    const sessions = this.#sessionLimits();
+    const grants = this.#grantLimits.published();
+    return {
+      registerPath: GRANT_PATH,
+      sessionPath: `${GRANT_PATH}/{paymentId}/session`,
+      upgrade: GRANT_UPGRADE_TOKEN,
+      grantMaxAheadMs: MAX_GRANT_AHEAD_MS,
+      registrationsPerMinute: { perAddress: sessions.attachesPerMinute.perAddress, perPrincipal: sessions.attachesPerMinute.perPrincipal, perPayer: grants.registrationsPerMinute.perPayer, perGranteeKey: grants.registrationsPerMinute.perGranteeKey },
+      openRegistrations: { perPayer: grants.openRegistrations.perPayer, perGranteeKey: grants.openRegistrations.perGranteeKey },
+      attachesPerMinute: { perAddress: sessions.attachesPerMinute.perAddress, perGranteeKey: grants.attachesPerMinute.perGranteeKey },
+      concurrent: { perGranteeKey: grants.concurrent.perGranteeKey, perPayer: sessions.concurrent.perPayer, perAddress: sessions.concurrent.perAddress, total: sessions.concurrent.total },
+    };
   }
 
   /**
@@ -2051,8 +2140,9 @@ export class WitnessGateway {
     // The recovery was awaited: a shutdown that began meanwhile ends this creation here.
     if (this.#grantStopping) return this.#refuseGrant("mode_off");
     if (signer !== payer) return this.#refuseGrant("payer_mismatch");
-    // 6 (membership). A restricted profile: a NEW registration only for a payer on the one allow-list.
-    if (this.#restrictedProfiles.includes(facts.profileId) && !this.#payers.includes(payer)) return this.#refuseGrant("mode_off");
+    // 6 (membership). The stage `restricted` or a restricted profile: a NEW registration only for a payer on the one
+    //    allow-list — the payer established by the trusted facts and the verified signature (design 5.5, WF-7).
+    if (this.#grantMembershipMissing(payer, facts.profileId)) return this.#refuseGrant("mode_off");
     // 10. The final order from S's own purchase state, compared by digest; fail closed when unavailable.
     const order = this.#finalOrderOf(facts);
     if (order === undefined) return this.#refuseGrant("final_order_unavailable");
@@ -2317,8 +2407,9 @@ export class WitnessGateway {
       return terminal("final_order_unavailable");
     }
     if (payer !== registration.payer) return terminal("final_order_unavailable");
-    // Restricted membership: an ADDITIONAL condition, on the trusted facts, for new work only.
-    if (this.#restrictedProfiles.includes(facts.profileId) && !this.#payers.includes(payer)) return this.#refuseGrantee("mode_off");
+    // Restricted membership (the stage `restricted` or a restricted profile): an ADDITIONAL condition, on the
+    // trusted facts' payer, for new work only. Not terminal: the credentials are kept.
+    if (this.#grantMembershipMissing(payer, facts.profileId)) return this.#refuseGrantee("mode_off");
     if (facts.status !== "awaiting_session" || facts.tlsMode !== "proxy") return terminal("purchase_not_executable");
     const { sessionBy, credentialExpiresAt } = facts.deadlines;
     if (sessionBy - this.#now() < MIN_ATTACH_MS || credentialExpiresAt - this.#now() < MIN_ATTACH_MS) return terminal("deadline_too_close");
@@ -2479,11 +2570,17 @@ export class WitnessGateway {
     // Requester-executor design 7. The mode is offered only while new sessions can actually be admitted for it: the
     // stage says so, the gateway is ready and not fatal, and no pause file is in place (`withdraw` and `pause` both
     // publish the mode as at stage off, so a toolkit that reads this before quoting buys nothing more for it).
-    const offered = this.requesterExecutorOn && this.sessionPause === "none";
-    const restrictedModes = offered && this.#stage === "restricted" ? ["requester-executor"] : [];
-    // The publication contract: one allow-list, published exactly when the mode or at least one profile is
-    // restricted (also at stage off, where a restricted profile is used through witness-executor). What is published
-    // here is what steps 6 and 9a enforce: the same two arrays.
+    // The pause file is read ONCE for the whole description, so its two modes are published from the same state.
+    const pause = this.sessionPause;
+    const offered = this.requesterExecutorOn && pause === "none";
+    // Worker-executor design 5.5 and 12, the same rule: offered only while NEW registrations and grantee attaches can
+    // actually be admitted (`workerExecutorOn`: the stage, the registration store usable, ready, not fatal, not
+    // stopping) and no pause file is in place (`withdraw` and `pause` both publish it as at stage off).
+    const workerOffered = this.workerExecutorOn && pause === "none";
+    const restrictedModes = [...(offered && this.#stage === "restricted" ? ["requester-executor"] : []), ...(workerOffered && this.#workerStage === "restricted" ? ["worker-executor"] : [])];
+    // The publication contract: one allow-list, published exactly when a mode or at least one profile is restricted
+    // (also at stage off, where a restricted profile is used through witness-executor). What is published here is
+    // what the membership checks of both modes and step 9a enforce: the same two arrays.
     const restriction = restrictedModes.length > 0 || this.#restrictedProfiles.length > 0;
     return {
       status: 200,
@@ -2506,10 +2603,20 @@ export class WitnessGateway {
           method: "GET",
         },
         retention: { bundleDays: retention.bundleDays, bundleMaxBytes: retention.bundleMaxBytes, recordDays: retention.tombstoneDays, nonTerminalRecordsEvicted: false },
-        modes: ["witness-executor", ...(offered && this.#stage === "on" ? ["requester-executor"] : [])],
+        modes: ["witness-executor", ...(offered && this.#stage === "on" ? ["requester-executor"] : []), ...(workerOffered && this.#workerStage === "on" ? ["worker-executor"] : [])],
         ...(restriction ? { modesRestricted: [...restrictedModes], restricted: { modes: [...restrictedModes], profiles: [...this.#restrictedProfiles], payers: [...this.#payers] } } : {}),
         verifierSessions: this.#sessionLimits(),
-        disclosures: { ...DISCLOSURES, ...SESSION_DISCLOSURES },
+        // Design 5.4: at every stage, next to `verifierSessions` (the numbers are enforced whatever the stage).
+        verifierGrants: this.#grantLimitsPublished(),
+        disclosures: {
+          ...DISCLOSURES,
+          // WD-7: the body-privacy sentence of the state, from the protocol module.
+          requesterExecutor: requesterExecutorWitnessDisclosure(this.#bodyPrivacy),
+          sessionOnce: SESSION_DISCLOSURES.sessionOnce,
+          // Design 11.3, published at EVERY stage, `0` included, as the requester-executor mode's: a grantee session
+          // admitted before a switch-off is still running under it.
+          workerExecutor: witnessDisclosureWorkerExecutor(this.#bodyPrivacy),
+        },
       },
     };
   }

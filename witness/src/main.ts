@@ -84,17 +84,54 @@
  *                                   cannot be opened, the witness does not start (and gives its owner lock back). The
  *                                   listener is closed when the gateway stops.
  *
- * Worker-executor mode (specs/worker-executor-design.md 5): the registration store `<WITNESS_DATA_DIR>/grants` is
- * opened at start, after the execution store (which creates the data directory); if it cannot be opened the witness
- * starts without it — the mode off (`grant_mode_off` with reason `grant_store_unavailable` in the start log), the
- * grant routes refusing, everything else unaffected. Registrations on record are read back at every start (`GET /v1/verifier-grants/{paymentId}` is
- * served whatever the stage); the owners' credentials for grantee attaches are in memory only and do not survive a
- * restart. NEW registrations and NEW grantee attaches are OFF here (`503 mode_off`): the stage variable
- * `WITNESS_WORKER_EXECUTOR` and its publication are wired by task WS2 (`GatewayConfig.workerExecutor` is the seam).
+ * Worker-executor mode: execution grants (specs/worker-executor-design.md 5). Read at start, except the content of
+ * the pause file, which is read at every registration, every grantee attach and every GET /v1/witness.
+ *
+ *   WITNESS_WORKER_EXECUTOR         the stage, for NEW registrations (POST /v1/verifier-grants) and NEW grantee attaches:
+ *                                   `0` (default, also when unset or empty) = off: both answer 503 mode_off (after
+ *                                   the caller was authenticated); GET /v1/witness does not name the mode (its
+ *                                   `disclosures.workerExecutor` is published at every stage, 0 included).
+ *                                   `restricted` = only for purchases whose PAYER (as the Router's facts name it) is on
+ *                                   WITNESS_REQUESTER_EXECUTOR_PAYERS — the ONE allow-list, shared with the
+ *                                   requester-executor mode and the restricted profiles: a payer listed there is
+ *                                   admitted by every mode at stage `restricted`. Everyone else 503 mode_off, after
+ *                                   authentication. The grantee (the worker's key) needs no listing. Published under
+ *                                   `modesRestricted` and `restricted.modes`.
+ *                                   `1` = generally available, published under `modes`. ACCEPTED ONLY WHILE the
+ *                                   release's body-privacy state (`BODY_PRIVACY_STATE`, packages/protocol/src/
+ *                                   execution-grant.ts) is "demonstrated" (WO-2: the public stage is closed while it
+ *                                   is inconclusive or contrary); otherwise the witness refuses to start.
+ *                                   Any other value refuses to start (the whole witness — as an invalid
+ *                                   WITNESS_REQUESTER_EXECUTOR does; the message names the variable, never the value).
+ *                                   At every stage: registrations on record, an identical registration's retrieval and
+ *                                   the owner's GET /v1/verifier-grants/{paymentId} are served, also for a payer taken
+ *                                   off the list; `verifierGrants` (the published limits of design 5.4) is in
+ *                                   GET /v1/witness. Restricted profiles (WITNESS_RESTRICTED_PROFILES) apply to this
+ *                                   mode as to sessions, whatever its stage.
+ *   WITNESS_SESSION_PAUSE_FILE      the SAME pause file governs this mode, with the same two steps: `withdraw` — the
+ *                                   description stops offering `worker-executor` (published as at stage 0), while
+ *                                   registrations and grantee attaches of purchases already made are still admitted;
+ *                                   `pause` — as `withdraw`, and new registrations and new grantee attaches answer
+ *                                   503 mode_off (after authentication). The view read, an identical registration's
+ *                                   retrieval and streams already admitted — including an attach in progress — go on.
+ *   WITNESS_SESSION_STATUS_PORT     the drain read counts grantee attaches (from their complete header block through
+ *                                   authentication and dial) in `admissionsInProgress` and grantee sessions in
+ *                                   `activeSessions`, with the payer ones. A registration in flight is not counted
+ *                                   (it claims nothing and holds no capacity). Its `stage` is the requester-executor
+ *                                   mode's. Before `pause`, wait 180 s (the session deadline) after `withdraw` was
+ *                                   confirmed, so that every registered grant has attached or lapsed.
+ *
+ * The registration store `<WITNESS_DATA_DIR>/grants` is opened at start, after the execution store (which creates the
+ * data directory); if it cannot be opened the witness starts without it — the mode off at every stage
+ * (`grant_mode_off` with reason `grant_store_unavailable` in the start log; not offered by GET /v1/witness), the grant
+ * routes refusing, everything else unaffected. Registrations on record are read back at every start; the owners'
+ * credentials for grantee attaches are in memory only and do not survive a restart (a grantee attaching after a
+ * restart gets 503 final_order_unavailable).
  */
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
+import { BODY_PRIVACY_STATE, type BodyPrivacyState } from "../../packages/protocol/src/execution-grant.js";
 import { isChecksumAddress } from "../../packages/protocol/src/witness.js";
 import { MAX_SESSION_BYTES_EACH_WAY } from "../../packages/protocol/src/verifier-session.js";
 
@@ -103,7 +140,7 @@ import { cgroupContainment, currentBootId, pidAlive, type ContainmentCheck } fro
 import { ExecutorRunner } from "./executor.js";
 import path from "node:path";
 
-import { restrictionsAgree, WitnessGateway, type RequesterExecutorStage } from "./gateway.js";
+import { restrictionsAgree, WitnessGateway, type RequesterExecutorStage, type WorkerExecutorStage } from "./gateway.js";
 import { GrantStore } from "./grant-store.js";
 import { httpRouterFacts, type WitnessRouterFacts } from "./router-facts.js";
 import { FifoScheduler } from "./scheduler.js";
@@ -222,8 +259,12 @@ export async function startShared(built: BuiltWitness): Promise<{ readonly ok: t
   }
 }
 
-/** Builds the gateway from the environment. Throws with a fixed message (naming the variable, never its value). */
-export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouterFacts; readonly containment?: ContainmentCheck; readonly scheduler?: FifoScheduler; readonly onFatal?: (reason: string) => void } = {}): BuiltWitness {
+/**
+ * Builds the gateway from the environment. Throws with a fixed message (naming the variable, never its value).
+ * `seams.bodyPrivacyState` is a test seam: the body-privacy state the stage check and the description use (default and
+ * production value: the release's `BODY_PRIVACY_STATE`).
+ */
+export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouterFacts; readonly containment?: ContainmentCheck; readonly scheduler?: FifoScheduler; readonly onFatal?: (reason: string) => void; readonly bodyPrivacyState?: BodyPrivacyState } = {}): BuiltWitness {
   const need = (name: string): string => {
     const value = envValue(env, name);
     if (value === undefined) throw new Error(`witness: set ${name}`);
@@ -235,6 +276,14 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
   const stages: Readonly<Record<string, RequesterExecutorStage>> = { "0": "off", restricted: "restricted", "1": "on" };
   const requesterExecutor = Object.hasOwn(stages, requesterExecutorText) ? stages[requesterExecutorText] : undefined;
   if (requesterExecutor === undefined) throw new Error("witness: WITNESS_REQUESTER_EXECUTOR must be 0, restricted or 1");
+  // The worker-executor stage (design 5.5): the same three values, refused in the same way. The public stage needs
+  // the body-privacy state "demonstrated" (WO-2, design 5.5's last bullet): before it, `1` refuses to start.
+  const workerExecutorText = envValue(env, "WITNESS_WORKER_EXECUTOR") ?? "0";
+  const workerStages: Readonly<Record<string, WorkerExecutorStage>> = { "0": "off", restricted: "restricted", "1": "on" };
+  const workerExecutor = Object.hasOwn(workerStages, workerExecutorText) ? workerStages[workerExecutorText] : undefined;
+  if (workerExecutor === undefined) throw new Error("witness: WITNESS_WORKER_EXECUTOR must be 0, restricted or 1");
+  const bodyPrivacyState = seams.bodyPrivacyState ?? BODY_PRIVACY_STATE;
+  if (workerExecutor === "on" && bodyPrivacyState !== "demonstrated") throw new Error("witness: WITNESS_WORKER_EXECUTOR must be 0 or restricted while the body-privacy state is not demonstrated");
   const requesterExecutorPayers = listOf(envValue(env, "WITNESS_REQUESTER_EXECUTOR_PAYERS"));
   if (requesterExecutorPayers.length > 64 || !requesterExecutorPayers.every((payer) => isChecksumAddress(payer)) || new Set(requesterExecutorPayers).size !== requesterExecutorPayers.length) {
     throw new Error("witness: WITNESS_REQUESTER_EXECUTOR_PAYERS must be at most 64 distinct EIP-55 addresses separated by commas");
@@ -308,8 +357,10 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
       verifierSessions,
       ...(sessionMaxBytesEachWay === undefined ? {} : { sessionMaxBytesEachWay }),
       ...(sessionPauseFile === undefined ? {} : { sessionPauseFile }),
+      workerExecutor,
     },
     store,
+    ...(seams.bodyPrivacyState === undefined ? {} : { bodyPrivacyState: seams.bodyPrivacyState }),
     ...(grants === undefined ? { grantStoreUnavailable: true } : { grants }),
     facts,
     scheduler,

@@ -14,12 +14,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_SESSION_BYTES_EACH_WAY, MAX_SESSION_SIGNATURE_AHEAD_MS, parseVerifierSessionView, SESSION_IDLE_MS, SESSION_UPGRADE_TOKEN, type VerifierSessionView } from "../../packages/protocol/src/verifier-session.js";
 import { parseExecutionView } from "../../packages/protocol/src/witness.js";
+import { BODY_PRIVACY_STATE } from "../../packages/protocol/src/execution-grant.js";
 import { parseWitnessDescription, providersOfCatalogue } from "../../packages/toolkit/src/witness-client.js";
 import {
   DISCLOSURES,
   MAX_SESSION_LIFETIME_MS,
   MAX_SESSION_RETAINED_BYTES,
   readSessionPause,
+  requesterExecutorWitnessDisclosure,
   restrictedCatalogueProfiles,
   SESSION_DISCLOSURES,
   VERIFIER_SESSION_LIMITS,
@@ -329,7 +331,7 @@ describe("GET /v1/witness: modes, the restriction contract, the published limits
       }
       expect(body["verifierSessions"]).toEqual(expectedLimits(3));
       // Both of the mode's disclosures at every stage, stage 0 included.
-      expect(Object.keys(body["disclosures"] as object).sort()).toEqual(BOTH_KEYS);
+      expect(Object.keys(body["disclosures"] as object).sort()).toEqual([...BOTH_KEYS, "workerExecutor"].sort());
       for (const [key, text] of Object.entries(SESSION_DISCLOSURES)) expect((body["disclosures"] as Record<string, string>)[key]).toBe(text);
       // Everything that was there before is still there, unchanged.
       expect(body).toMatchObject({ version: "subetha-witness-v1", origin: ORIGIN, admission: "on", executorVersion: "fake-1", catalogue });
@@ -340,7 +342,7 @@ describe("GET /v1/witness: modes, the restriction contract, the published limits
       const parsed = parseWitnessDescription(JSON.parse(JSON.stringify(body)) as unknown, ORIGIN);
       if (!parsed.ok) throw new Error(parsed.reason);
       expect(parsed.value.admission).toBe("on");
-      expect(Object.keys(parsed.value.disclosures).sort()).toEqual(BOTH_KEYS);
+      expect(Object.keys(parsed.value.disclosures).sort()).toEqual([...BOTH_KEYS, "workerExecutor"].sort());
       const providers = providersOfCatalogue(parsed.value, 20_000n);
       if (!providers.ok) throw new Error(providers.reason);
       expect(providers.providers.length).toBeGreaterThan(0);
@@ -348,8 +350,10 @@ describe("GET /v1/witness: modes, the restriction contract, the published limits
   }
 
   it("the disclosure strings are design 8.3's, character for character", () => {
+    // WD-7: the body-privacy sentence follows the release's state (today: inconclusive).
+    expect(SESSION_DISCLOSURES.requesterExecutor).toBe(requesterExecutorWitnessDisclosure(BODY_PRIVACY_STATE));
     expect(SESSION_DISCLOSURES.requesterExecutor).toBe(
-      "In requester-executor mode the requester runs the TLS client and the proof on its own machine, and the executor on the witness host is not used. The witness relays the session between the requester and its Verifier. The execution protocol does not disclose the response body to the Verifier or the front. The request, including the payment header the witness Router issued, the status line and the receipt header are visible to the witness, and the request remains on the witness host. The requester later supplies response data to its worker; the witness operator learns that data if it operates that worker or the Provider.",
+      "In requester-executor mode the requester runs the TLS client and the proof on its own machine, and the executor on the witness host is not used. The witness relays the session between the requester and its Verifier. Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated. The request, including the payment header the witness Router issued, the status line and the receipt header are visible to the witness, and the request remains on the witness host. The requester later supplies response data to its worker; the witness operator learns that data if it operates that worker or the Provider.",
     );
     expect(SESSION_DISCLOSURES.sessionOnce).toBe("A purchase's Verifier accepts one session. A dropped or interrupted session is not repeated; the call is then not verified and nothing is refunded.");
   });

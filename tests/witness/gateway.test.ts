@@ -319,7 +319,7 @@ describe("GET /v1/witness", () => {
     expect(body["origin"]).toBe(ORIGIN);
     expect(body["executorVersion"]).toBe("fake-1");
     expect(body["admission"]).toBe("on");
-    expect(Object.keys(body["disclosures"] as object).sort()).toEqual(["commonOperator", "permanentFailure", "plaintext", "requesterExecutor", "sessionOnce"]);
+    expect(Object.keys(body["disclosures"] as object).sort()).toEqual(["commonOperator", "permanentFailure", "plaintext", "requesterExecutor", "sessionOnce", "workerExecutor"]);
     expect((body["retention"] as Record<string, unknown>)["bundleDays"]).toBe(7);
   });
 });

@@ -39,6 +39,7 @@ import {
   grantTextOf,
   grantViewPath,
   HEADER_GRANT_SESSION_REQUEST,
+  type BodyPrivacyState,
   type ExecutionGrant,
   type GranteeSessionRequest,
 } from "../../packages/protocol/src/execution-grant.js";
@@ -332,7 +333,10 @@ export class FrontHarness extends Harness {
     };
     // Worker-executor mode (task WS1): only a harness whose config switches the mode on gets the grant seams; every
     // other harness builds its gateway exactly as before (the gateway then opens its own default grant store).
-    const grantSeams = this.config.workerExecutor === true ? this.buildGrantSeams() : {};
+    // Task WS2: a stage given by name (`off`, `restricted`, `on`) gets them too, so a restart at another stage keeps
+    // `grants` and `grantLimits` pointing at the gateway in use.
+    const stage = this.config.workerExecutor;
+    const grantSeams = stage === true || stage === "on" || stage === "restricted" || stage === "off" ? this.buildGrantSeams() : {};
     gateway = new WitnessGateway({
       config: { origin: ORIGIN, routerRecipient: ROUTER_RECIPIENT, runDir: this.runDir, enabled: true, capacity, catalogue: { version: "test-1", profiles: [] }, ...this.config },
       store: this.store,
@@ -350,10 +354,14 @@ export class FrontHarness extends Harness {
       ...(this.defaultDial ? {} : { dialVerifier: (address: string) => this.#dial(address) }),
       ...(this.authBudgetMs === undefined ? {} : { sessionAuthBudgetMs: this.authBudgetMs }),
       ...(this.idleMs === undefined ? {} : { sessionIdleMs: this.idleMs }),
+      ...(this.bodyPrivacyState === undefined ? {} : { bodyPrivacyState: this.bodyPrivacyState }),
     });
     this.gateway = gateway;
     return gateway;
   }
+
+  /** Task WS2: the body-privacy state the next gateway's description is worded for (default: the release's). */
+  bodyPrivacyState: BodyPrivacyState | undefined;
 
   /** The gateway's clock (and the front's, when served through `serve`). */
   now(): number {
