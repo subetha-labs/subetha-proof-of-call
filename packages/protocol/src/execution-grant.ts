@@ -93,6 +93,7 @@
  *     own reason in parentheses); `attributed: true` with `verified: false` throws.
  */
 
+import { BODY_PRIVACY_SENTENCES, BODY_PRIVACY_STATE, bodyPrivacyClause as leafBodyPrivacyClause, isBodyPrivacyState, type BodyPrivacyState } from "./body-privacy.js";
 import { ORDER_ID_PATTERN } from "./order-id.js";
 import { WITNESS_NON_CLAIMS } from "./types.js";
 import { validTarget, type Parsed } from "./validate.js";
@@ -1871,25 +1872,22 @@ export const WORKER_EXECUTOR_THRESHOLDS = Object.freeze({
 // Texts (design 11). Every sentence about body privacy comes from `bodyPrivacySentence`.
 // ---------------------------------------------------------------------------------------------------------------
 
-export type BodyPrivacyState = "demonstrated" | "inconclusive" | "contrary";
-/** WM-7's state: a constant of the release, changed only with the recorded evidence of WX-4 (task WB). */
-export const BODY_PRIVACY_STATE: BodyPrivacyState = "inconclusive";
+// The state, its type and the three sentences live in the leaf module `body-privacy.ts` (so that `types.ts` can build
+// `WITNESS_NON_CLAIMS` from them without loading this module); re-exported here unchanged.
+export { BODY_PRIVACY_STATE, type BodyPrivacyState } from "./body-privacy.js";
 
-const BODY_PRIVACY_SENTENCES: Readonly<Record<BodyPrivacyState, string>> = Object.freeze({
-  demonstrated: "The execution protocol does not disclose the response body to SubEtha's Verifier or front.",
-  inconclusive: "Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.",
-  contrary: "SubEtha's Verifier or front can obtain the response body.",
-});
-
-/** `{BODY}`: one of three sentences, chosen by the state and by nothing else. Throws for an unknown state. */
+/**
+ * `{BODY}`: one of three sentences, chosen by the state and by nothing else. Throws `WitnessFormatError` for an unknown
+ * state. Defined here, not in the leaf, because `WitnessFormatError` is `witness.ts`'s and the leaf imports nothing.
+ */
 export function bodyPrivacySentence(state: BodyPrivacyState = BODY_PRIVACY_STATE): string {
-  if (typeof state !== "string" || !Object.hasOwn(BODY_PRIVACY_SENTENCES, state)) throw new WitnessFormatError("body_privacy_state");
+  if (!isBodyPrivacyState(state)) throw new WitnessFormatError("body_privacy_state");
   return BODY_PRIVACY_SENTENCES[state];
 }
 /** The sentence as a clause after a semicolon: no final period, and a lower-case first letter unless it is a name. */
 function bodyPrivacyClause(state: BodyPrivacyState): string {
-  const sentence = bodyPrivacySentence(state).slice(0, -1);
-  return sentence.startsWith("SubEtha") ? sentence : `${sentence[0]!.toLowerCase()}${sentence.slice(1)}`;
+  bodyPrivacySentence(state); // WitnessFormatError for an unknown state, as before the move
+  return leafBodyPrivacyClause(state);
 }
 
 /** Design 11.1, lines 3 to 7 (lines 1 and 2 are the requester's `DISCLOSURES[0]` and `[1]`, unchanged). */

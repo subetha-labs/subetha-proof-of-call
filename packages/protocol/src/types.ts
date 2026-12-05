@@ -9,6 +9,9 @@
 // whenever `witness.ts` is the first protocol module a process loads (the witness's own files load it first), and the
 // process would stop at start. So the texts that follow the body-privacy state are PASSED IN by the caller
 // (`modeLines` below); the requester's `verdict.ts` builds them from `execution-grant.ts`.
+// The one run-time import is the LEAF `body-privacy.ts`, which imports nothing (no cycle can pass through it):
+// `WITNESS_NON_CLAIMS[1]` follows the release's body-privacy state from there.
+import { BODY_PRIVACY_STATE, witnessVerifierNonClaim } from "./body-privacy.js";
 import type { ExecutionTransportKind, ProofCheck } from "./witness.js";
 
 export const MANDATE_VERSION = "subetha-mandate-v1";
@@ -303,10 +306,17 @@ export const TASK_NON_CLAIMS: readonly string[] = Object.freeze([
 // the local flow (and the records saved from it) keep the lists above unchanged.
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Added to every verdict of a call executed through the witness transport (call and task verdicts). */
+/**
+ * Added to every verdict of a call executed through the witness transport (call and task verdicts). The second line
+ * follows the release's body-privacy state (worker-executor WD-7; `witnessVerifierNonClaim`): in the demonstrated
+ * state it is the line of witness requirements section 6 byte for byte; otherwise its clause about the response body
+ * is the state's sentence. The first line is unchanged (the requester's report recognizes a witness verdict by it).
+ * Verdicts saved earlier keep the wording they were written with: no verifier compares a witness verdict's
+ * `nonClaims` with this list.
+ */
 export const WITNESS_NON_CLAIMS: readonly string[] = Object.freeze([
   "that the request or the response stayed private from SubEtha: SubEtha's executor runs the TLS client and sees both in plaintext (removing that plaintext after each execution is an operational control, not a cryptographic guarantee)",
-  "that the Verifier saw nothing of the call: it sees the full request, including its payment header, and the status line and receipt header; it does not see the response body through the protocol",
+  witnessVerifierNonClaim(BODY_PRIVACY_STATE),
   "anything to a party who does not trust SubEtha as the witness and, in proxy mode, its provider-facing network path: the verification is a statement to a requester who trusts SubEtha, not a portable or trustless proof",
   "that the worker is run independently of SubEtha, which runs the witness (gateway, executor, Router and Verifier)",
 ]);

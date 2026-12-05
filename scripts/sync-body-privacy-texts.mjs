@@ -19,7 +19,9 @@
  * functions (the texts of all three states exist only in those functions; no static file holds another state's
  * wording):
  *
- *   sentence                       bodyPrivacySentence(state)                       packages/protocol (execution-grant.ts)
+ *   sentence                       bodyPrivacySentence(state)                       packages/protocol (execution-grant.ts;
+ *                                                                                   the state and the sentences are in
+ *                                                                                   the leaf body-privacy.ts)
  *   worker-executor-disclosure     workerExecutorDisclosures(state)[1]              packages/protocol (design 11.1, line 4)
  *   witness-disclosure             witnessDisclosureWorkerExecutor(state)           packages/protocol (design 11.3)
  *   run-label-subetha              runLabel(true, undefined, state)                 packages/protocol (design 11.3, WD-5)
@@ -251,8 +253,8 @@ function normalizeBlock(block, keepLinks = false) {
     .replace(/\[([^\]]*)\]\[[^\]]*\]/g, "$1")
     .replace(/<[^>]*>/g, "")
     .replace(/[*~`]/g, "")
-    // Unlike D1's `inlineMarkdown`, the underscore is excluded from the neighbour class, so that strong `__x__` loses
-    // both underscores (D1's variant leaves one: "x_").
+    // The underscore is excluded from the neighbour class, so that strong `__x__` loses both underscores; D1's
+    // `inlineMarkdown` has the same rule (it left one, "x_", until the WITNESS_NON_CLAIMS follow-up).
     .replace(/(^|[^\p{L}\p{N}_])_+|_+(?=[^\p{L}\p{N}_]|$)/gu, "$1");
   return fold(decodeEntities(inline)).replace(/\s+/g, " ").trim();
 }

@@ -58,7 +58,7 @@ import { describe, expect, it } from "vitest";
 
 import { llmsTxt } from "../../live/src/guide.js";
 import { HIRE_DISCLOSURES, HIRE_EXECUTION_MODE, HIRE_NON_CLAIMS, hireNoscript } from "../../live/src/hire.js";
-import { BODY_PRIVACY_STATE, bodyPrivacySentence } from "../../packages/protocol/src/index.js";
+import { BODY_PRIVACY_STATE, bodyPrivacySentence, WITNESS_NON_CLAIMS } from "../../packages/protocol/src/index.js";
 import { MODE_LINES } from "../../packages/toolkit/src/setup.js";
 import { testConfig } from "../live-doubles.js";
 
@@ -169,7 +169,9 @@ function inlineMarkdown(text: string): string {
       .replace(/\[([^\]]*)\]\[[^\]]*\]/g, "$1")
       .replace(/<[^>]*>/g, "")
       .replace(/[*~`]/g, "")
-      .replace(/(^|[^\p{L}\p{N}])_+|_+(?=[^\p{L}\p{N}]|$)/gu, "$1"),
+      // The underscore is not a neighbour that keeps an underscore: strong `__x__` loses both (it left "x_" before), as
+      // in `scripts/sync-body-privacy-texts.mjs` (`normalizeBlock`). An underscore inside a word (`snake_case`) stays.
+      .replace(/(^|[^\p{L}\p{N}_])_+|_+(?=[^\p{L}\p{N}_]|$)/gu, "$1"),
   );
 }
 
@@ -518,14 +520,14 @@ const ALLOWED: readonly { readonly sentence: string; readonly surfaces: RegExp; 
  * privacy unconditionally. Exempt only from the body-privacy check of the surfaces named, and only while the string is
  * still in its source file; the test fails as soon as it disappears there, so the entry must then be removed.
  */
-const RELEASE_BLOCKERS: readonly { readonly text: string; readonly source: string; readonly surface: RegExp; readonly owner: string }[] = [
-  {
-    text: "that the Verifier saw nothing of the call: it sees the full request, including its payment header, and the status line and receipt header; it does not see the response body through the protocol",
-    source: "packages/protocol/src/types.ts",
-    surface: /^HIRE_NON_CLAIMS\[\d+\]$/,
-    owner: "WD1/WR2 (WITNESS_NON_CLAIMS[1], worker-executor WD-7)",
-  },
-];
+// None open. The last one, `WITNESS_NON_CLAIMS[1]` in `packages/protocol/src/types.ts` (reaching `/hire` through
+// `HIRE_NON_CLAIMS`), now follows the body-privacy state (`witnessVerifierNonClaim`); its unconditional wording is
+// kept below as a fixture (`UNCONDITIONAL_WITNESS_LINE`) that must be a hit on that surface unless demonstrated.
+const RELEASE_BLOCKERS: readonly { readonly text: string; readonly source: string; readonly surface: RegExp; readonly owner: string }[] = [];
+
+/** `WITNESS_NON_CLAIMS[1]` as it was written before it followed the state: allowed only in the demonstrated state. */
+const UNCONDITIONAL_WITNESS_LINE =
+  "that the Verifier saw nothing of the call: it sees the full request, including its payment header, and the status line and receipt header; it does not see the response body through the protocol";
 
 interface Hit {
   readonly surface: string;
@@ -568,6 +570,12 @@ describe("the scanner", () => {
     expect(hitsIn("x.md", "See ![a trustless proof](image.png).")).toBe(1);
     expect(hitsIn("x.md", "This is a ~~cheap~~ <em>portable</em> proof.")).toBe(1);
     expect(hitsIn("x.md", "This is a portable&nbsp;proof.")).toBe(1);
+  });
+
+  it("strong emphasis with two underscores loses both; an underscore inside a word stays (WD1's open item)", () => {
+    expect(inlineMarkdown("a __strong__ word, _em_, ___both___ and snake_case")).toBe("a strong word, em, both and snake_case");
+    expect(hitsIn("x.md", "This is a __portable__ proof.")).toBe(1);
+    expect(hitsIn("x.md", "This is a __portable__\nproof.")).toBe(1);
   });
 
   it("normalizes HTML text, entities and attributes before matching (review round 3)", () => {
@@ -626,7 +634,8 @@ describe("the scanner", () => {
     expect(bodyHits(unitsOf("x.md", "It sees the request,\nnot the response body."))).toHaveLength(demonstrated ? 0 : 1);
     expect(bodyHits(unitsOf("x.md", "SubEtha does **not** see the response body.")).length).toBeGreaterThan(0);
     expect(bodyHits(unitsOf("x.md", "> SubEtha cannot see\n> the response."))).toHaveLength(1);
-    expect(bodyHits([{ surface: "README.md", sentence: RELEASE_BLOCKERS[0]!.text }])).toHaveLength(demonstrated ? 0 : 1);
+    // The witness line's unconditional wording is a hit everywhere, `/hire`'s non-claims included, unless demonstrated.
+    for (const surface of ["README.md", "HIRE_NON_CLAIMS[0]", "HIRE_NON_CLAIMS[12]"]) expect(bodyHits([{ surface, sentence: UNCONDITIONAL_WITNESS_LINE }]), surface).toHaveLength(demonstrated ? 0 : 1);
     // The llms.txt wording before WD1 (an unconditional statement): a hit there too.
     expect(bodyHits(unitsOf("llms.txt", "What /hire does not say: the Verifier sees the full\nGET request (with its payment header) but not the response body; SubEtha operates the requester."))).toHaveLength(demonstrated ? 0 : 1);
   });
@@ -650,6 +659,17 @@ describe("forbidden phrases and body privacy over the documentation, the page as
   it("/llms.txt: no body-privacy statement the release's state does not allow; it carries the state's sentence", () => {
     expect(bodyHits(llmsUnits())).toEqual([]);
     expect(collapse(llmsText())).toContain(bodyPrivacySentence(BODY_PRIVACY_STATE));
+  });
+
+  it("/hire's non-claims carry the witness line of the release's state, and no unconditional body-privacy line", () => {
+    const units = allUnits();
+    const line = WITNESS_NON_CLAIMS[1]!;
+    expect(HIRE_NON_CLAIMS).toContain(line);
+    expect(units.some((unit) => /^HIRE_NON_CLAIMS\[\d+\]$/.test(unit.surface) && unit.sentence === line)).toBe(true);
+    // The state's sentence, as a clause (its first letter may be lower-cased, its period dropped).
+    if (BODY_PRIVACY_STATE !== "demonstrated") expect(line).toContain(bodyPrivacySentence(BODY_PRIVACY_STATE).slice(1, -1));
+    expect(HIRE_NON_CLAIMS.includes(UNCONDITIONAL_WITNESS_LINE)).toBe(BODY_PRIVACY_STATE === "demonstrated");
+    expect(bodyHits(units.filter((unit) => /^HIRE_NON_CLAIMS\[\d+\]$/.test(unit.surface)))).toEqual([]);
   });
 
   it("every release blocker is still in its source and still reaches its surface (remove the entry when it is fixed)", () => {

@@ -1747,3 +1747,26 @@ exception for a run-root entry whose name cannot be recorded), listed in 18.7.
   underscores; the generator's copy of the rule is fixed.
 - **Not shown by WD1:** the documents rendered on GitHub; the demonstrated and contrary states in the repository
   (generated only in scratch copies).
+
+### The last body-privacy release blocker closed on 2026-12-06 (review `specs/reviews/witness-non-claims-leaf-review1.md`)
+
+- **`WITNESS_NON_CLAIMS` follows the state.** Its second entry is built from the new leaf module
+  `packages/protocol/src/body-privacy.ts` (no imports), which holds the state, the three sentences and the
+  witness line. In the "demonstrated" state the entry is the earlier string byte for byte; today it ends "whether
+  SubEtha's Verifier or front can obtain the response body has not been demonstrated". The first entry is
+  unchanged (the report recognises witness verdicts by it). D1's release-blocker list is now empty; its
+  mechanism stays.
+- **`bodyPrivacySentence` stays in `execution-grant.ts`** (it throws the witness format error, which the leaf
+  cannot import without a cycle); `execution-grant.ts` re-exports the constant and the type. The barrel's
+  exported names are unchanged.
+- **Initialization order is tested permanently:** `tests/protocol-body-privacy-leaf.test.ts` starts one fresh
+  process per module of `packages/protocol/src`, each loading that module first. A new module is covered
+  automatically.
+- **What changes for the deployed witness mode when this is released:** the non-claims shown on `/hire`, the
+  non-claims of newly written verdicts, and rendered reports (which print the current list also for older saved
+  verdicts). Saved verdicts are not rejected and keep their stored wording. No execution, verification, payment
+  or transport behaviour changes.
+- **Accepted as it is:** `verdictNonClaims("witness", …)` ignores an explicit state argument (the witness list is
+  fixed at module load; a test documents it).
+- The review's one SHOULD (resolve the child on close, not exit) was applied by the coordinator at integration.
+  Full suite on the integrated tree: 2980 passed, 1 skipped.
