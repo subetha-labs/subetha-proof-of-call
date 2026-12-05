@@ -975,7 +975,8 @@ describe("/hire nested option: requests", () => {
     expect(rebuilt).toHaveLength(0);
     desk.view(ids[0]!);
     expect(rebuilt).toEqual([ids[0]]);
-  });
+    // Writes 60 hires to disk: about 10 s alone, over the default 30 s when the whole suite runs in parallel.
+  }, 180_000);
 
   it("a saved plain view with a stored VERIFIED is recomputed too", async () => {
     const { delegated: _off, ...plainConfig } = config();

@@ -6,6 +6,7 @@ import {
   parseWorkResult,
   type ExecutionCallRef,
   type ExecutionTransport,
+  type ExecutionTransportKind,
   type HandoffPackage,
   type LocalHandoffInput,
   type TlsMode,
@@ -16,6 +17,7 @@ import {
   type WorkResult,
 } from "../../../packages/protocol/src/index.js";
 import { inside, privateDir, readBounded, readJson, sha256Hex, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
+import type { SupervisorIdentity } from "../../../packages/runtime/src/gated-exec.js";
 
 /**
  * Design 6.1: the execution transport. `plan-call` and `verify` depend only on this. The local transport is today's
@@ -30,8 +32,8 @@ export interface TransportCall extends ExecutionCallRef {
 }
 
 export interface RequesterTransport extends ExecutionTransport<TransportCall> {
-  readonly kind: "local" | "witness";
-  /** Witness transport only: the witness origin (7.3 `witness` line). */
+  readonly kind: ExecutionTransportKind;
+  /** Witness and requester-executor transports: the witness origin (the `witness` line of the signed text). */
   readonly witnessOrigin?: string;
 }
 
@@ -41,9 +43,39 @@ export interface RequesterTransport extends ExecutionTransport<TransportCall> {
 
 export const EXECUTION_RECORD_VERSION = "subetha-exec-record-v1";
 
+/**
+ * The requester's own progress of one Verifier session (requester-executor design 5.5, 6). Not the witness's session
+ * record: R only ever receives that one as a view (`lastView`).
+ */
+export type SessionState = "prepared" | "supervised" | "attach_sent" | "attached" | "gate_opened" | "session_done" | "bundle_ready" | `refused:${string}` | `failed:${string}` | "unknown";
+
+export interface SessionProgress {
+  readonly state: SessionState;
+  /** Attach requests that may have left R, counted across restarts (the latch of design 5.2 step 6). */
+  readonly attachAttempts: number;
+  /** The gated supervisor of the current (or last) session attempt, recorded before its gate can open. */
+  readonly supervisor?: SupervisorIdentity;
+  /** The token in the name of the run directory that holds this call's session output (`executor-run-<token>/`). */
+  readonly runDirToken?: string;
+  /** Prove attempts, counted across restarts, and the supervisor of the current (or last) one. */
+  readonly prove?: { readonly attempts: number; readonly supervisor?: SupervisorIdentity };
+  readonly attachSentAtMs?: number;
+  readonly attachedAtMs?: number;
+  readonly gateOpenedAtMs?: number;
+  /** sha256 of `private/secret.json` as the finished session left it (the commit of the session output). */
+  readonly secretSha256?: string;
+  /** For a `failed:session_exists`: how the witness says the existing session ended, if it did. */
+  readonly endedReason?: string;
+  /** sha256 of the published `bundle.local.json`. */
+  readonly bundleSha256?: string;
+  readonly sessionResponseSha256?: string;
+  /** The last session view the witness served for this purchase. */
+  readonly lastView?: unknown;
+}
+
 export interface ExecutionRecord {
   readonly version: typeof EXECUTION_RECORD_VERSION;
-  readonly transport: "local" | "witness";
+  readonly transport: ExecutionTransportKind;
   readonly witnessOrigin?: string;
   readonly idempotencyKey: string;
   readonly slotId?: string;
@@ -57,6 +89,8 @@ export interface ExecutionRecord {
   readonly recovered?: boolean;
   /** The last view seen, without the bundle bytes. */
   readonly lastView?: unknown;
+  /** Requester-executor transport only (design 6). */
+  readonly session?: SessionProgress;
   readonly lastState: string;
   readonly updatedAt: string;
 }
@@ -76,7 +110,7 @@ export function readExecution(callDir: string): ExecutionRecord | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
   if (record["version"] !== EXECUTION_RECORD_VERSION) return undefined;
-  if (record["transport"] !== "local" && record["transport"] !== "witness") return undefined;
+  if (record["transport"] !== "local" && record["transport"] !== "witness" && record["transport"] !== "requester-executor") return undefined;
   if (typeof record["idempotencyKey"] !== "string" || !HEX32.test(record["idempotencyKey"])) return undefined;
   if (typeof record["lastState"] !== "string") return undefined;
   return record as unknown as ExecutionRecord;

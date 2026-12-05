@@ -50,7 +50,7 @@ export interface CallRecord {
   readonly deadlines?: { readonly credentialExpiresAt: number; readonly sessionBy: number; readonly returnBundleBy: number };
   /** sha256 of the canonical final-order bytes (design 4.4); set when the final order is published. */
   readonly finalOrderSha256?: string;
-  readonly execution?: { readonly transport: "local" | "witness"; readonly idempotencyKey: string; readonly witnessOrigin?: string };
+  readonly execution?: { readonly transport: "local" | "witness" | "requester-executor"; readonly idempotencyKey: string; readonly witnessOrigin?: string };
 }
 
 export interface PlanCallDeps {

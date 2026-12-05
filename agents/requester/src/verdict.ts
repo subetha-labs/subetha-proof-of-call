@@ -107,7 +107,7 @@ export function decideVerdict(input: {
   /** A failed bundle-digest binding (witness 6.3, `router_bundle_unbound`), checked before decryption. */
   readonly bindingFailure?: string;
   /** The transport the call was executed through; `witness` adds the witness lines to `nonClaims`. Default `local`. */
-  readonly transport?: "local" | "witness";
+  readonly transport?: "local" | "witness" | "requester-executor";
 }): Verdict {
   const { expect, router, decrypt, result } = input;
   const proofCheck: ProofCheck | undefined = input.proofCheck ?? (decrypt?.verifiedBundleBeforeDecrypt === true ? { by: "requester", verifiedBundleBeforeDecrypt: true } : undefined);

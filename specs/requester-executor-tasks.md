@@ -1026,7 +1026,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | B1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "Wave 2 carry-overs" below |
 | B2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "Wave 2 carry-overs", B2 part. Full suite on the integrated tree: 1371 passed, 1 skipped, 1 failed (the known load-dependent timeout in `tests/hire-page/delegated-hire.test.ts`; 39 of 39 alone) |
 | B4 | | | | | |
-| C1 | | | | | |
+| C1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From C1" below |
 | C2 | | | | | |
 | C3 | | | | | |
 | ZR0 | (Router) | | | | conclusion: rely on it / do not rely on it |
@@ -1134,3 +1134,32 @@ applied and not reviewed again):
 - **Rollout risk recorded in the runbook:** a refused witness configuration (stage value, list entry,
   catalogue/list disagreement, relative pause path, byte cap) makes the whole live service exit with status 2,
   the demo included; an unreadable pause-file path counts as `pause`; an ordinary stop does not wait for sessions.
+
+From C1 (reviews `specs/reviews/requester-executor-c1-review{1..4}.md`):
+
+- **Exports** (`packages/runtime/src/gated-exec.ts`): `startGated(file, args, { cwd, env, timeoutMs, killGraceMs?,
+  token?, supervisorFile?, deadlineAtMs? })`, `confirmGroupGone(identity, options?)` → `"empty" | "ambiguous"`,
+  `SupervisorIdentity { pgid, token, bootId, startedAtMs }`. The supervisor's argument list has an optional
+  `--until <epochMs>`. Boot identity: Linux `boot_id`, macOS `kern.bootsessionuuid`; anything uncertain decides
+  nothing. **C3:** the supervisor script is resolved next to the module; a bundle must ship it beside itself or pass
+  `supervisorFile`; the delivery file name must not contain `=`.
+- **Transport** (`agents/requester/src/transport-requester-executor.ts`): `RequesterExecutorTransport`
+  (`reserve`, `start`, `collect`, `resume`), `resumeSession(home, callNumber, transport)`,
+  `SESSION_REFUSAL_MESSAGES`, `SESSION_PAUSE_POINTS` (13 names; passed to `testPausePoint` by a cast because
+  `test-pause.ts` is not edited), `CLEANUP_MARKER_FILE`, `LOCAL_BUNDLE_FILE`, `SESSION_LOCK_FILE`, `PROVE_LOCK_FILE`.
+- **Outcomes C2 must handle:** `start` → `started` / `exists` / `unknown` / `refused` (a terminal code, a failure
+  class, or `cleanup_unconfirmed`); `collect` → the bundle, or `execution_failed:<reason>`,
+  `no_bundle: local_bundle_missing_or_modified`, `execution_unreachable: session_unknown | session_busy |
+  prove_busy | prove_blocked:cleanup_unconfirmed`. `execution_unreachable` is NOT a final not-verified verdict:
+  a later attempt can still resolve it — C2 must not record a verdict for it. `session.state` is authoritative;
+  today's non-witness branch of plan-call overwrites `lastState` (C2).
+- **Quarantine (requirements E-5, amended):** a home with an unconfirmed group blocks purchases, sessions of
+  purchases already paid, and proofs; C2/CZ2 texts and D1's D-1 line say so.
+- **Locks:** `calls/<n>/session.lock` and `<home>/prove.lock`, taken over only when the owner is certainly gone
+  (and, for the prove lock, its recorded run confirmed gone). A lock whose owner's pid was reused by a live
+  process stays until a person removes it. The 20-minute prove-lock wait excludes in-process queue time.
+- **Not implemented:** `sessionResponseSha256` (cut-able RE-8).
+- **Not shown by C1 (E1, E2, F1):** Linux (dash, procps, real boot id); real kills of the requester at the pause
+  points; the real `delivery` binary; the real front; an actual system clock change; the cross-process waiter test
+  uses a timed delay (scheduling determinism unverified).
+
