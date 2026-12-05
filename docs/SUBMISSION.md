@@ -68,7 +68,8 @@ What this does and does not prove is stated once, [below](#what-this-does-and-do
 
 **Run for real on 2026-12-04 (UTC):** `research.subetha-agents.eth` hired `worker-01.subetha-agents.eth` from
 `poc serve` on the owner's Mac, after the commander had exited; the sub-worker's call was verified and `poc audit` found 0
-disagreements ([evidence](../evidence/delegated-d-real-20261204T214337Z.md)).
+disagreements ([evidence](../evidence/delegated-d-real-20261204T214337Z.md)). The public `/hire` service ran the same kind of
+nested hire, through its API, on 2026-12-05 (UTC) ([evidence](../evidence/witness-hire-nested-20261205T0019Z.md)).
 
 `poc serve` is an always-on requester program on the user's own machine (not an LLM). It checks each worker request
 against the mandate and signs the payment with the user's key, so the commander's session can be closed while the

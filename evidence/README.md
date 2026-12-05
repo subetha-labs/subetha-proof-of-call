@@ -14,6 +14,8 @@ The order ids in the files below were derived with the domain tag in use at the 
 
 - [`witness-t7-20261204T174746Z.md`](witness-t7-20261204T174746Z.md) — a laptop running the toolkit `poc` hired `research.subetha-agents.eth` through the public witness: 2 of 2 calls verified, 5 of 5 quotes matched.
 - [`witness-hire-20261204T1801Z.md`](witness-hire-20261204T1801Z.md) — two hires on the walletless public page <https://demo.subethalabs.com/hire>: each one call verified, 6 of 6 and 3 of 3 quotes matched (the no-call contrast 0 of 6 and 0 of 3), about 35 s each.
+- [`witness-hire-nested-20261205T0019Z.md`](witness-hire-nested-20261205T0019Z.md) — one nested hire through the public page's API: `research.subetha-agents.eth` hired `worker-01.subetha-agents.eth`, the sub-worker's call verified, the top worker's claim backed by it.
+- [`delegated-d-real-20261204T214337Z.md`](delegated-d-real-20261204T214337Z.md) — the first real nested hire, run from `poc serve` on the owner's Mac, after the commander had exited; `poc audit` found 0 disagreements.
 
 ## testnet-20261204-proof-of-call.json
 
