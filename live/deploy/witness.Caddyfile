@@ -18,6 +18,19 @@
 # the request's headers whether or not a site has a `log` directive (B3 checks 7 and C). With today's filter the
 # whole session request, and the nonce, are written wherever the request is logged.
 #
+# ONE MORE line belongs to the worker-executor grant routes (the `@grant_*` blocks below; worker-executor design 3.3,
+# 3.4). The hired worker's attach carries its SIGNED grantee session request (over one purchase and one nonce) in
+# `X-Subetha-Grant-Session-Request` (HEADER_GRANT_SESSION_REQUEST in packages/protocol/src/execution-grant.ts); its
+# `101` carries the nonce in the SAME `X-Subetha-Session-Nonce` response header as the payer's attach, so the nonce
+# line above covers both routes. The registration and the grant view carry the three Router credential headers,
+# which `Authorization` and the first two lines above cover. The host's filter does not have the new line:
+#
+#     request>headers>X-Subetha-Grant-Session-Request delete
+#
+# IT MUST BE INSTALLED AND VERIFIED BEFORE ANY `@grant_*` block below is enabled, together with the nonce line if
+# that is not in place yet (live/DEPLOY.md, "Worker-executor rollout", step W2), for the same reason: error entries
+# carry the request's headers. Not yet verified on any Caddy: B3 checked the two session lines, not this one.
+#
 # The global `servers` options already on the host (read_header 10s, read_body 10s, idle 60s, max_header_size 16KB)
 # apply to this site too. Like the demo block, there is no rate limiter in Caddy's standard build: per-principal and
 # per-address limits are in the services behind it (gateway: 30 POST and 600 GET per minute per principal and per
@@ -39,6 +52,16 @@
 #          (WITNESS_REQUESTER_EXECUTOR=0 refuses new attaches in the gateway and keeps the read). Removing it gives
 #          up the read (Caddy's empty 404 for new attaches and reads alike) and does NOT end streams that are
 #          attached (B3 section B); it is not a way to cut a session.
+#     POST /v1/verifier-grants                     (worker-executor design 3.3) the purchase owner registers an
+#          execution grant (Router credentials, the grant's canonical JSON as the body, at most 2 KiB)
+#     GET  /v1/verifier-grants/{paymentId}           (design 3.3) the owner's read of the grant view, same credentials
+#     GET  /v1/verifier-grants/{paymentId}/session   (design 3.4) the hired worker's attach: HTTP/1.1 Upgrade with the
+#          token `subetha-verifier-grant-stream/1`, no Router credential, then an opaque byte stream to that
+#          purchase's Verifier, as on the session route
+#          SPECIFIED, NOT YET SERVED: the gateway of this commit has no handler for these three paths (tasks WS1,
+#          WS2 are not implemented). The `@grant_*` blocks are added only in the worker-executor rollout, after the
+#          gateway serves them, and STAY during a rollback of that mode for the same reason as the session route: the
+#          owner's view read must keep answering.
 #   witness Router    (127.0.0.1:8510, its MAIN listener; the routes a requester uses, design 12 step 2a)
 #     POST /v1/private/quotes
 #     POST /v1/private/purchases
@@ -80,6 +103,22 @@
 # pinned real binary's full session, `witness/src/main.ts` behind Caddy, more than two streams at a time.
 # Loading this file logs "Unnecessary header_up X-Forwarded-For" once per gateway route; that is expected (a client's
 # own value was still replaced, B3 check 2).
+#
+# The grant routes (`@grant_*`, worker-executor mode) have NOT been run through Caddy at all — not on the host, not on
+# an isolated instance, not by `caddy validate`. Their settings copy the session route's (`flush_interval -1`,
+# `stream_close_delay 200s`, no `stream_timeout`, the raw orig_uri matcher) on the ASSUMPTION, not verified, that what
+# B3 observed for `subetha-verifier-stream/1` holds for `subetha-verifier-grant-stream/1`. Also unverified: that a
+# registration POST reaches the gateway with its `Content-Length` and without `Transfer-Encoding` (the gateway refuses
+# a registration without the one, or with the other); that a `426` keeps its status and body (B3 F-2: Caddy dropped
+# the `Upgrade` response header on the session route); that early bytes after the upgrade request are delivered
+# after the `101` rather than refused (B3 F-3; the worker sends none). Shown first by task WE2 (a local Caddy with
+# these blocks), then on the host by WF1, before any paid call uses them.
+#
+# The worker's route carries the worker-executor tools too (`reserve_execution`, `execute_call`, `execution_state`).
+# Caddy sets no limit on the RESPONSE body of any route in this file, so the answers of `execute_call` and
+# `execution_state`, up to 512 KiB (MAX_WORKER_EXECUTION_RESPONSE_BYTES), are passed as they are; the request limit
+# stays 256 KiB (MAX_WORKER_PAYLOAD_BYTES; the largest hand-over is far below it). Not verified through Caddy with a
+# 512 KiB answer (task WE2). A worker on another host needs a proxy with the same two properties of its own.
 
 witness.subethalabs.com {
 	# --- the origin itself: a fixed pointer, answered here ----------------------------------------------------------
@@ -188,6 +227,60 @@ witness.subethalabs.com {
 		}
 		reverse_proxy 127.0.0.1:8510 {
 			header_up -X-Router-Source
+		}
+	}
+
+	# --- witness gateway: worker-executor grants (worker-executor design 3.3, 3.4) ----------------------------------
+	# NOT YET SERVED BY THE GATEWAY (tasks WS1, WS2) and never run through Caddy: see the header. Added only at step W2
+	# of live/DEPLOY.md "Worker-executor rollout", AFTER the `X-Subetha-Grant-Session-Request` log-filter line is
+	# installed and verified. Three exact paths, no wider match; every other path of the family gets the catch-all 404.
+	@grant_register {
+		method POST
+		vars_regexp {http.request.orig_uri} ^/v1/verifier-grants$
+	}
+	handle @grant_register {
+		# The body is the grant's canonical JSON, at most 2 KiB (MAX_GRANT_BODY_BYTES); the gateway refuses a larger
+		# declared length itself. 4 KiB here never refuses a valid registration.
+		request_body {
+			max_size 4KiB
+		}
+		reverse_proxy 127.0.0.1:8610 {
+			# As for the other gateway routes: the per-address limits read the last entry.
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	@grant_read {
+		method GET
+		vars_regexp {http.request.orig_uri} ^/v1/verifier-grants/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
+	}
+	handle @grant_read {
+		# The owner's view read has no body.
+		request_body {
+			max_size 1KiB
+		}
+		reverse_proxy 127.0.0.1:8610 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	@grant_session {
+		method GET
+		vars_regexp {http.request.orig_uri} ^/v1/verifier-grants/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/session$
+	}
+	handle @grant_session {
+		# The attach has no body (the grantee session request travels in a header, at most 1,024 characters).
+		request_body {
+			max_size 1KiB
+		}
+		reverse_proxy 127.0.0.1:8610 {
+			# The per-address and per-grantee-key attach limits read the last entry.
+			header_up X-Forwarded-For {remote_host}
+			# As on `@gateway_session` (assumed to behave the same; not verified for this token): refusals flushed at once,
+			# and streams opened under this configuration kept for up to 200 s across reloads, longer than the front's
+			# 180 s lifetime. Present from the first installation of the block. No stream timeout is set; do not add one.
+			flush_interval -1
+			stream_close_delay 200s
 		}
 	}
 

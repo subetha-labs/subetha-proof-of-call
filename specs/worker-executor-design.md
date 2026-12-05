@@ -945,7 +945,7 @@ checklist and WX-3 require the override to be absent.
   record** (task, seq, the run directory's token, every supervisor identity, the cleanup status, the times; no
   secret digest, no statement) and its expired bundle is removed only if the bundle file is outside the run root
   and complete (it was written by the service, not by the group). A quarantine record is kept, and counted in
-  `used`, until an operator resolves it (`worker-service executor-resolve <task> <seq>`: the containment check
+  `used`, until an operator resolves it (`worker-service executor-resolve <key>`: the containment check
   again; on confirmation the cleanup of 7.3 step 8, then deletion). While any execution is `"unconfirmed"` the
   executor stays off (7.4).
 - *Temporary files.* Only the service creates temporary files in `WORKER_EXECUTION_DIR`; they are removed at

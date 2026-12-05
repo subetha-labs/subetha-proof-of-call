@@ -5,11 +5,41 @@
 # service itself refuses to start while any variable whose name looks like one is set). Its public endpoint is
 # https://witness.subethalabs.com/worker/mcp (the ENS agent-endpoint[mcp] record); Caddy rewrites that path to this
 # process's /mcp on loopback.
+#
+# Worker-executor mode (worker-executor design 7.1, 7.3; SPECIFIED, NOT YET IMPLEMENTED: tasks WK2, WK3). With
+# WORKER_EXECUTOR=1 this service runs paid calls itself: per call a gated supervisor, the `delivery` binary's session
+# and then its proof, all inside this unit's control group. Everything marked "worker-executor" below is commented
+# out in this template; it applies only on a worker host the owner approved for the mode (never the demo host, which
+# is the witness host), in two steps (live/DEPLOY.md, "Worker-executor rollout"):
+#   - the run-root lines (`RequiresMountsFor=`, `ReadWritePaths=` for the run root) are enabled at step K3, BEFORE
+#     the first build that can run or recover a call is started, and stay enabled also at WORKER_EXECUTOR=0 for as
+#     long as an execution record, a quarantine record or a run-root entry can exist: under ProtectSystem=strict the
+#     startup recovery could otherwise not remove what an interrupted call left (the order file with the payment
+#     header, the response plaintext). They offer nothing to a requester;
+#   - the resource limits measured by WX-3 are applied before WORKER_EXECUTOR=1 (step K5); the switch itself stays
+#     gated on WX-3 having passed on that host.
+#
+# THE REQUIRED FORM OF THE RUN ROOT (design 7.1 mechanism 1; WORKER_RUN_DIR): a tmpfs of its OWN, total size 32 MiB
+# (RUN_FS_BYTES_MAX = 33554432 bytes), owned by pocworker, mode 0700, mounted by the HOST, for example by one line of
+# /etc/fstab (uid and gid as numbers, `id -u pocworker` / `id -g pocworker`; the binary is never run from it):
+#
+#   tmpfs  /run/proof-of-call-worker-run  tmpfs  size=32m,mode=0700,uid=<uid-of-pocworker>,gid=<gid-of-pocworker>,nosuid,nodev,noexec  0  0
+#
+# Not a directory on the root filesystem, not a subdirectory of a larger tmpfs such as /run itself, not a size larger
+# than 32 MiB: the service's check refuses each (run_root_same_filesystem, run_root_not_capped) and keeps the executor
+# off. Not this unit's own TemporaryFileSystem= either: that mount is invisible to the operator outside the unit and
+# is emptied at every stop, while the operator's repair (`executor-resolve`) needs to see what a crash left there.
+# The tmpfs's pages count toward this unit's memory. Not verified on a host: the committed check (WK1,
+# agents/worker-service/src/storage-check.ts) has not been run against a real Linux tmpfs; that is task WK3's and
+# WX-3's. The fstab line itself has not been mounted anywhere.
 
 [Unit]
 Description=SubEtha Proof of Call hireable worker (MCP)
 After=network-online.target
 Wants=network-online.target
+# worker-executor (enabled from step K3 on): do not start before the run root is mounted (and fail rather than start
+# without it).
+# RequiresMountsFor=/run/proof-of-call-worker-run
 
 [Service]
 User=pocworker
@@ -22,7 +52,12 @@ EnvironmentFile=/etc/proof-of-call-worker.env
 ExecStart=/usr/bin/node --import tsx agents/worker-service/src/main.ts
 Restart=on-failure
 RestartSec=5
-# The worker starts no child processes; the default control-group kill is right.
+# With WORKER_EXECUTOR=0 the worker starts no child processes; the default control-group kill is right.
+# worker-executor: with the executor on, a stop or restart kills a call in progress together with the service (its
+# supervisor, the session or the proof). That call was PAID and ends NOT VERIFIED; nothing is refunded; the next start
+# records it failed, never runs it again, and removes its run directory once its groups are confirmed gone (design
+# 7.4; WK3). So with the executor on the unit is stopped only after the drain of live/DEPLOY.md (worker pause file,
+# then the drain line), never as a routine.
 KillMode=control-group
 TimeoutStopSec=30
 
@@ -34,6 +69,9 @@ ProtectHome=yes
 # Its task store. The identity key file (WORKER_SIGNER_KEY_FILE) lives under /etc/proof-of-call-worker (directory 0700,
 # file 0600, both owned by pocworker) and is only read.
 ReadWritePaths=/var/lib/proof-of-call-worker
+# worker-executor (enabled from step K3 on, kept at WORKER_EXECUTOR=0 too): WORKER_EXECUTION_DIR is a subdirectory of
+# the line above (no change); the run root is written by the calls and by the startup recovery.
+# ReadWritePaths=/run/proof-of-call-worker-run
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
@@ -52,6 +90,10 @@ UMask=0077
 LimitCORE=0
 
 # Small: a model loop and an MCP endpoint, at most 4 open tasks.
+# worker-executor: TOO SMALL for the executor. `executor-prove` reported about 1.07 GiB for its proving key in WX-1
+# (macOS, not this host), and the 32 MiB tmpfs is charged here too; a proof killed by MemoryMax is a paid call that
+# ends not verified. With the executor on, MemoryHigh, MemoryMax, TasksMax (the prover's threads count) and CPUQuota
+# are set from WX-3's measurement on this host, recorded in its evidence file — not from a guess here.
 MemoryHigh=512M
 MemoryMax=768M
 TasksMax=64

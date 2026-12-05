@@ -315,7 +315,7 @@ Files (no secrets in any of them; placeholders in `<...>`):
 | `live/deploy/poc-router.witness.env.example` | lines added to the witness Router's environment (`/srv/poc/start-router.sh`) |
 | `live/deploy/proof-of-call-worker.service` | `/etc/systemd/system/proof-of-call-worker.service` |
 | `live/deploy/proof-of-call-worker.env.example` | `/etc/proof-of-call-worker.env` (root, 0600) |
-| `live/deploy/witness.Caddyfile` | a second site block in `/etc/caddy/Caddyfile`, and lines in its global log filter (two for this rollout; two more filter lines, and after them the `@gateway_session` block, belong to the requester-executor rollout below) |
+| `live/deploy/witness.Caddyfile` | a second site block in `/etc/caddy/Caddyfile`, and lines in its global log filter (two for this rollout; two more filter lines, and after them the `@gateway_session` block, belong to the requester-executor rollout below; one more line, and after it the three `@grant_*` blocks, to the worker-executor rollout) |
 
 Ports on the host, all bound to 127.0.0.1: Router main 8510 (proxied, exact routes only), **Router facts 8511
 (`ROUTER_PRIVATE_FACTS_PORT`: never proxied, never opened; only the gateway in this process reads it)**, live 8600,
@@ -368,6 +368,10 @@ requester-executor rollout; not yet run on the host):
   (`"pause":"none"`, the stage noted) that session admission is back;
   **then, last, the Caddy `@router_buy` block back and the reload.** Purchases are opened only when everything
   behind them is in its final state; at that reload no purchase exists that could have a session.
+- **Worker-executor grants** (once a build serves them and `WITNESS_WORKER_EXECUTOR` is `restricted` or `1`;
+  specified, not yet implemented: tasks WS1, WS2): the same rules, with `WITNESS_WORKER_EXECUTOR` set to `0` and
+  noted beside `WITNESS_REQUESTER_EXECUTOR`, and the wait before `pause` covering registered grants as well (see
+  "Worker-executor rollout", "Planned maintenance on the witness").
 
 ### 0. Look before changing anything (read-only)
 
@@ -515,7 +519,8 @@ reads (`GET`) and completes normally.
 
 1. Add the two log-filter lines and the site block of `live/deploy/witness.Caddyfile` to `/etc/caddy/Caddyfile`
    (the demo block is not changed; the file's two further filter lines and then its `@gateway_session` block are
-   added later, in the requester-executor rollout below). `sudo caddy validate --config /etc/caddy/Caddyfile`, then
+   added later, in the requester-executor rollout below, and its grant filter line and `@grant_*` blocks later
+   still, in the worker-executor rollout). `sudo caddy validate --config /etc/caddy/Caddyfile`, then
    `sudo systemctl reload caddy`.
 2. Check from outside the host (read-only, admission still off):
    - routed: `GET https://witness.subethalabs.com/v1/witness` (200, `"admission":"off"`);
@@ -1077,6 +1082,454 @@ refunded**; a later attach for that purchase answers `409 session_exists`.
 
 Afterwards: record which sessions were cut (after a Caddy stop, the drain read's `ended` counts; after a restart
 of the live service, the recovery log's `sessionsInterrupted`), and remove the pause file only on the owner's word.
+
+## Worker-executor rollout (execution grants; the hired worker runs the call) — owner go-ahead required for each host step
+
+In worker-executor mode (specs/worker-executor-design.md) the **hired worker** runs the zkTLS session and the proof
+of a paid call on its own host. The requester registers a signed execution grant at the witness
+(`POST /v1/verifier-grants`), hands the worker the single-use payment header and the order, and the worker attaches
+to the purchase's Verifier through the witness with its own key (`GET /v1/verifier-grants/{paymentId}/session`, an
+HTTP/1.1 Upgrade). The witness host carries the stream, as for requester-executor sessions, and runs no executor and
+no proof for such a call. **No new public port, no firewall or security-group change, no new DNS record** on the
+witness host. The worker's host gains a size-capped filesystem, a dedicated directory, a pause file and an
+operator procedure.
+
+**Status: nothing in this section can be run yet, and none of it has been run anywhere.** Committed and tested on
+the development machine: the protocol module (task WP1: paths, header names, limits, bounds, thresholds, texts),
+the worker's execution store and run-root check (WK1), the witness's registration store and limit counters (WS0).
+**Not implemented in this commit:** WS1 (the grant routes, grantee admission and the grant view in the gateway),
+WS2 (the stage switch, restriction, the pause file and drain counts for this mode, the published limits), WK2 (the
+worker's settings, tools, pause file, drain line and health answer), WK3 (the real runner, crash recovery, the
+`executor-resolve` command). Every passage below marked *(specified; not yet implemented: …)* describes what the
+design and tasks documents require of that code; it is to be checked against the code, and the label removed,
+once that task is integrated. **The grant routes have never been run through Caddy** (the Caddy file's header says
+what is assumed), and **no worker host has a capped run root yet**.
+
+Files (no secrets; placeholders in `<...>`):
+
+| File | What changes |
+|---|---|
+| `live/deploy/witness.Caddyfile` | one more line in the global log filter (`request>headers>X-Subetha-Grant-Session-Request delete`), installed and verified first; then the three `@grant_*` blocks in the witness site (the attach with `stream_close_delay 200s`). The `@worker` route is unchanged: Caddy sets no response limit, so the 512 KiB answers of `execute_call` / `execution_state` pass (not verified through Caddy) |
+| `live/deploy/proof-of-call-live.witness.env.example` | `WITNESS_WORKER_EXECUTOR=0`; nothing else is new (the allow-list, the pause file and the drain read are the requester-executor mode's) |
+| `live/deploy/proof-of-call-worker.env.example`, `…-worker-01.env.example` | `WORKER_EXECUTOR=0` and, commented, `WORKER_EXECUTOR_PAUSE_FILE`, `WORKER_WITNESS_ORIGINS`, `SUBETHA_ZKTLS_DELIVERY_BIN`, `SUBETHA_ZKTLS_SRS_DAT`, `WORKER_DELIVERY_SHA256`, `WORKER_RUN_DIR`, `WORKER_EXECUTION_DIR`; `WORKER_EXECUTOR_STORAGE` stays unset |
+| `live/deploy/proof-of-call-worker.service`, `…-worker-01.service` | the required form of the run root (a 32 MiB tmpfs mounted by the host, in the header comment) and commented unit lines (`RequiresMountsFor=`, `ReadWritePaths=`), and the note that the resource limits come from WX-3 |
+
+### The gates
+
+"Recorded" means an evidence file with a **PASS** for a network condition that is still the supported one (tasks
+document section 8, the enabling rule). Today **WX-1 and WX-2a are recorded** (condition C: round trip at most
+300 ms and at least 1 Mbit/s per direction on requester–witness, requester–worker and worker–witness);
+**WX-2b, WX-3 and WX-4 have not been run**. The rollout is limited to condition C; a worker whose link to the
+witness is slower makes paid calls that end not verified, and the requester cannot see that link before paying.
+
+| Stage | Witness `WITNESS_WORKER_EXECUTOR` | Worker `WORKER_EXECUTOR` | Entered only after |
+|---|---|---|---|
+| Deployed, off | `0` | `0` | WS1, WS2, WK2, WK3 integrated and the build deployed (owner go-ahead, WOA-1 / WOA-2) |
+| Restricted acceptance | `restricted` | `1` on an approved worker host only | **the gate WL**: WX-1, WX-2a and **WX-2b** recorded, the local tests green with WET-16 passed (not skipped), the final review approved; **WX-3 recorded for that worker host** (WO-3: a host does not offer the mode before); steps W2 and W3 below; the owner's go-ahead (WOA-1, WOA-2) |
+| Public | `1` | `1` | the paid run WA-8 recorded (task WF3); **the body-privacy state "demonstrated"** (WX-4, set by task WB); the RE task F2 integrated; the owner's go-ahead (WOA-1) and the toolkit release, whose publication is the owner's (WOA-5) |
+
+A stage is never skipped. If the paid run is deferred, the mode ships switched off and the only description is
+"built and locally tested; not enabled".
+
+### What may be said about a run (WD-5, WM-7; design 11)
+
+- The body-privacy state is a constant of the release, `BODY_PRIVACY_STATE` in
+  `packages/protocol/src/execution-grant.ts`, committed as **`inconclusive`**. In that state no text says that
+  SubEtha's Verifier or front cannot obtain the response body, for this mode or for the requester-executor mode, and
+  the public stage stays closed. It changes only through task WB with WX-4's recorded evidence.
+- A run whose worker SubEtha operates (the demonstration worker on the demo host) carries, wherever it is shown or
+  cited, the label of `runLabel` (WD-5): "SubEtha operated the worker in this run and therefore saw the response as
+  the worker; the run shows the mechanism, not that SubEtha did not see the response." — with the further sentence
+  about the execution protocol only in the demonstrated state. A run with a worker operated by someone else is
+  labelled with that operator (WF5). "SubEtha did not see the response body" is said of a run only when both hold:
+  another operator, and the demonstrated state.
+- Evidence files hold no header value, owner key, token, grant or grantee signature, order or response.
+
+### The worker host (WOA-2)
+
+- **Another host than the requester's machine**, with the `delivery` binary and the SRS installed, the capped run
+  root of step K1, and the memory WX-3 shows it needs (`executor-prove` reported about 1.07 GiB for its proving key
+  in WX-1 on the development machine; that is not a figure for any host).
+- **Not the demo host.** Requirement WO-1 says the witness host runs no executor and no proof for a call in this
+  mode, and the demo host is the witness host (it also runs the demonstration worker, `proof-of-call-worker`, which
+  stays at `WORKER_EXECUTOR=0`). Coordinator decision (2026-12-05): the steps K1–K5 below are **not** applied to the
+  demo host. Putting an executor next to the witness would need a revision of the requirements by the owner, not a
+  deployment approval. (Design 15's WX-3 text mentions the demo host; that mention does not authorize it.)
+- The worker reaches the witness origin over the public network (TLS, port 443, no redirect followed). Its own
+  reverse proxy, if it is not behind the witness's Caddy, must admit request bodies of 256 KiB and answers of
+  512 KiB on its MCP path (no template for it here).
+
+### W1. Witness: deploy with the mode off — owner go-ahead required
+
+*(Specified; not yet implemented: WS1, WS2.)*
+
+1. Read-only first, as step 1 of the requester-executor rollout (the units, the deployed commit, `caddy version`).
+2. Back up `/etc/proof-of-call-live.env` and `/etc/caddy/Caddyfile` with a UTC timestamp suffix.
+3. Deploy the commit as step 4 of the witness rollout, **through "Before restarting the live service"** if
+   requester-executor sessions can exist at that moment (a restart cuts them: paid, not verified). Append
+   `WITNESS_WORKER_EXECUTOR=0`.
+4. **The data directory.** `WITNESS_DATA_DIR` (`/var/lib/proof-of-call-witness`) must exist before the service
+   starts: the registration store (WS0, committed) never creates it, refuses to start without it, creates only
+   `grants/` inside it, and syncs both directories at every start (it refuses to start if it cannot). The directory
+   was provisioned in the witness rollout; check it is there and in the unit's `ReadWritePaths=`. After the start,
+   `grants/` exists inside it. It is kept like the other stores: archived, never deleted as a fix.
+5. Check (read-only): the journal shows no configuration refusal (how an invalid value of the new variable is
+   refused is WS2's to define; `WITNESS_REQUESTER_EXECUTOR`'s refusal stops the whole live service, so keep the
+   backup of the environment file at hand); `GET /v1/witness`
+   through the public origin has `verifierGrants` (the published limits) and `disclosures.workerExecutor`, and does
+   not name `worker-executor` under `modes` or `modesRestricted`; the drain read answers as before.
+
+### W2. Witness: log protection, then the grant routes — owner go-ahead required (public exposure)
+
+1. **Log protection first, before any `@grant_*` block exists.** Add to the host's global log filter, next to the
+   existing `request>headers>Authorization delete`:
+
+   ```
+   request>headers>X-Subetha-Grant-Session-Request delete
+   ```
+
+   (and the two session lines of the requester-executor rollout's step 2, if they are not there yet). The header
+   carries the worker's signed session request for one purchase; without the line it is written wherever a
+   request is logged, `http.log.error` entries included. Verify exactly as in the requester-executor rollout's
+   step 2.1 — the file (`caddy adapt`), the running configuration (the admin endpoint, once confirmed), and the
+   error log with a marker value in `X-Subetha-Grant-Session-Request` as well as in the four headers named there.
+   **The error-log check stops the live service: an outage of the public demo and the witness for its duration**,
+   and, if requester-executor sessions can exist, it is done only after that rollout's drain (a stop cuts them:
+   paid, not verified). This line has not been checked on any Caddy yet.
+2. **Then the routes.** Add the three `@grant_*` blocks of `live/deploy/witness.Caddyfile`, as they are in the file
+   (`stream_close_delay 200s` from the first installation; no `stream_timeout`). Nothing else changes.
+   `sudo caddy validate --config /etc/caddy/Caddyfile`, then the reload — following the requester-executor rollout's
+   policy for reloads ("2. The Caddy route") whenever its sessions can exist.
+3. Check from outside the host (read-only; the stage still `0`). What Caddy answers itself (`404`, `413`) is Caddy's
+   behaviour; **every answer named as the gateway's below is specified, not yet implemented (WS1 for the routes and
+   their refusals, WS2 for the stage)**:
+   - routed to the gateway (its own JSON error, not Caddy's empty `404`): `POST /v1/verifier-grants` with
+     `Content-Type: application/json`, a body of a few bytes and no credentials (`401 unauthorized`; without that
+     content type or with an empty body the gateway answers `400 grant_invalid` first);
+     `GET /v1/verifier-grants/x` without credentials (`401`);
+     `GET /v1/verifier-grants/x/session` without the Upgrade (`426 upgrade_required`; Caddy may drop the
+     `Upgrade` response header, as B3 saw on the session route);
+   - not routed (Caddy's `404`): `PUT`/`DELETE` on those paths, `GET /v1/verifier-grants`, `POST
+     /v1/verifier-grants/x`, `/v1/verifier-grants/`, `/v1/verifier-grants/x/y`, `/v1/verifier-grants/.x`,
+     `/v1/verifier-grants/x/session/y`, and with `curl --path-as-is`: `/V1/verifier-grants`,
+     `/v1/./verifier-grants`, `//v1/verifier-grants`, `/v1/verifier-grants?x=1`, `/v1/verifier-grants%2Fx`;
+   - a declared body over 4 KiB on the registration, over 1 KiB on the two `GET` paths: Caddy's `413`;
+   - an attach (`Connection: Upgrade`, `Upgrade: subetha-verifier-grant-stream/1`) connects nothing at stage `0`;
+   - Caddy's log holds no `X-Subetha-Grant-Session-Request`, no `X-Subetha-Session-Nonce`, no
+     `X-Router-Owner-Key`, no `Authorization` and no request URI;
+   - every check of the witness rollout's step 7 and of the requester-executor rollout's step 2 still passes.
+4. These checks say the routes are the intended ones. **What only a real stream shows** — that the grant token
+   passes Caddy, that a registration arrives with its `Content-Length` and without `Transfer-Encoding`, the 180 s
+   lifetime across reloads, a 512 KiB worker answer — is shown first locally (task WE2, a local Caddy with these
+   blocks) and then on the host in W3. If any of it fails, stop: that is new work, not a setting.
+
+### W3. Witness: restricted acceptance (task WF1) — owner go-ahead required
+
+*(Specified; not yet implemented: WS1, WS2.)* Only after the gate WL and WX-3 for the worker host (above).
+
+1. **The allow-list** is `WITNESS_REQUESTER_EXECUTOR_PAYERS`, the ONE list for every restricted mode and every
+   restricted profile, published in `GET /v1/witness`: the rules of the requester-executor rollout's step 3.1
+   apply unchanged (dedicated test payers only, each told before being listed). A payer listed there is admitted by
+   **every** mode at stage `restricted`.
+2. Set `WITNESS_WORKER_EXECUTOR=restricted` with the acceptance payer on the list; restart through "Before
+   restarting the live service".
+3. Show on the host and record in `evidence/worker-executor-wf1-witness.md` (no header, key, token or signature):
+   `GET /v1/witness` names `worker-executor` under `modesRestricted` (not `modes`) with `restricted.payers` exactly
+   the list; a registration for a purchase of an unlisted payer answers `503 mode_off`; a grant presented by
+   another key and an expired grant connect nothing (no `101`, no session record for the purchase). Each purchase
+   made for these checks spends test USDC and is the owner's go-ahead.
+4. The stream checks on the real instance, as the requester-executor rollout's step 3a lists them for its route,
+   now for `subetha-verifier-grant-stream/1`: the Upgrade passes, a stream runs to the front's 180 s lifetime, a
+   configuration-changing reload leaves an attached stream running, the log holds no grantee session request and no
+   nonce after a real `101`. All must pass before the paid run (WF3) is counted.
+
+### W4. Witness: public — owner go-ahead required
+
+*(Specified; not yet implemented: WS2 — the stage `1` and what `GET /v1/witness` then publishes.)* Only with WF3
+recorded **and** the state "demonstrated" (task WB). `WITNESS_WORKER_EXECUTOR=1`, through "Before
+restarting the live service". The toolkit release that proposes the mode, and its publication, are the owner's.
+
+### Planned maintenance on the witness: one pause file for both modes
+
+*(Specified; not yet implemented: WS2.)* `WITNESS_SESSION_PAUSE_FILE` governs this mode with the same two steps as
+the requester-executor mode, and it is **one file for both**: whatever it says applies to both modes at once.
+`withdraw` takes this mode out of the description too, while registrations and grantee attaches of purchases
+already made are still admitted; `pause` refuses new registrations and new grantee attaches (`503 mode_off`) as
+well as new payer attaches; the owner's grant view read, a registration's identical retrieval and streams already
+admitted continue. The drain read counts grantee admissions and grantee sessions with the payer ones.
+
+The order of "Before restarting the live service" is kept, with one change to its step 2: **wait for the later of
+the two** — that section's rule (the session deadlines of the purchases made before `withdraw` was confirmed), and,
+for this mode, **180 s (the session deadline) from that confirmation**, so that every grant already registered has
+attached or lapsed (design 5.5). Then `pause`, then `"drainComplete": true`, then the restart or reload, then the
+file removed and admission verified. A requester whose purchase was made and whose worker attaches after `pause`
+has paid for a call that ends not verified; nothing is refunded. A restart without this order cuts attached grantee
+streams the same way.
+
+### K1. Worker host: the capped run root — owner go-ahead required (mounting a filesystem on a host)
+
+The run root is where the executor's processes write: the order file (it holds the single-use payment header), the
+session's output, the response plaintext (`executor/private/secret.json`) until cleanup, and the proof. Its size is
+the bound, so it must be a filesystem of its own (design 7.1).
+
+1. `id -u pocworker`, `id -g pocworker` (read-only).
+2. **Look at the path first (read-only):** `sudo ls -la /run/proof-of-call-worker-run` and `findmnt
+   /run/proof-of-call-worker-run`. It must be **absent, or an empty directory that is not a mount**. If it is a
+   directory with entries, or a mount that is not this tmpfs, **stop**: entries there can be the residue of an
+   interrupted call (the order file with the payment header, the response plaintext), and mounting over them hides
+   them from the worker's recovery while leaving them on disk. They are handled by "Residue in a run root that is
+   not the tmpfs" below, before any mount.
+3. Add the `tmpfs` line from the header of `live/deploy/proof-of-call-worker.service` to `/etc/fstab`, with those
+   numbers; `sudo systemctl daemon-reload`, which generates a mount unit for the path; start it with
+   `sudo systemctl start "$(systemd-escape -p --suffix=mount /run/proof-of-call-worker-run)"` — systemd creates
+   the empty mount point if it does not exist, and mounts it again at every boot (`/run` itself is emptied at boot).
+4. Check (read-only): `findmnt -no FSTYPE,SIZE,OPTIONS /run/proof-of-call-worker-run` shows `tmpfs`, `32M`, and
+   `nosuid,nodev,noexec`; `stat -f -c '%b %s' /run/proof-of-call-worker-run` (blocks and block size, the two
+   numbers `checkRunRoot` multiplies) multiplies to at most 33554432;
+   `stat -c '%U %a %d' /run/proof-of-call-worker-run` shows `pocworker 700` and a device number different from
+   `stat -c %d /run` and from that of the execution directory (K2). These are the conditions `checkRunRoot`
+   (`agents/worker-service/src/storage-check.ts`, WK1, committed) evaluates: identity, cap, accessibility, never
+   contents. That the service calls it at start and before each reservation, and keeps the executor off when it
+   fails, is **specified, not yet implemented (WK2)**. None of it has been tried on a Linux tmpfs yet.
+5. Never larger than 32 MiB, never a directory on the root filesystem, never shared between two workers.
+
+### K2. Worker host: the execution directory
+
+`WORKER_EXECUTION_DIR` (`/var/lib/proof-of-call-worker/executions` in the example) is **dedicated** to the
+execution store: records, the worker's own copy of each bundle, quarantine records and the lock. Only the service
+writes there. **Committed (WK1, the store itself):** it creates the directory (mode `0700`) when it is constructed;
+it refuses any write that would take the directory over its 16 MiB budget (the filesystem must actually have that
+much free); requester access to a bundle ends ten minutes after the task's deadline and to a record 24 hours after
+it, decided by the clock at each read; one collection pass (`collect()`) deletes only what belongs to executions
+whose `cleanup` is `"done"`, and turns an expired record whose cleanup is not done into a quarantine record, which
+stays until an operator resolves it. **Specified, not yet implemented (WK2):** constructing the store in the
+service, and running the collector after startup and then every 60 s, which is what makes physical deletion happen
+within two minutes of the end of access — for executions with `cleanup: "done"` only, never for unresolved ones.
+
+**It permanently contains `executor.lock.acquire/` with exactly one entry** — `free`, or `owner.<pid>.…` while a
+start is acquiring — and usually `executor.lock`. These are part of the store, counted in its budget, and are never
+removed or "cleaned up" by hand; a stopped service's `executor.lock` names a dead process and the next start takes
+it over by itself. The directory is archived, never deleted as a fix.
+
+### K3. Worker host: deploy with the executor off — owner go-ahead required
+
+*(Specified; not yet implemented: WK2, WK3.)*
+
+1. **The run root reachable by the service, first.** Enable the two commented run-root lines of
+   `live/deploy/proof-of-call-worker.service` — `RequiresMountsFor=` (the unit does not start without the mount)
+   and `ReadWritePaths=` for the run root (under `ProtectSystem=strict` the run root is otherwise read-only to the
+   service, and its recovery could not remove what an interrupted call left: the order file with the payment
+   header, the response plaintext). `sudo systemctl daemon-reload`. **These two lines stay enabled from now on,
+   also at `WORKER_EXECUTOR=0`**, for as long as an execution record, a quarantine record or a run-root entry can
+   exist on this host (in practice: until the worker is retired from this mode and the rollback's last step is
+   done). They are not a capability: they offer nothing to a requester.
+2. Deploy the build; append the worker-executor lines of the env example with `WORKER_EXECUTOR=0` and the real
+   paths and digest; leave `WORKER_EXECUTOR_STORAGE` unset; restart at a moment with no hire running.
+3. With `0` the worker gives no v2 acceptance and answers `executor_off`, and its startup still loads the execution
+   store and reconciles the run root (design 7.4, 7.5), so an earlier run's residue is cleaned or quarantined
+   whatever the switch says. Check: the startup report names the storage checks' result and no unresolved
+   obligation; an ordinary hire works as before.
+
+### K4. Worker host: WX-3 (task WF2) — owner go-ahead required
+
+*(The procedure is design 15's; the supervisor it runs under and the startup report it reads are specified, not
+yet implemented: WK2, WK3.)* The worker service stays at `WORKER_EXECUTOR=0` throughout; **the measurement is run
+in isolation**, so that its limits are not the unit's present ones and nothing it does is a call:
+
+- **The measurement command itself is not specified yet** (design 15 gives the procedure, not a command; the
+  supervisor it runs under is WK3's). Until it is, this runbook cannot claim that the measurement leaves the
+  worker's production data untouched; the rules below are what that command must satisfy, and they are checked
+  against it when it exists;
+- as a one-off transient unit, e.g. `sudo systemd-run --unit=poc-wx3 --uid=pocworker --gid=pocworker
+  -p MemoryMax=<generous, well above the expected peak> -p TasksMax=<generous> -p ProtectSystem=strict
+  -p ReadWritePaths=<the two disposable directories below, and nothing else> --wait <the WX-3 command>`: its write
+  exceptions name **exactly** the disposable paths, never `/var/lib/proof-of-call-worker` or the worker's run root;
+- on **disposable** storage only: a separate 32 MiB tmpfs mounted the same way (for example
+  `/run/proof-of-call-worker-wx3`) as its run root, and a separate, newly created, empty execution directory (for
+  example `/var/lib/proof-of-call-worker-wx3-exec`) as its `WORKER_EXECUTION_DIR` — the execution records, the
+  quarantine records and the lock files of the measurement live there, never in the worker's own execution directory,
+  and no measurement entry ever appears in the worker's run root (it would be an unowned entry there);
+- with a **fixture-only configuration**: its own environment, not `/etc/proof-of-call-worker.env`; the WX-1 world on
+  this host's loopback only (a local Verifier and the fixture provider, a recorded lab pair). **No witness origin,
+  no Router purchase, no paid call, no real payment header, not the worker's identity key.**
+- afterwards the disposable tmpfs is unmounted and the disposable execution directory removed (both hold fixture
+  data only); the evidence file records that they were.
+
+Measured, with the host's other services running as in production: session, proof, and both under the worker's
+supervisor, five times each; peak memory, times, the run root's largest usage, the other services' health; then the
+containment, storage and cleanup cases (design 15). The evidence goes to `evidence/worker-executor-wx3-<host>.md`.
+**The unit's `MemoryHigh`, `MemoryMax`, `TasksMax` and `CPUQuota` are then set from it and applied before K5**
+(edit the unit, then `sudo systemctl daemon-reload`; they take effect at K5's restart); the
+executor is never switched on under the present small limits. If WX-3 does not pass, this host does not offer the
+mode (WO-3) and stays at `0`.
+
+### K5. Worker host: switching the executor on — owner go-ahead required
+
+*(Specified; not yet implemented: WK2, WK3.)* In this order:
+
+1. **The witness at `restricted`** (W3), checked in `GET /v1/witness`.
+2. **On the worker, paused first:** put the pause file in place (`WORKER_EXECUTOR_PAUSE_FILE`; write a complete
+   temporary file in the same directory and rename it onto the path); check that the resource limits measured in
+   K4 are in the unit (the run-root lines have been enabled since K3); set `WORKER_EXECUTOR=1`;
+   `sudo systemctl daemon-reload`; restart at a moment with no hire running.
+3. Read the startup report: the storage checks passed, no override, no unresolved obligation, no unreadable
+   record. If a check failed, see "The storage checks' reasons" below; the executor stays off by itself.
+4. **Then remove the pause file.** From now on the worker gives v2 acceptances and reservations. Verify with the
+   health answer (not `drained`, not off). (This paused start, then the check, then the removal of the file, is the
+   order the coordinator settled on 2026-12-05; the tasks brief's shorter "pause file absent → executor on" ends in
+   the same state.)
+
+### The storage checks' reasons
+
+The four reasons are what `checkRunRoot` (WK1, committed) returns. **Specified, not yet implemented (WK2):** the
+service calls it at start and before each reservation, keeps the executor off when it fails (no v2 acceptance,
+`executor_off` for reservations), and names the reason in the startup report and the health answer. None of the
+reasons is caused by what is inside the run root; the contents are the reconciliation's business (WK3), which runs
+whatever the check answered, as long as the run root can be listed.
+
+**No reason is ever fixed by mounting over a path that has entries.** First diagnose, read-only:
+`sudo ls -la <WORKER_RUN_DIR>`, `findmnt <WORKER_RUN_DIR>`, and `stat -c '%d %U %a %F' <WORKER_RUN_DIR>
+<WORKER_RUN_DIR>/.. <WORKER_EXECUTION_DIR>` (as root, and once more as the service's user with `sudo -u
+pocworker`, to see what the service can stat).
+
+| Reason | Meaning | What the operator does |
+|---|---|---|
+| `run_root_missing` | `WORKER_RUN_DIR` does not exist, or is not a directory | absent: K1 from step 2 (nothing can be hidden). Something that is not a directory: stop and tell the owner; do not remove it |
+| `run_root_inaccessible` | it cannot be examined, listed or written, or its size cannot be read | owner and mode (`pocworker`, `0700`), and the unit's `ReadWritePaths=` line for it (K3 step 1; after editing the unit, `sudo systemctl daemon-reload`, then restart). Never a mount |
+| `run_root_same_filesystem`, a device equal | the run root's device equals its parent's (it is a plain directory, not a mount) or the execution directory's | if it is **empty**: K1 from step 2. If it has **entries**: "Residue in a run root that is not the tmpfs" below — not a mount. If the execution directory is on the run root's filesystem: the configuration is wrong; stop and tell the owner |
+| `run_root_same_filesystem`, a lookup failed | the execution directory or `<run root>/..` could not be stat'ed by the service, so identity cannot be shown | an access problem of the **execution directory** (its path, owner, the unit's `ReadWritePaths=`) or of the parent; fix that access (a unit edit is followed by `sudo systemctl daemon-reload` before the restart). Never mount anything for it |
+| `run_root_not_capped` | its total size is above 32 MiB, or not a positive number | a tmpfs of the wrong size: `sudo mount -o remount,size=32m <WORKER_RUN_DIR>` (a tmpfs remount keeps and shows its entries) and correct `/etc/fstab`. Any other filesystem there: treat its entries as residue (below) before it is unmounted and replaced |
+
+### Residue in a run root that is not the tmpfs
+
+*(Specified, not yet implemented: WK2, WK3.)* Entries in a plain directory (or in a mount about to be replaced) can
+be an interrupted call's: they may hold the payment header and the response plaintext. They are dealt with by the
+worker's own recovery and the quarantine procedure **at that path, before** any tmpfs is mounted there:
+
+1. Keep the worker at `WORKER_EXECUTOR=0`, with the pause file in place, and the `ReadWritePaths=` line for the path
+   enabled (K3 step 1); do not add the tmpfs line yet (and comment out `RequiresMountsFor=` for this one start, so
+   that the unit starts without the mount); after that edit, `sudo systemctl daemon-reload` — without it the loaded
+   unit keeps the old dependency. Then restart. The startup's reconciliation lists the directory, checks the
+   recorded processes, removes owned residue whose processes are confirmed gone, and quarantines the rest.
+2. Resolve every quarantine as in "Quarantine and `executor-resolve`" (an unowned entry: by the operator's
+   statement, without opening its files).
+3. Only when `sudo ls -A <WORKER_RUN_DIR>` prints nothing: stop the worker, K1 from step 2, enable
+   `RequiresMountsFor=` again in the unit, **`sudo systemctl daemon-reload` again** (K1's own reload came before this
+   edit, so it did not load the restored dependency), then start. Do not delete entries by hand at any point.
+
+**Every edit of a unit file in this section** (the run-root lines, the resource limits, a `ReadWritePaths=` fix) is
+followed by `sudo systemctl daemon-reload` before the unit is started or restarted; otherwise systemd keeps running
+the previous definition.
+
+### Execution store refusals at start
+
+The store (WK1, committed) refuses rather than guess. Its error codes are `locked`, `unreadable`, `inconsistent`,
+`storage` and `publish_uncertain`; how the service prints them is WK2's *(not yet implemented)*. None of them is
+ever treated as "nothing there", and none is repaired by deleting files.
+
+- **`locked`**: another instance holds the store, or is acquiring it right now. First make sure no other process
+  uses the directory (`systemctl status proof-of-call-worker`, and no hand-started copy). If none does, look
+  (read-only): `sudo ls -la <WORKER_EXECUTION_DIR>/executor.lock.acquire`.
+  - One entry, `free` or `owner.<pid>.…` of a process that no longer exists: the store takes it over by itself; a
+    persisting `locked` then means the pid is alive (see the last point).
+  - **EMPTY — the one operator repair.** This arises only if the very first start on this directory died between
+    two adjacent steps, or power was lost before that start had synced the directory. Every start then answers
+    `locked`. With **every starter stopped** (the unit stopped, nothing else that could start the worker on this
+    directory), create the missing entry as the service's user, and start again:
+    `sudo -u pocworker mkdir -m 0700 <WORKER_EXECUTION_DIR>/executor.lock.acquire/free`. Never remove the
+    directory, and never make `free` while anything could be starting.
+  - More than one entry, or a name that is not one of those two forms: not the store's doing. Change nothing; stop
+    and tell the owner.
+  - The lock or the entry names a process id that a live, unrelated process now uses, or the lock was written under
+    another host name (the host was renamed): the store refuses, and **no repair is specified** in the design or the
+    tasks. Change nothing; stop and tell the owner.
+- **`unreadable`, `inconsistent`, `storage`, `publish_uncertain`**: the executor stays off. Archive the directory
+  (copy, never move), change nothing in it, and tell the owner.
+
+### Quarantine and `executor-resolve`
+
+*(Specified; not yet implemented: WK2, WK3.)* Two things keep the executor off until an operator resolves them, at
+every restart, however many: a run-root entry that no record names (an **unowned** quarantine), and a call whose
+processes could not be confirmed gone (`cleanup: "unconfirmed"`, which becomes a quarantine record when its access
+ends). Retained results are still answered while their access lasts; **expiry never deletes a quarantined
+record, its process identities or its files**.
+
+1. Find the quarantine key in the startup report: `<taskId>-<seq>` for an execution, `entry-<sha256 of the entry
+   name>` for an unowned entry.
+2. Establish that nothing of it runs: no process of the recorded supervisor identities (`ps -o pid,pgid,lstart,args
+   -u pocworker`, read-only). For an unowned entry **the operator's statement is the only containment evidence**:
+   look at the entry's name and age (`sudo ls -la /run/proof-of-call-worker-run`), and do not open, print or copy
+   the files inside — they can hold the payment header and the response plaintext.
+3. Run `executor-resolve <key>` (coordinator decision 2026-12-05: the key form of tasks 4A and WK3, which an
+   unowned entry needs since it has no task; design 7.1's `<task> <seq>` is being amended). **The user and
+   environment it runs with, how it takes the store's lock (the store admits one process at a time), and whether the
+   service must be stopped first are WK3's to specify**; this step is completed when WK3 is integrated. The command
+   prints an unowned entry's name and says it will delete it before doing so.
+4. Outcomes: `resolved` → the record is removed, the slot released if it held one, and readiness is evaluated again;
+   `unconfirmed` → nothing changed, the executor stays off (a process is still there: do not force it);
+   `unknown` → wrong key.
+
+Never resolve anything by deleting files in the run root or the execution directory by hand.
+
+### Planned maintenance on the worker: pause, drain, then the switch
+
+*(Specified; not yet implemented: WK2, WK3.)* A stop or restart of the worker kills a call in progress (the unit's
+`KillMode=control-group`): **that call was paid and ends not verified; nothing is refunded**, and it is never run
+again. So every planned stop, restart or switch-off goes in this order:
+
+1. **Pause:** put the pause file in place (temporary file, then rename). From then: no v2 acceptance and no new
+   reservation (`executor_off`); **a reservation already granted is honoured** and its call runs to its end.
+2. **Wait for the drain line** — logged once, and `executor: "drained"` in the health answer: no reservation live
+   and no call before its cleanup is done. Nothing else counts ("no call right now" is not a drain).
+3. Restart, stop, or **the hard switch**: `WORKER_EXECUTOR=0` and a restart. With `0` the startup still runs in
+   full (records loaded, the run root reconciled, residue removed once its processes are confirmed gone);
+   reservations and first hand-overs answer `executor_off`; identical replays and `execution_state` keep answering
+   from retained records until their retention ends. Keep the execution directory and the run root mounted.
+4. **Resume explicitly:** remove the pause file and verify the health answer. Where the file is kept on purpose,
+   say so in the record.
+
+The hard switch without the drain is a disruptive stop: in-flight calls end `failed` (paid, not verified) and live
+reservations are dropped. Record it as such.
+
+### Rollback (each step: owner go-ahead required; nothing is restored, nothing is deleted)
+
+*(Specified, not yet implemented: the witness's stage and pause handling for this mode, WS2; the worker's pause
+file, drain line, hard switch and recovery, WK2 and WK3. The restarts, reloads and unmount are ordinary systemd,
+Caddy and mount operations.)*
+
+1. **Witness `withdraw`** (the pause file, as above): no toolkit buys anew in either mode.
+2. **Worker pause file** (worker step 1): no new reservation.
+3. Wait for the later of the witness's two waits (the requester-executor rule, and 180 s for this mode).
+4. **Witness `pause`**, then wait for `"drainComplete": true` on the witness **and** the drain line on the worker.
+5. **Both switches:** `WITNESS_WORKER_EXECUTOR=0` (restart of the live service at a moment with no demo run in
+   progress), and the worker's hard switch. Then remove the pause files, or keep them; record which.
+6. **Keep the `@grant_*` blocks**: they serve the owner's grant view, which requesters need to verify and audit
+   what they bought (removing them gives that up, and does not end attached streams). Keep `grants/` on the
+   witness and the execution directory on the worker; archive, never delete.
+7. Unmount the run root only after the worker has restarted at `0`, its reconciliation removed every entry, and no
+   quarantine is left. Never unmount it with entries in it.
+
+### Emergency
+
+- **Witness side:** as "Emergency termination" of the requester-executor rollout: write `pause` first; stopping
+  Caddy is the only immediate cutoff known — **shown by B3 for the session route only, assumed and not verified for
+  the grant stream** — and it takes the whole public surface down, including the demonstration worker's MCP route.
+  A stream cut is the purchase's one session: paid, not verified, nothing refunded.
+- **Worker side:** stopping the worker unit kills its call at once (paid, not verified) — that is systemd's
+  `KillMode=control-group`. The recovery described next is *specified, not yet implemented (WK3)*. The run directory — with
+  the order file (the payment header) and possibly the response plaintext — stays on the tmpfs until the next
+  start's recovery removes it once the processes are confirmed gone. So **start the worker again** (at `0` if it is
+  to stay off) so that recovery runs; do not leave a stopped worker with residue, and do not delete the residue by
+  hand.
+
+### What to watch
+
+*(The startup report, the drain line and the quarantine listing are specified, not yet implemented: WK2, WK3; the
+witness's counts of grantee work: WS2. `systemctl` and `df` are the host's.)*
+On the worker: the startup report, the drain line, any quarantine or `unconfirmed` call, the unit's memory peak
+against WX-3's figure, and the run root's usage (`df -B1 /run/proof-of-call-worker-run`). On the witness: the drain
+read, any `verifier_unreachable` or `interrupted` session end. No task adds monitoring of the new events; that is a
+runbook item of WF1 and WF2 (tasks section 4, "Gaps, stated").
 
 ## zUSDC inbound rollout (witness Router, rail `subetha-exact`) — owner go-ahead required for each step
 

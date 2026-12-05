@@ -1232,7 +1232,7 @@ available only after WZ2.
 | WX2a | the same worktree, harness file and sha256 | (evidence file, to be integrated) | | | result and condition: **PASS, condition C** (RTT 300 ms, 1 Mbit/s); A and B also pass |
 | WP1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WP1" below. Full suite on the integrated tree: 1596 passed, 1 skipped |
 | WK1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WK1" below. Two SHOULD findings of round 3 applied afterwards by an Opus writer and not reviewed again |
-| WS3 | | | | | |
+| WS3 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WS3" below. Documentation review only: no Caddy validation, no Linux/systemd run |
 | WX4 | | | | | state: |
 | WK2 | | | | | |
 | WS0 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WS0" below. The last fix (data directory resolved with realpath) was made by an Opus writer and confirmed in round 4 |
@@ -1468,4 +1468,24 @@ Where these differ from section 4A, these win (`agents/requester/src/transport-w
   `reserve_execution` (WR3). The witness-description check is structural (no strict parser yet).
 - **Not shown by WR1:** a real worker, witness, MCP or TLS; real kills and cross-process races; filesystems without
   hard links (`reservation_not_recorded` before purchase); `planCall` / `verifyCall` with this transport.
+
+### From WS3 (reviews `specs/reviews/worker-executor-ws3-review{1,2,3}.md`)
+
+- **Labels to remove as tasks land:** the runbook section "Worker-executor rollout" and the env/unit comments
+  mark what is "specified, not yet implemented" by task (WS1: the three gateway routes and their answers; WS2:
+  `WITNESS_WORKER_EXECUTOR`, restriction, the pause file covering this mode, drain counts; WK2: every
+  `WORKER_*` executor name, the worker pause file, the drain line, the health value, calling the storage check;
+  WK3: crash reconciliation, `executor-resolve`). Each of those tasks' reviews checks the runbook against what it
+  built; the coordinator removes the labels afterwards (a documentation pass, as was done after B2).
+- **Design amendments recorded here:** the operator command is `executor-resolve <key>` (design 7.1's
+  `<task> <seq>` form is superseded; WK3 specifies the user/environment, locking and whether the service must be
+  stopped). The enabling order is: pause file in place → executor on → read the startup report → remove the file.
+- **Owner decisions the runbook depends on:** the demo host is the witness host and stays excluded from the worker
+  steps — co-locating an executor with the witness contradicts requirement WO-1 and needs a requirements revision,
+  not a deployment approval; a worker host other than the witness host is needed for the paid run. The worker
+  unit's limits (`MemoryMax=768M`, `TasksMax=64`) cannot fit the prover (about 1.07 GiB in WX-1): the executor is
+  not switched on until WX-3's measured limits are applied.
+- **Not verified:** the grant routes and the new log-filter line through Caddy (WE2, then WF1); 512 KiB tool
+  answers through Caddy; the tmpfs line, the generated mount unit and the run-root check on a real Linux host
+  (WK3, WX-3); the WX-3 measurement command is not specified yet.
 
