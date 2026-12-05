@@ -8,8 +8,9 @@
  */
 import { readFileSync, statSync } from "node:fs";
 
-import { getAddress, recoverMessageAddress, type Hex } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { getAddress, hashMessage, hexToBytes, recoverMessageAddress, type Hex } from "viem";
+import { privateKeyToAccount, publicKeyToAddress } from "viem/accounts";
 
 import {
   acceptanceSignable,
@@ -87,6 +88,24 @@ export async function recoverTextSigner(text: string, signature: unknown): Promi
   if (!isSignatureHex(signature)) return undefined;
   try {
     return getAddress(await recoverMessageAddress({ message: text, signature: signature as Hex }));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `recoverTextSigner` without a promise, for code that builds a view synchronously. Same rule: the EIP-55 address
+ * that signed `text` (EIP-191 personal_sign), or `undefined` for a malformed or unrecoverable signature.
+ */
+export function recoverTextSignerSync(text: string, signature: unknown): string | undefined {
+  if (!isSignatureHex(signature)) return undefined;
+  try {
+    const bytes = hexToBytes(signature as Hex);
+    const v = bytes[64]!;
+    const recovery = v === 27 || v === 28 ? v - 27 : v;
+    if (recovery !== 0 && recovery !== 1) return undefined;
+    const point = secp256k1.Signature.fromCompact(bytes.slice(0, 64)).addRecoveryBit(recovery).recoverPublicKey(hexToBytes(hashMessage(text)));
+    return getAddress(publicKeyToAddress(`0x${point.toHex(false)}`));
   } catch {
     return undefined;
   }

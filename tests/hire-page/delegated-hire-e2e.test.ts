@@ -7,7 +7,7 @@
  * the tree and the reservation settles to the sum of the sub-worker's ledger.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -29,12 +29,12 @@ import { workerAccessOf, workerRequestListener } from "../../agents/worker-servi
 import { WorkerService } from "../../agents/worker-service/src/service.js";
 import { TaskStore } from "../../agents/worker-service/src/store.js";
 import { outputGuard } from "../../live/src/guard.js";
-import { DEFAULT_INSTRUCTION, delegatedInstructionOf, HireDesk, productionDelegatedRequester, type HireConfig, type HireGate, type HireProvider } from "../../live/src/hire.js";
+import { DEFAULT_INSTRUCTION, delegatedInstructionOf, HireDesk, productionDelegatedRequester, withNestedAnswerText, type HireConfig, type HireGate, type HireProvider } from "../../live/src/hire.js";
 import { initializeBudget } from "../../live/src/limits.js";
 import { createLiveServer } from "../../live/src/server.js";
 import { LiveService } from "../../live/src/service.js";
 import type { EnsSnapshot } from "../../packages/identity/src/ens.js";
-import { signerFromPrivateKey, type IdentitySigner } from "../../packages/identity/src/sign.js";
+import { recoverTextSigner, signerFromPrivateKey, type IdentitySigner } from "../../packages/identity/src/sign.js";
 import { canonicalFinalOrder } from "../../packages/protocol/src/index.js";
 import { readJson } from "../../packages/runtime/src/fsutil.js";
 import { CANARY, fakeLab, fakeRouter, sessionRecorded, type FakeLab, type FakeRouter } from "../fakes.js";
@@ -327,8 +327,12 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     expect(view.hire.worker).toMatchObject({ ensName: NAME, records: { address: w1.signer.address }, pinnedAddress: "127.0.0.1" });
     expect(view.hire.steps).toEqual([expect.objectContaining({ step: "resolve", state: "done" }), expect.objectContaining({ step: "challenge_signed", state: "pass", expectedSigner: w1.signer.address })]);
     expect(view.hire.answer).toMatchObject({ present: true, untrusted: true, signature: { checkedAgainst: w1.signer.address, valid: true } });
-    // The worker signed delegated digests: the page withholds a rebuilt answer text and keeps the signature.
-    expect(view.hire.signedTexts.answer).toMatchObject({ text: null, validByRequester: true });
+    // The worker signed delegated digests: the page rebuilds that exact text from the requester's records, and anyone
+    // can recover the signer from it.
+    expect(view.hire.signedTexts.answer).toMatchObject({ validByRequester: true });
+    expect(view.hire.signedTexts.answer.text).toContain("task: " + taskId);
+    expect(await recoverTextSigner(view.hire.signedTexts.answer.text, view.hire.signedTexts.answer.signature)).toBe(w1.signer.address);
+    expect(await recoverTextSigner(view.hire.signedTexts.acceptance.text, view.hire.signedTexts.acceptance.signature)).toBe(w1.signer.address);
     // W1's claims cite the sub-worker's call and are backed by it (checked by R2's verdict).
     expect(view.hire.claims.length).toBe(answer.claims.length);
     for (const claim of view.hire.claims) expect(claim).toMatchObject({ source: "sub_worker_call", childTaskId, callNumber: 1, status: "backed", matched: true });
@@ -345,6 +349,34 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     expect(child).toMatchObject({ childTaskId, parentTaskId: taskId, ensName: CHILD, status: "answered", attribution: { acceptanceValid: true, answerSignatureValid: true }, summary: { reservedCalls: 1, verifiedCalls: 1 }, problems: [] });
     expect(child.worker).toMatchObject({ ensName: CHILD, records: { address: w2.signer.address }, operatedBySubEtha: true });
     expect(child.snapshot).toMatchObject({ address: w2.signer.address, block: "7000000" });
+    // The sub-worker's own signed texts, recoverable to its address the same way.
+    expect(child.signedTexts).toMatchObject({ signer: w2.signer.address, ensName: CHILD });
+    expect(await recoverTextSigner(child.signedTexts.acceptance.text, child.signedTexts.acceptance.signature)).toBe(w2.signer.address);
+    expect(await recoverTextSigner(child.signedTexts.answer.text, child.signedTexts.answer.signature)).toBe(w2.signer.address);
+    // No text is offered once the records no longer rebuild what was signed, or the requester's check did not pass.
+    const part = { signedTexts: view.hire.signedTexts };
+    const textOf = (): unknown => (withNestedAnswerText(part, home) as any).signedTexts.answer.text;
+    expect(textOf()).toBe(view.hire.signedTexts.answer.text);
+    const tamper = (file: string, change: (value: any) => void): void => {
+      const full = path.join(home, file);
+      const original = readFileSync(full, "utf8");
+      const value = JSON.parse(original);
+      change(value);
+      writeFileSync(full, JSON.stringify(value));
+      expect(textOf()).toBeNull();
+      writeFileSync(full, original);
+      expect(textOf()).toBe(view.hire.signedTexts.answer.text);
+    };
+    tamper("hire-seqs.json", (value) => { value.seqs = []; });
+    tamper("worker-answer.json", (value) => { value.answer = value.answer + " and more"; });
+    tamper("worker-answer.json", (value) => { value.claims = []; });
+    tamper("hire.json", (value) => { value.result.valid = false; });
+    tamper("hire.json", (value) => { value.acceptance.text = value.acceptance.text.replace("nonce: ", "nonce: 0"); });
+    const seqsFile = path.join(home, "hire-seqs.json");
+    renameSync(seqsFile, seqsFile + ".away");
+    expect(textOf()).toBeNull();
+    renameSync(seqsFile + ".away", seqsFile);
+    expect(textOf()).toBe(view.hire.signedTexts.answer.text);
     expect(child.answer).toMatchObject({ present: true, untrusted: true });
     expect(child.claims.length).toBeGreaterThan(0);
     expect(child.claims.every((claim: { matched: boolean }) => claim.matched)).toBe(true);

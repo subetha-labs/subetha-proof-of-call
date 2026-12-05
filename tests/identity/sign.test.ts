@@ -5,7 +5,7 @@ import path from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { loadSignerFile, recoverTextSigner, signAcceptance, signAnswer, signerFromPrivateKey, verifyAcceptance, verifyAnswer } from "../../packages/identity/src/sign.js";
+import { loadSignerFile, recoverTextSigner, recoverTextSignerSync, signAcceptance, signAnswer, signerFromPrivateKey, verifyAcceptance, verifyAnswer } from "../../packages/identity/src/sign.js";
 import { acceptanceText, sha256Hex, suppliedEntryOf, type HireBinding, type SuppliedEntry, type SupplyResultInput, type TaskBody } from "../../packages/protocol/src/witness.js";
 
 // Fresh throwaway keys only (never a real key).
@@ -150,6 +150,24 @@ describe("final answer (7.2, K-6, AT-7)", () => {
     expect(await verifyAnswer(acceptance.text, { ...body, signature: acceptance.signature }, supplied, worker.address)).toMatchObject({ valid: false });
     expect(await verifyAcceptance(hire, task, answer.signature, worker.address, NOW)).toMatchObject({ valid: false, reason: "wrong_signer" });
     expect(await recoverTextSigner(acceptance.text, acceptance.signature)).toBe(worker.address);
+  });
+});
+
+describe("recoverTextSignerSync", () => {
+  it("agrees with recoverTextSigner on signed, edited and malformed input", async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const signer = signerFromPrivateKey(generatePrivateKey());
+      const text = `line one ${round}\nline two`;
+      const signature = await signer.signText(text);
+      expect(recoverTextSignerSync(text, signature)).toBe(signer.address);
+      expect(recoverTextSignerSync(text, signature)).toBe(await recoverTextSigner(text, signature));
+      expect(recoverTextSignerSync(text + "x", signature)).toBe(await recoverTextSigner(text + "x", signature));
+      expect(recoverTextSignerSync(text + "x", signature)).not.toBe(signer.address);
+      for (const bad of [undefined, "", "0x", signature.slice(0, -2), signature.slice(0, -2) + "02", "0x" + "00".repeat(65)]) {
+        expect(recoverTextSignerSync(text, bad)).toBe(await recoverTextSigner(text, bad));
+        expect(recoverTextSignerSync(text, bad)).toBeUndefined();
+      }
+    }
   });
 });
 

@@ -22,7 +22,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 
-import { BudgetTree } from "../../agents/requester/src/budget-tree.js";
+import { BudgetTree, readHireSeqs } from "../../agents/requester/src/budget-tree.js";
+import { delegatedSuppliedOf } from "../../agents/requester/src/child-runner.js";
 import { decideDelegatedTaskVerdict, parseDelegatedAgentAnswer } from "../../agents/requester/src/child-verdict.js";
 import { childPortsOf, ensHireSeam, hireEns, resolveForHire, type EnsResolutionPort, type WorkerConnection } from "../../agents/requester/src/hire-ens.js";
 import { readHire, rootTermsOf, type HireApi, type HireDelegation } from "../../agents/requester/src/hire.js";
@@ -31,7 +32,9 @@ import { loadMandate } from "../../agents/requester/src/plan-call.js";
 import type { RouterPort } from "../../agents/requester/src/router.js";
 import { decideTaskVerdict, recordedCalls } from "../../agents/requester/src/task-verdict.js";
 import { callDirFor, readExecution, type RequesterTransport } from "../../agents/requester/src/transport-local.js";
+import { delegatedAnswerTextFor } from "../../packages/identity/src/delegated-sign.js";
 import { normalizeEnsName } from "../../packages/identity/src/ens.js";
+import { recoverTextSignerSync } from "../../packages/identity/src/sign.js";
 import { AGENT_ANSWER_VERSION, answerTextFor, MANDATE_VERSION, parseMandate, sha256Hex, taskNonClaims, type AllowedApi, type HireRecord, type Mandate } from "../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../packages/runtime/src/lab.js";
@@ -993,7 +996,7 @@ export class HireDesk {
       } catch {
         verdict = undefined;
       }
-      main = withoutNestedAnswerText(withDelegatedClaims(main, verdict));
+      main = withNestedAnswerText(withDelegatedClaims(main, verdict), existsSync(rootHome) ? rootHome : undefined);
       delegated = delegatedView({ rootHome, verdict, active: mainMode === "active", allowed: meta.delegated, ...(this.#config.delegated === undefined ? {} : { childBudget: this.#config.delegated.childBudget }), operated: this.#config.operatedNames });
     }
     let contrast: Record<string, unknown>;
@@ -1048,6 +1051,7 @@ export function independentCheckOf(requesterId: string, id: string, ensName: str
       `cast wallet verify --address ${field("signer")} ${field("answer.text")} ${field("answer.signature")}`,
     ],
     viem: `curl -s ${url} | node --input-type=module -e "import {recoverMessageAddress as r} from 'viem'; import {readFileSync} from 'node:fs'; const s=JSON.parse(readFileSync(0,'utf8')).hire.signedTexts; for (const k of ['acceptance','answer']) if (s[k]?.text) console.log(k, await r({message:s[k].text, signature:s[k].signature}), 'expected', s.signer)"`,
+    nested: "In a nested hire, delegated.children[].signedTexts has the same for each sub-worker (its own signer, acceptance and answer); check them the same way with that sub-worker's signer.",
     answerText: "The answer text binds sha256 digests: of the acceptance text, of the worker's exact answer (hire.signedTexts.answer.answerSha256), of its claims (canonical JSON) and of the requester's supplied-results transcript. hire.answer.text is cleaned for display and may differ from the exact answer when it held control characters or was cut.",
     ...(ensName === undefined ? {} : { ens: independentEnsCommands(ensName) }),
   };
@@ -1469,23 +1473,56 @@ function childView(input: DelegatedViewInput, child: Record<string, unknown>): R
       ...(configured === undefined ? {} : { withinConfigured: caps["maxCalls"] as number <= configured.maxCalls && BigInt(caps["totalAtomic"] as string) <= configured.totalMaxAtomic && BigInt(caps["perCallAtomic"] as string) <= configured.perCallMaxAtomic }),
     },
     problems: codes(child["problems"]),
+    // The exact texts the sub-worker signed, from the requester's own records of the child's home (as for the root).
+    ...childSignedTexts(home, record),
   };
+}
+
+function childSignedTexts(home: string | undefined, record: HireRecord | undefined): Record<string, unknown> {
+  if (home === undefined) return {};
+  try {
+    const raw = readJson(path.join(home, "worker-answer.json"), 64 * 1024);
+    return withNestedAnswerText(signedTextsOf(record, isRecord(raw) && raw["version"] === AGENT_ANSWER_VERSION ? raw : undefined), home);
+  } catch {
+    return {};
+  }
 }
 
 /**
  * In a nested hire the worker signs the 7.2 text over the DELEGATED claims and supplied digests (child-result rows
- * included), which `signedTextsOf` does not rebuild: the answer text is withheld rather than shown as something the
- * worker did not sign. The signature and the requester's own check of it stay; the acceptance text is unchanged.
+ * included), which `signedTextsOf` does not rebuild. It is rebuilt here exactly as the requester checked it: from the
+ * acceptance text of its own hire record, the worker's whole answer (`worker-answer.json`), its supplied call rows
+ * and the hire seqs it persisted (`hire-seqs.json`, each digest recomputed from the stored payload). When any of these
+ * is missing or a stored digest differs from its text, no text is offered as "what was signed"; the signature and
+ * the requester's own check of it stay. The acceptance text is unchanged.
  */
-export function withoutNestedAnswerText(part: Record<string, unknown>): Record<string, unknown> {
+export function withNestedAnswerText(part: Record<string, unknown>, home: string | undefined): Record<string, unknown> {
   const signed = isRecord(part["signedTexts"]) ? part["signedTexts"] : undefined;
   const answer = isRecord(signed?.["answer"]) ? (signed!["answer"] as Record<string, unknown>) : undefined;
   if (signed === undefined || answer === undefined) return part;
+  let text: string | null = null;
+  try {
+    const record = home === undefined ? undefined : readHire(home);
+    const parsed = home === undefined ? undefined : parseDelegatedAgentAnswer(delegatedAnswerOf(home));
+    // Only for an answer the requester's own check passed, and only a text whose signer, recovered here from the
+    // recorded signature, is the address the requester resolved: a lost or edited record then yields no text.
+    if (record?.acceptance !== undefined && record.worker.kind === "ens" && record.result?.valid === true && parsed?.ok === true) {
+      const supplied = delegatedSuppliedOf(record, readHireSeqs(home!, parsed.value.taskId));
+      const rebuilt = supplied.consistent ? signedText(delegatedAnswerTextFor(record.acceptance.text, { taskId: parsed.value.taskId, answer: parsed.value.answer, claims: parsed.value.claims }, supplied.entries)) : null;
+      if (rebuilt !== null && recoverTextSignerSync(rebuilt, record.result.signature) === record.worker.address) text = rebuilt;
+    }
+  } catch {
+    text = null;
+  }
+  const { detail: _detail, ...rest } = answer;
   return {
     ...part,
     signedTexts: {
       ...signed,
-      answer: { text: null, signature: answer["signature"], validByRequester: answer["validByRequester"], detail: "Nested hire: the signed answer text covers the sub-worker results the requester supplied (delegated digests); this page does not rebuild it yet. The requester checked the signature against those digests." },
+      answer:
+        text === null
+          ? { text: null, signature: answer["signature"], validByRequester: answer["validByRequester"], detail: "Nested hire: the signed answer text covers the sub-worker results the requester supplied (delegated digests) and is not shown: the check by the requester of it did not pass, or the text could not be rebuilt from the records so that it recovers to the resolved address." }
+          : { ...rest, text, detail: "Nested hire: the claims and supplied digests in this text are the delegated ones (a claim may cite a sub-worker's call; a hire request's row carries the digest of the sub-worker result the requester supplied)." },
     },
   };
 }

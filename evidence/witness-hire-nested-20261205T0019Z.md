@@ -34,8 +34,10 @@ sub-worker's, listed under `delegated.children` and charged to the root in the b
 - "Backed" means the quote is a whole value of a response the requester decrypted itself. It does not say the answer
   is correct.
 - The signature checks are the requester's. For a nested hire the saved record does not hold the exact signed answer
-  text (it binds digests of the sub-worker results, which the page does not rebuild yet), so the answer signatures
-  cannot be re-checked from this file alone; the top worker's acceptance text and signature can.
+  text (it binds digests of the sub-worker results, which the page did not rebuild at the time), so the answer
+  signatures cannot be re-checked from this file alone; the top worker's acceptance text and signature can. The page
+  now rebuilds that text and shows the sub-worker's signed texts as well, so a current
+  `GET /api/hire/e0e4cab70a066b08fac0bdc4` carries them.
 
 ## Reported by the operator (not in the JSON)
 

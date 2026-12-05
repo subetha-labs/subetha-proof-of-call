@@ -18,7 +18,7 @@ import type { EnsResolutionPort } from "../../agents/requester/src/hire-ens.js";
 import { appendLedger } from "../../agents/requester/src/ledger.js";
 import { callDirFor } from "../../agents/requester/src/transport-local.js";
 import { outputGuard } from "../../live/src/guard.js";
-import { DEFAULT_INSTRUCTION, delegatedAnswerOf, delegatedInstructionOf, delegatedView, withoutNestedAnswerText, HireDesk, hireConfigOf, hireNoscript, ledgerFilesOf, loadDelegatedRequester, type DelegatedRequester, type DelegatedRunInput, type HireConfig } from "../../live/src/hire.js";
+import { DEFAULT_INSTRUCTION, delegatedAnswerOf, delegatedInstructionOf, delegatedView, withNestedAnswerText, HireDesk, hireConfigOf, hireNoscript, ledgerFilesOf, loadDelegatedRequester, type DelegatedRequester, type DelegatedRunInput, type HireConfig } from "../../live/src/hire.js";
 import { initializeBudget } from "../../live/src/limits.js";
 import { createLiveServer } from "../../live/src/server.js";
 import { LiveService } from "../../live/src/service.js";
@@ -371,13 +371,15 @@ describe("/hire nested option: rendering pieces", () => {
     expect(parseDelegatedAgentAnswer(delegatedAnswerOf(home)).ok).toBe(true);
   });
 
-  it("a nested view withholds the rebuilt answer text (the worker signed delegated digests) and keeps the signature", () => {
+  it("a nested view with no readable records offers no answer text (never the plain rebuild) and keeps the signature", () => {
     const part = { signedTexts: { signer: CHILD_ADDRESS, acceptance: { text: "acc" }, answer: { text: "rebuilt without child rows", signature: "0xsig", validByRequester: true } } };
-    const out = withoutNestedAnswerText(part) as any;
-    expect(out.signedTexts.acceptance).toEqual({ text: "acc" });
-    expect(out.signedTexts.answer).toMatchObject({ text: null, signature: "0xsig", validByRequester: true });
-    expect(out.signedTexts.answer.detail).toContain("Nested hire");
-    expect(withoutNestedAnswerText({})).toEqual({});
+    for (const home of [undefined, path.join(os.tmpdir(), "no-such-home-for-nested-text")]) {
+      const out = withNestedAnswerText(part, home) as any;
+      expect(out.signedTexts.acceptance).toEqual({ text: "acc" });
+      expect(out.signedTexts.answer).toMatchObject({ text: null, signature: "0xsig", validByRequester: true });
+      expect(out.signedTexts.answer.detail).toContain("is not shown");
+    }
+    expect(withNestedAnswerText({}, undefined)).toEqual({});
   });
 
   it("ledgerFilesOf lists the root ledger and each sub-worker ledger, and refuses an unexpected entry", () => {
