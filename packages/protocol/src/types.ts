@@ -135,6 +135,8 @@ export interface Verdict {
   readonly nonClaims: readonly string[];
   /** Which party verified the proof (witness design 3, 6.3); absent on verdicts written before the witness flow. */
   readonly proofCheck?: ProofCheck;
+  /** The payment record of a call paid in zUSDC (requester-executor design 6, 14.3); absent for a USDC call. */
+  readonly inboundPayment?: InboundRecord;
 }
 
 /** What a "verified" verdict does not say (requirements section 7). Printed with every verdict. */
@@ -307,13 +309,187 @@ export const COMMON_OPERATOR_NON_CLAIM =
 /** `NON_CLAIMS` followed by `WITNESS_NON_CLAIMS`: the list of a call verdict reached through the witness. */
 export const WITNESS_CALL_NON_CLAIMS: readonly string[] = Object.freeze([...NON_CLAIMS, ...WITNESS_NON_CLAIMS]);
 
-/** A call verdict's `nonClaims`: the local list, plus the witness lines for a call executed through the witness. */
-export function callNonClaims(transport: "local" | "witness"): readonly string[] {
-  return transport === "witness" ? WITNESS_CALL_NON_CLAIMS : NON_CLAIMS;
+// ---------------------------------------------------------------------------------------------------------------
+// Requester-executor mode and zUSDC inbound (specs/requester-executor-design.md 8.2, 14.3, 14.4, 14.6, 14.9)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Added to every verdict of a call executed in requester-executor mode (requester-executor design 8.2), in place of
+ * `WITNESS_NON_CLAIMS`. The fourth line is `WITNESS_NON_CLAIMS[2]` unchanged.
+ */
+export const REQUESTER_EXECUTOR_NON_CLAIMS: readonly string[] = Object.freeze([
+  "that the request stayed private from SubEtha: SubEtha's Verifier sees the full request, including its payment header, and the status line and receipt header, and the request with that header remains on the witness host; the execution protocol does not disclose the response body to the Verifier or the front",
+  "that the response stayed private from SubEtha after the call: this requester supplies response data to the worker, and SubEtha learns it if it operates that worker or the Provider",
+  "that SubEtha learned nothing else about the call: it knows the payer, the amounts, the API, the sizes, the timing and the network address this requester connected from",
+  WITNESS_NON_CLAIMS[2]!,
+  "that the worker is run independently of SubEtha, which runs the witness (gateway, Verifier front, Router and Verifier)",
+]);
+
+/** `NON_CLAIMS` followed by `REQUESTER_EXECUTOR_NON_CLAIMS`: the list of a call verdict in requester-executor mode. */
+export const REQUESTER_EXECUTOR_CALL_NON_CLAIMS: readonly string[] = Object.freeze([...NON_CLAIMS, ...REQUESTER_EXECUTOR_NON_CLAIMS]);
+
+/** The discriminator. Always under the key `asset` in the new shapes; never an address. */
+export type InboundAsset = "usdc" | "zusdc";
+export type RecipientCheck = "coordinator_verified" | "not_configured" | "refused" | "unavailable";
+/**
+ * The per-call payment record: one shape in call.json, the ledger's purchase line and the verdict, always under the
+ * member name `inboundPayment`. Written for zUSDC calls only; absent for USDC calls.
+ */
+export interface InboundRecord {
+  readonly asset: InboundAsset;
+  readonly recipient: string;
+  readonly recipientCheck: RecipientCheck;
 }
 
-/** A task verdict's `nonClaims`: the local list, plus the witness lines (and the ENS and common-operator lines). */
-export function taskNonClaims(witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean }): readonly string[] {
+const INBOUND_ASSETS: readonly string[] = ["usdc", "zusdc"];
+const RECIPIENT_CHECKS: readonly string[] = ["coordinator_verified", "not_configured", "refused", "unavailable"];
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+/**
+ * A saved `inboundPayment`. Rule: a plain object with exactly the three keys; `asset` one of the two discriminators;
+ * `recipient` a 20-byte hex address (as recorded: its spelling is not changed); `recipientCheck` one of the four
+ * results. Anything else is `undefined`. Never throws for a string or a value produced by `JSON.parse`.
+ */
+export function parseInboundRecord(value: unknown): InboundRecord | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  if (proto !== Object.prototype && proto !== null) return undefined;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== 3 || !["asset", "recipient", "recipientCheck"].every((key) => Object.hasOwn(record, key))) return undefined;
+  const asset = record["asset"];
+  const recipient = record["recipient"];
+  const recipientCheck = record["recipientCheck"];
+  if (typeof asset !== "string" || !INBOUND_ASSETS.includes(asset)) return undefined;
+  if (typeof recipient !== "string" || !EVM_ADDRESS.test(recipient)) return undefined;
+  if (typeof recipientCheck !== "string" || !RECIPIENT_CHECKS.includes(recipientCheck)) return undefined;
+  return { asset: asset as InboundAsset, recipient, recipientCheck: recipientCheck as RecipientCheck };
+}
+
+/**
+ * Added to the verdict of a call paid in zUSDC (requester-executor design 14.6): the two lines of a call whose
+ * recipient was not checked through the Coordinator.
+ */
+export const ZUSDC_NON_CLAIMS: readonly string[] = Object.freeze([
+  "that the payment was anonymous or untraceable: the payer address, the recipient address, the amount, the token, the transaction and the time are public on chain, the Coordinator sees the authorization and the order, and the Router knows the destination and the price",
+  "that the receiving address was prepared by the Coordinator: the requester took it from the witness Router's quote and could not check it",
+]);
+
+/** The second zUSDC line after a verified recipient check (`recipientCheck: "coordinator_verified"`, design 14.9). */
+export const ZUSDC_VERIFIED_RECIPIENT_NON_CLAIM =
+  "that the receiving address was proven to be the Provider's: SubEtha's Coordinator stated that it is an open order of the witness Router's Provider registration recorded at setup, and the requester could not verify that cryptographically";
+
+/** `ZUSDC_NON_CLAIMS` with its second line replaced by `ZUSDC_VERIFIED_RECIPIENT_NON_CLAIM`. */
+export const ZUSDC_VERIFIED_NON_CLAIMS: readonly string[] = Object.freeze([ZUSDC_NON_CLAIMS[0]!, ZUSDC_VERIFIED_RECIPIENT_NON_CLAIM]);
+
+/**
+ * A call verdict's `nonClaims`: the local list; plus the witness lines for a call executed through the witness; or
+ * plus the requester-executor lines (never both: the two modes disclose different things). For a call paid in zUSDC
+ * (`payment.asset === "zusdc"`) the two zUSDC lines follow, the second in its verified form exactly when
+ * `payment.recipientCheck` is `coordinator_verified`. Without `payment`, or for USDC, the list is the transport's own
+ * (the same frozen array as before this parameter existed).
+ */
+export function callNonClaims(transport: "local" | "witness" | "requester-executor", payment?: Pick<InboundRecord, "asset" | "recipientCheck">): readonly string[] {
+  const base = transport === "requester-executor" ? REQUESTER_EXECUTOR_CALL_NON_CLAIMS : transport === "witness" ? WITNESS_CALL_NON_CLAIMS : NON_CLAIMS;
+  if (payment === undefined || payment.asset !== "zusdc") return base;
+  return Object.freeze([...base, ...(payment.recipientCheck === "coordinator_verified" ? ZUSDC_VERIFIED_NON_CLAIMS : ZUSDC_NON_CLAIMS)]);
+}
+
+/**
+ * A task verdict's `nonClaims`: the local list, plus the lines of the task's mode (the witness lines when `mode` is
+ * absent or `witness-executor`, the requester-executor lines otherwise), then the ENS and common-operator lines, then
+ * — for a task paid in zUSDC — `ZUSDC_NON_CLAIMS` (the unverified form: a task has many calls and no single
+ * recipient check). Without `inboundAsset`, or for USDC, the list is exactly the one before that member existed.
+ */
+export function taskNonClaims(witness?: {
+  readonly ensWorker: boolean;
+  readonly commonOperator?: boolean;
+  readonly mode?: "witness-executor" | "requester-executor";
+  readonly inboundAsset?: InboundAsset;
+}): readonly string[] {
   if (witness === undefined) return TASK_NON_CLAIMS;
-  return Object.freeze([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS, ...(witness.ensWorker ? [ENS_SIGNATURE_NON_CLAIM] : []), ...(witness.commonOperator === true ? [COMMON_OPERATOR_NON_CLAIM] : [])]);
+  const modeLines = witness.mode === "requester-executor" ? REQUESTER_EXECUTOR_NON_CLAIMS : WITNESS_NON_CLAIMS;
+  return Object.freeze([
+    ...TASK_NON_CLAIMS,
+    ...modeLines,
+    ...(witness.ensWorker ? [ENS_SIGNATURE_NON_CLAIM] : []),
+    ...(witness.commonOperator === true ? [COMMON_OPERATOR_NON_CLAIM] : []),
+    ...(witness.inboundAsset === "zusdc" ? ZUSDC_NON_CLAIMS : []),
+  ]);
+}
+
+/** The zUSDC pin (design 14.3): what the requester fixes independently of any quote. There is no pinned recipient. */
+export const ZUSDC_PIN: {
+  readonly asset: "zusdc";
+  readonly network: "eip155:84532";
+  readonly assetAddress: "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f";
+  readonly rail: "subetha-exact";
+  readonly domain: { readonly name: "zERC20 USD Coin"; readonly version: "1" };
+  readonly maxAmount: 20000n;
+} = Object.freeze({
+  asset: "zusdc",
+  network: "eip155:84532",
+  assetAddress: "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f",
+  rail: "subetha-exact",
+  domain: Object.freeze({ name: "zERC20 USD Coin", version: "1" }),
+  maxAmount: 20000n,
+});
+export type UsdcPin = { readonly asset: "usdc"; readonly network: string; readonly assetAddress: string; readonly payTo: string };
+/** Discriminated by `asset`; no `payTo` for zUSDC. */
+export type InboundPin = UsdcPin | typeof ZUSDC_PIN;
+
+const BASE_SEPOLIA = "eip155:84532";
+const BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+const BASE_SEPOLIA_EXPLORER_TX = "https://sepolia.basescan.org/tx/";
+const BASE_SEPOLIA_EXPLORER_ADDRESS = "https://sepolia.basescan.org/address/";
+
+/**
+ * Derives the discriminator from the mandate's existing `inbound` ({ network, asset: <token ADDRESS> }, unchanged).
+ * Rule: Base Sepolia only; the address is compared without regard to hex case (as the policy check compares it) with
+ * the two known tokens; the result carries the token's EIP-55 address, the name texts use for it, six decimals and
+ * the explorer's transaction and address prefixes. Any other network, address or input shape is `undefined`.
+ */
+export function inboundAssetOf(mandateInbound: {
+  readonly network: string;
+  readonly asset: string;
+}): { readonly asset: InboundAsset; readonly assetAddress: string; readonly symbol: string; readonly decimals: 6; readonly explorerTx: string; readonly explorerAddress: string } | undefined {
+  if (typeof mandateInbound !== "object" || mandateInbound === null) return undefined;
+  const network: unknown = mandateInbound.network;
+  const address: unknown = mandateInbound.asset;
+  if (network !== BASE_SEPOLIA || typeof address !== "string" || !EVM_ADDRESS.test(address)) return undefined;
+  const lower = address.toLowerCase();
+  const common = { decimals: 6, explorerTx: BASE_SEPOLIA_EXPLORER_TX, explorerAddress: BASE_SEPOLIA_EXPLORER_ADDRESS } as const;
+  if (lower === BASE_SEPOLIA_USDC.toLowerCase()) return { asset: "usdc", assetAddress: BASE_SEPOLIA_USDC, symbol: "test USDC", ...common };
+  if (lower === ZUSDC_PIN.assetAddress.toLowerCase()) return { asset: "zusdc", assetAddress: ZUSDC_PIN.assetAddress, symbol: "test zUSDC", ...common };
+  return undefined;
+}
+
+/** The longest remaining lifetime of a zUSDC authorization the requester signs, ms (design 14.3). */
+export const MAX_ZUSDC_AUTHORIZATION_LIFETIME_MS = 150000;
+/** The shortest remaining lifetime of a zUSDC authorization the requester signs, ms (design 14.3). */
+export const MIN_ZUSDC_AUTHORIZATION_REMAINING_MS = 10000;
+/** The year 2100 in Unix seconds: an `expiresAt` above it is not seconds (it also refuses a value in milliseconds). */
+const MAX_UNIX_SECONDS = 4_102_444_800;
+
+/**
+ * The remaining lifetime of a zUSDC offer, in milliseconds (design 3.7, 14.3). `expiresAtSeconds` is the offer's
+ * `extra.expiresAt` as the Router sends it: **Unix seconds**; `nowMs` is the requester's clock in milliseconds.
+ * Rule: the first is a JavaScript number that is a safe integer, > 0 and <= 4,102,444,800, the second a safe integer;
+ * the result is `expiresAtSeconds * 1000 - nowMs` (negative once expired). Anything else is `undefined`. The caller
+ * compares the result with the two constants above; `zusdcAuthorizationLifetimeOk` does exactly that.
+ */
+export function zusdcRemainingLifetimeMs(expiresAtSeconds: unknown, nowMs: number): number | undefined {
+  if (typeof expiresAtSeconds !== "number" || !Number.isSafeInteger(expiresAtSeconds) || expiresAtSeconds <= 0 || expiresAtSeconds > MAX_UNIX_SECONDS) return undefined;
+  if (typeof nowMs !== "number" || !Number.isSafeInteger(nowMs)) return undefined;
+  const remaining = expiresAtSeconds * 1000 - nowMs;
+  return Number.isSafeInteger(remaining) ? remaining : undefined;
+}
+
+/**
+ * Design 14.3's requester-enforced bound. Rule: `MIN_ZUSDC_AUTHORIZATION_REMAINING_MS` <= remaining lifetime <=
+ * `MAX_ZUSDC_AUTHORIZATION_LIFETIME_MS`, both ends included; an unusable `expiresAt` is refused.
+ */
+export function zusdcAuthorizationLifetimeOk(expiresAtSeconds: unknown, nowMs: number): boolean {
+  const remaining = zusdcRemainingLifetimeMs(expiresAtSeconds, nowMs);
+  return remaining !== undefined && remaining >= MIN_ZUSDC_AUTHORIZATION_REMAINING_MS && remaining <= MAX_ZUSDC_AUTHORIZATION_LIFETIME_MS;
 }

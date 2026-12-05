@@ -990,9 +990,9 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | B0 | — | — (scripts outside the repository) | — | Pass with conditions, 2026-12-05 | Requirements appendix A; design 13 |
 | Phase 1 (requirements) | `task/requester-executor` | `e2cf17c` | 3 | APPROVE at revision 3 | Z-16, A-12, ZD-5 added afterwards with the design |
 | Phase 2 (design) | `task/requester-executor` | `dfd34e7` | 3 | APPROVE at revision 6 | Touch-ups with this document: RT-26, RT-28 prose; 3.7 `returnBundleBy` |
-| Phase 3 (tasks) | `task/requester-executor` | | | outstanding | |
-| A1 | | | | | |
-| A2 | | | | | |
+| Phase 3 (tasks) | `task/requester-executor` | `d51699b` | 4 | APPROVE | Names-only renames in the design (and the USDC pin's `network` generalised to `string`, a type generalisation, not a rename) |
+| A1 | `task/requester-executor` | (this commit) | 1 | APPROVE | See "Wave 1 carry-overs" below |
+| A2 | `task/requester-executor` | (this commit) | 1 | APPROVE | See "Wave 1 carry-overs" below |
 | B1 | | | | | |
 | B2 | | | | | |
 | B4 | | | | | |
@@ -1017,3 +1017,30 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | F2 | | | | | |
 | ZL | | | | | A-6 (b): |
 | ZF | | | | | A-7: |
+
+### Wave 1 carry-overs (binding for the tasks named)
+
+From the wave 1 gate review (`specs/reviews/requester-executor-w1-review1.md`) and the writer's report. Where these
+differ from section 4A, these win, because they describe the committed code.
+
+- **4A amendment, B1.** `classifySessionRequest(method, path, rawHeaders, headLength, allowedHosts?)` has an optional
+  fifth argument. B1 must pass the allowed hosts (or check the host itself BEFORE classifying): omitting it skips
+  precedence step 1 of design 3.6.
+- **C1: response size.** `sessionResponseHeadValid` checks the serialized header fields only (not the status line or the
+  terminating blank line). C1 enforces the complete incoming-head limit of design 3.5 (8 KiB) on the wire and caps body
+  accumulation (16 KiB) BEFORE calling `parseSessionJson`; add a wire-boundary test.
+- **C1: retries.** No export authorises an immediate retry. "Attempt-neutral" means "read the session view first";
+  only an authoritative view read answering `404 session_not_found` permits a retry. `session_exists` is terminal.
+  C1 keeps that state itself.
+- **CZ1: lifetime.** Use `zusdcAuthorizationLifetimeOk` (the whole validated 10–150 s check), never
+  `zusdcRemainingLifetimeMs` alone, at the policy check AND immediately before signing. The offer in
+  `tests/inbound-asset.test.ts` is synthetic: CZ1 adds the recorded ZR1 quote and freezes the real nonce encoding.
+- **Helpers beyond 4A (accepted by the review as composing the same validators).** `decodeSessionRequestDetailed`,
+  `readSessionAnswer` (rejects a `session_exists` view naming another payment id or origin; a different nonce or
+  digest there is accepted and remains terminal), `parseSessionJson`, `sessionJsonWithinBounds`,
+  `sessionResponseHeadValid`, `sessionViewIsOwn`, `sessionErrorHeaders`, `sessionViewBody`, `sessionPath`, the
+  request-header builders, `ZUSDC_VERIFIED_RECIPIENT_NON_CLAIM`, `ZUSDC_VERIFIED_NON_CLAIMS`,
+  `zusdcAuthorizationLifetimeOk`. B1 and C1 use these rather than re-implementing the rules.
+- **Decisions recorded in the module header of `packages/protocol/src/verifier-session.ts`** (nine) are part of the
+  contract: read them before writing B1 or C1.
+

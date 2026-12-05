@@ -84,6 +84,7 @@ export const GATEWAY_ERRORS = Object.freeze({
   purchase_not_found: 404,
   execution_not_found: 404,
   execution_exists: 409,
+  session_exists: 409,
   purchase_not_executable: 409,
   deadline_too_close: 409,
   order_mismatch: 409,
@@ -168,6 +169,8 @@ const WITNESS_REQUEST_ID = /^dlg-[A-Za-z0-9._-]{1,64}-[1-9][0-9]{0,3}-[0-9a-f]{3
 const STD_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 /** secp256k1 n / 2: signatures must be low-s (no malleable second form). */
 const SECP256K1_HALF_N = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
+/** The id and hex patterns, for the other format files of this package (`verifier-session.ts`, requester-executor design 3). */
+export { ID as ID_PATTERN, SHA256_HEX as SHA256_HEX_PATTERN, HEX32 as HEX32_PATTERN };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -1393,6 +1396,12 @@ export interface LocalHandoffInput {
  * Declared structurally here because the protocol package does not import from agents; `CallRecord` (with the
  * `finalOrderSha256` and `execution` fields of 6.1) satisfies it.
  */
+/**
+ * What a call record stores as its transport (requester-executor design 6). Not the user's execution mode: mode
+ * `witness-executor` is kind `witness`, mode `requester-executor` is kind `requester-executor`, and `local` has no mode.
+ */
+export type ExecutionTransportKind = "local" | "witness" | "requester-executor";
+
 export interface ExecutionCallRef {
   readonly taskId: string;
   readonly callNumber: number;
@@ -1401,7 +1410,7 @@ export interface ExecutionCallRef {
   readonly paymentId: string;
   readonly finalOrderSha256?: string;
   readonly deadlines?: { readonly credentialExpiresAt: number; readonly sessionBy: number; readonly returnBundleBy: number };
-  readonly execution?: { readonly transport: "local" | "witness"; readonly idempotencyKey: string; readonly witnessOrigin?: string };
+  readonly execution?: { readonly transport: ExecutionTransportKind; readonly idempotencyKey: string; readonly witnessOrigin?: string };
 }
 
 export type TransportReserveResult = { readonly ok: true; readonly slotId?: string } | { readonly ok: false; readonly reason: string; readonly retryAfterMs?: number };
