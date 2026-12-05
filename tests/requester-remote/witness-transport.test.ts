@@ -8,7 +8,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { readLedger } from "../../agents/requester/src/ledger.js";
-import { callDirOf, planCall, type CallRecord } from "../../agents/requester/src/plan-call.js";
+import { callDirOf, DISCLOSURES, planCall, WITNESS_DISCLOSURES, type CallRecord } from "../../agents/requester/src/plan-call.js";
 import { readExecution } from "../../agents/requester/src/transport-local.js";
 import { verifyCall } from "../../agents/requester/src/verify.js";
 import { verifyTask } from "../../agents/requester/src/task-verdict.js";
@@ -24,10 +24,35 @@ afterEach(async () => {
   await world.cleanup();
 });
 
-const plan = () => planCall({ router: world.router, lab: world.lab, now: world.now, ...(world.transport === undefined ? {} : { transport: world.transport }) }, { home: world.home, handoffDir: world.handoff, target: TARGET, trust: "lab-fixture-ca" });
+const logged: string[] = [];
+const plan = () => planCall({ router: world.router, lab: world.lab, now: world.now, log: (line) => void logged.push(line), ...(world.transport === undefined ? {} : { transport: world.transport }) }, { home: world.home, handoffDir: world.handoff, target: TARGET, trust: "lab-fixture-ca" });
 const verify = (call = 1) => verifyCall({ router: world.router, lab: world.lab, now: world.now, sleep: world.sleep, ...(world.transport === undefined ? {} : { transport: world.transport }) }, { home: world.home, handoffDir: world.handoff, callNumber: call });
 const ledgerTypes = () => readLedger(path.join(world.home, "ledger.jsonl")).map((line) => (line.type === "call_execution" ? `call_execution:${line.outcome}` : line.type));
 const callRecord = (n = 1) => JSON.parse(readFileSync(path.join(callDirOf(world.home, n), "call.json"), "utf8")) as CallRecord;
+
+describe("the disclosure lines the requester logs for a call", () => {
+  const disclosed = (): string[] => logged.filter((line) => line.startsWith("requester: disclosure: ")).map((line) => line.slice("requester: disclosure: ".length));
+
+  it("a witness call names the witness, not the worker, as the party that reads the plaintext and holds the payment header", async () => {
+    logged.length = 0;
+    await withGateway(world);
+    expect(await plan()).toMatchObject({ ok: true });
+    expect(disclosed()).toEqual([...WITNESS_DISCLOSURES]);
+    const text = disclosed().join("\n");
+    expect(text).toContain("The witness's executor reads the API request and its plaintext response");
+    expect(text).toContain("the witness's Verifier connects to the Provider");
+    expect(text).toContain("The worker receives nothing during the session");
+    expect(text).toContain("the worker never receives it");
+    expect(text).not.toContain("The worker reads the API's plaintext response");
+    expect(text).not.toContain("The worker holds the released payment header");
+  });
+
+  it("a local hand-off call keeps the local lines (there the worker runs the session)", async () => {
+    logged.length = 0;
+    expect(await plan()).toMatchObject({ ok: true });
+    expect(disclosed()).toEqual([...DISCLOSURES]);
+  });
+});
 
 describe("witness transport: the happy path", () => {
   it("buys once, asks the witness to execute with a payer signature, collects, attests and verifies with proofCheck=requester", async () => {

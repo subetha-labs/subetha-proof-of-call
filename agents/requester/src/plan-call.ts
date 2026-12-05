@@ -20,6 +20,19 @@ export const DISCLOSURES: readonly string[] = Object.freeze([
   "The worker holds the released payment header; it could use it outside the verified session (the loss is bounded to this one call).",
 ]);
 
+/**
+ * The same, for a call executed by a witness (witness design: the witness's executor runs the TLS session; the worker
+ * only names the API it wants). The first two lines are unchanged; the last three say who connects, who reads the
+ * plaintext and who holds the payment header in this mode.
+ */
+export const WITNESS_DISCLOSURES: readonly string[] = Object.freeze([
+  DISCLOSURES[0]!,
+  DISCLOSURES[1]!,
+  "Proxy TLS mode: the witness's Verifier connects to the Provider and relays ciphertext between the witness's executor and the Provider; the claim trusts the witness and its network path to the Provider.",
+  "The witness's executor reads the API request and its plaintext response while it runs the session. The worker receives nothing during the session; it receives the response afterwards, once this requester has verified the proof and decrypted its own copy.",
+  "The witness holds the released payment header for this one call; the worker never receives it.",
+]);
+
 /** The requester's private record of one call. Holds no key and no bearer; `random16Hex` is the order_id preimage part. */
 export interface CallRecord {
   readonly version: "subetha-call-v1";
@@ -194,7 +207,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       log(`requester: refused before any payment: ${decision.reason}`);
       return { ok: false, stage: "policy", reason: decision.reason, signed: false };
     }
-    for (const line of DISCLOSURES) log(`requester: disclosure: ${line}`);
+    for (const line of transport.kind === "witness" ? WITNESS_DISCLOSURES : DISCLOSURES) log(`requester: disclosure: ${line}`);
 
     // The quote is kept without the ownerKey; the ownerKey gets its own 0600 file and is never handed over.
     const { ownerKey, ...subject } = quote;

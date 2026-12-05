@@ -123,7 +123,146 @@ Spent in the two requester-agent takes: 0.044 test USDC (4 paid calls), within t
 
 Lines R1–R4 checked against take 2: the mandate (two APIs, 0.03, three calls), a separate subagent process, two verified calls with every quote matched and 0.022 of 0.03, and a cheating subagent that says it checked the APIs and gives prices while the record shows no call, no matched quote and nothing spent. All hold.
 
+## Fifth draft: rehearsal to do
+
+For [../VIDEO-SCRIPT-v5.draft.md](../VIDEO-SCRIPT-v5.draft.md), with the steps of [RECORDING.ja.md](RECORDING.ja.md)
+("第 5 稿"). This section is the list of checks and the "Expected" column as written before any rehearsal: those
+values come from other runs (the public page's nested hire `39ca7ae45f03e9a002da51f1` and
+`evidence/delegated-d-real-20261204T214337Z.md`). **What was observed is at the end of this file, under "Fifth
+draft rehearsal 1"**, which also says which checks are still open.
+
+Before each paid take, write at the end of this file (with the time): the payment scope — Base Sepolia test USDC
+only, the public witness (`https://witness.subethalabs.com`), at most 2 paid calls per take, at most 0.03 test USDC
+per take, how many takes this session — and which data directory is used. Decided 2026-12-05: the recording day uses
+a fresh data directory with the default ceiling (0.06 test USDC, room for two takes; a second fresh directory if a
+third take is needed). Raising `REQUESTER_MAX_TOTAL_ATOMIC` on the `poc serve` line is the alternative, not the plan.
+
+What the rehearsal must check:
+
+1. `poc --version` prints 0.1.2; `poc setup` prints the pinned build, ENS, and
+   `sub-workers R may hire: worker-01.subetha-agents.eth`.
+2. `poc serve` starts with `ENS on`; Claude Code started afterwards works as its front end: the `poc serve`
+   terminal prints `request hire_worker: accepted task-…` when the agent hires.
+3. With the recording prompt, Claude Code calls `resolve_worker`, `list_providers`, `create_mandate` and
+   `hire_worker` with the `delegated` argument, in that order, and stops after the task id.
+4. After Claude Code is closed, the `poc serve` terminal goes on printing, and the hire reaches its end.
+5. `claude --continue` returns to the same conversation and the agent finds the task.
+6. The agent reads the whole hire from `delegated.tree` and `delegated.children`, not from the root's own figures.
+7. No home path, key, token or absolute report path appears in either terminal after the screen was cleared. The
+   five `requester: disclosure:` lines of toolkit 0.1.2 read as RECORDING.ja.md lists them, and the right terminal
+   is framed so that the lines before and after them stay readable (the five lines are long and wrap).
+8. The fallback lines (`poc serve status`, `poc serve result … | jq …`, `poc audit … | jq …`) print what
+   RECORDING.ja.md says, with no path.
+9. The `cast wallet verify` line of clip N2 and its output.
+10. The `npm install -g @subetha/proof-of-call` line of clip T: whether its output shows a path.
+11. The wall time from `hire_worker` to the end, and from closing Claude Code to the end.
+
+Script slots the rehearsal fills (write the observed value next to each; change the line if it differs):
+
+| Slot | Scene | Expected | From |
+|---|---|---|---|
+| Number of paid calls in the whole hire, and who made them: "⟦one⟧ paid call, made by the sub-worker" | E3 | 1, made by `worker-01.subetha-agents.eth`; the hired worker makes none of its own | record 39ca: `hire.summary.wholeHire`, `summary.tree.own` |
+| The call is verified (the line says "My Mac checked the zkTLS proof") | E3 | `verified` | record 39ca: `delegated.children[0].calls[0].verified` |
+| "⟦Every quoted value matches⟧ the verified response" | E3 | every quote `backed` (2 of 2 on record 39ca; the number depends on the LLM's answer) | record 39ca: `hire.claims` |
+| "⟦zero⟧ disagreements" | E3 | 0 | `evidence/delegated-d-real-20261204T214337Z.md` (deterministic workers, another API) |
+| What the mandate summary shows for "one paid API, at most two calls, three cents of test USDC" | E2 | `eth-snapshot`, 2 calls, 0.03 test USDC in total (0.012 per call is on screen, not spoken) | the recording prompt |
+| Whether the acceptance check (`valid`) is ever on screen | E2 | not required: the line states the rule only | — |
+| The `poc serve` lines on screen while Claude Code is closed | D1, D2 | `hire seq 1: child c-… bound`, five `disclosure:` lines, `call 1 execution started`, `call 1 VERIFIED`, `child … ended (answered)` | `agents/requester/src/child-runner.ts`, `plan-call.ts`, `verify.ts` (log texts) |
+| Amount used: on screen only | E3 | 0.011 test USDC (0.010 to the API + 0.001 Router fee), against 0.03 (root) and 0.012 (sub-worker) | record 39ca: `delegated.tree` |
+| "⟦Validation succeeded. Address 0x3b20…9Bb3 signed this message.⟧" | E4 | that line, for the answer text of record 39ca | the page's own command; not run by the draft's author |
+| Duration of the hire | D1, D2 (how long the clip can hold) | about 35–45 s | `evidence/delegated-d-real-20261204T214337Z.md` (36 s) |
+
+If the hired worker also makes a call of its own (2 paid calls, 0.022 test USDC), E3's first slot becomes "two paid
+calls, one by the sub-worker" and the take is still inside the scope. If the worker does not ask for a sub-worker
+at all, D2 and E3 do not hold: stop and report; do not record.
+
 ## Not rehearsed yet
 
+- Of the fifth draft (see "Fifth draft rehearsal 1" below for what was run): the interactive Claude Code screen,
+  clips N2 and T, the `jq` fallback lines, and everything on toolkit 0.1.2.
 - A paid take with the video commands after the demo Router changed its facilitator (see above).
 - The assembly script (`build.py`) was run end to end with placeholder inputs only (a tone and a test pattern): it produced a 1920×1080, 30 fps video of 3:35 with burned-in subtitles. It has not been run with real recordings.
+
+### Fifth draft rehearsal 1 (run by the development session, 2026-12-05 03:35 UTC)
+
+Payment scope, written before the take: Base Sepolia test USDC only; the public witness (`https://witness.subethalabs.com`); at most 2 paid calls and 0.03 test USDC per take; at most 2 takes in this session (0.06). Payer: the laptop test key used for the earlier toolkit checks. Data directory: an existing test one with the default ceiling (0.06 in all, 0.006 committed before this take), so one take fits; no ceiling was raised. Claude Code was run headless (`claude -p`, then `claude -p --continue`) with the recording prompts, in front of a running `poc serve` 0.1.1 from npm.
+
+#### Result (times UTC, 2026-12-05)
+
+Reported by the development session that ran it; written here from its report.
+
+**`poc serve`.** Started 03:30:01: `poc serve 0.1.1 running (witness https://witness.subethalabs.com, payer
+0x5cb0…DC3D, 2 paid API(s), ENS on)`. Its first line was `serving on <home path>/serve.sock`: a home path, which must
+be cleared from the screen before recording, as the guide says.
+
+**First prompt** (03:30:16 → 03:30:34, 18 s). Claude Code called `resolve_worker`, `list_providers`, `create_mandate`
+and `hire_worker` (with `delegated`), then stopped. Its reply:
+
+- chain id 11155111 (Sepolia), block 12273554, signing address `0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3`, MCP
+  endpoint `https://witness.subethalabs.com/worker/mcp`;
+- mandate: "eth-snapshot only, up to 0.012 test USDC per call, 0.03 test USDC in total, 2 calls, valid until …";
+- task id `task-2f0abbd97901` (queued), and one sentence that the hire resolved the name again at block 12273555 with
+  the same address and endpoint.
+
+No file path was printed.
+
+**`poc serve` log of the hire.** Claude Code had exited at 03:30:34.
+
+| Time | Line |
+|---|---|
+| 03:30:27.910 | `request hire_worker: accepted task-2f0abbd97901` |
+| 03:30:32.925 | `requester: hire seq 1: child c-b6341d2f65d6eeea516a5d76908391e7 bound` |
+| 03:30:37.89 | five `requester: disclosure: …` lines |
+| 03:30:39.063 | `requester: call 1 execution started (paymentId=7949d61c-…)` |
+| 03:31:04.938 | `requester: call 1 VERIFIED` |
+| 03:31:06.680 | `requester: hire seq 1: child c-b634… ended (answered)` |
+
+From accepted to ended: 39 s, about 32 s of it after Claude Code was closed. The long quiet stretch is between
+"execution started" and "VERIFIED" (26 s). The call line reads "execution started", not "handed over" as the guide
+expected; the guide and the script are corrected.
+
+**Second prompt** (`claude -p --continue` found the conversation and the task; 15 s). The agent's reply, in substance:
+
+- the task is done and ended normally ("done"); acceptance and answer validly signed by
+  `research.subetha-agents.eth`;
+- calls: 1 call reserved in the whole hire, verified, made by `worker-01.subetha-agents.eth` as call 1 of child task
+  `c-b634…`; `research` made no call of its own;
+- budgets: 0.011 of the hire's 0.03 test USDC used, 0.011 of `worker-01`'s 0.012;
+- quotes: 2 submitted, 2 matched (mark price 1396.6, previous day price 1599.3); one sentence of the answer (the
+  worker's own conclusion that the price fell) not checked;
+- audit: 0 disagreements;
+- a closing sentence on what the record does not establish (not the worker's reasoning, who runs either worker, or
+  privacy from SubEtha).
+
+No file path was printed.
+
+Paid in this rehearsal: 1 call, 0.011 test USDC (scope: 2 calls, 0.03).
+
+**Slots.**
+
+| Slot | Scene | Observed | Line |
+|---|---|---|---|
+| "one paid call, made by the sub-worker" | E3 | 1 call, by `worker-01.subetha-agents.eth`; none by `research` | confirmed |
+| "My Mac checked the zkTLS proof" | E3 | the call is verified (`call 1 VERIFIED` in the log of the requester program) | confirmed |
+| "Every quoted value matches the verified response" | E3 | 2 of 2 quotes matched. One sentence of the answer was not checked: the line is about quoted values only and says nothing about the whole answer | confirmed, wording kept |
+| "zero disagreements" | E3 | 0 | confirmed |
+| "one paid API, at most two calls, three cents of test USDC" | E2 | eth-snapshot only, 0.03 in total, 2 calls (0.012 per call on screen, not spoken) | confirmed |
+| Log lines while Claude Code is closed | D1, D2 | as in the table above | on-screen description corrected ("execution started") |
+| Amount used (on screen only) | E3 | 0.011 of 0.03, and 0.011 of 0.012 | as expected |
+| Duration of the hire | D1, D2 | 39 s (32 s after the close; 26 s quiet before VERIFIED) | inside the expected 35–45 s; the quiet stretch is cut in editing, not sped up |
+| `cast wallet verify` output | E4 | **not run** | still a slot |
+
+The brackets around the three E3 slots are removed from the narration. They hold for this rehearsal, not for the take
+that will be recorded: the per-clip checklist of RECORDING.ja.md compares the lines with the take that is used.
+
+**Not rehearsed.**
+
+- The interactive (not headless) Claude Code screen: how the tool calls are drawn, whether results stay collapsed,
+  what the start screen shows.
+- Clip N2 (`cast wallet verify`) and clip T (the npm line).
+- The `jq` fallback lines of the guide.
+- Checks 1, 8, 9, 10 of the list above, and check 7 for the interactive screen.
+
+**Version.** This rehearsal ran on toolkit 0.1.1. The recording uses 0.1.2, which prints other text in three of the
+five `requester: disclosure:` lines for a witness hire. The next rehearsal runs on 0.1.2 and checks those five lines
+on screen (their text is listed in RECORDING.ja.md) and the framing of the right terminal.

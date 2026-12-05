@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <title>SubEtha Proof of Call — video cards</title>
 <!--
-  The five full-screen cards of the demo video, 1920x1080 each. Open in a browser and press the left/right keys,
-  or render them to PNG with demo/video/render-cards.py.
+  The full-screen cards of the demo video, 1920x1080 each. Open in a browser and press the left/right keys,
+  or render them to PNG with demo/video/render-cards.py. The fifth draft uses F2, F9 and F10 (at the end).
   The font and the wordmark are read from demo/video/.assets/ (not tracked); without them the cards fall back to
   the system sans-serif and a text wordmark.
 -->
@@ -41,6 +41,15 @@ h1 em { font-style: normal; color: #0b765e; }
 .col.new .label { color: #0b765e; }
 .col h2 { font-size: 40px; font-weight: 500; margin: 30px 0 10px; }
 .col p { font-size: 28px; color: #69736e; line-height: 1.4; margin: 0; }
+/* Fifth draft (F2, F9, F10): tighter columns, so that three or six points fit above the subtitle area. */
+.col.tight h2 { font-size: 35px; margin: 24px 0 6px; }
+.col.tight p { font-size: 26px; }
+.col.wide { flex: 2.1; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; column-gap: 48px; }
+.grid2 h2 { white-space: nowrap; }
+.mono { font-family: Menlo, Consolas, monospace; font-size: 0.86em; letter-spacing: -0.5px; }
+.slide.fifth h1 { font-size: 76px; margin: 20px 0 34px; }
+.slide.fifth .kicker { margin-top: 44px; }
 /* The bottom 170px stay free for the burned-in subtitles. */
 .foot { position: absolute; left: 110px; right: 110px; bottom: 170px; padding-top: 26px; border-top: 2px solid #d8ddd7; display: flex; justify-content: space-between; font-size: 26px; color: #69736e; }
 </style>
@@ -163,6 +172,63 @@ h1 em { font-style: normal; color: #0b765e; }
   <div class="cols">
     <div class="col"><span class="label">Existed before</span><h2>SubEtha Router + its zkTLS</h2><p>Payments for agents over x402 and MPP,<br>and the zkTLS private purchase</p></div>
     <div class="col new"><span class="label">Built during the event</span><h2>The mandate and the requester's ledger</h2><h2>Task reports, and the MCP entry</h2><h2>The Router's credential handover</h2></div>
+  </div>
+  <div class="foot"><span>The Router and this repository are open source (MIT)</span><span>Receipts for paid API calls.</span></div>
+</section>
+
+<!-- The three cards of the fifth draft (demo/VIDEO-SCRIPT-v5.draft.md): scenes S2, S9 and S10 use F2, F9 and F10. -->
+
+<section class="slide fifth" id="F2">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">ETHGlobal Agentic Markets</span></div>
+  <div class="kicker">SubEtha Proof of Call</div>
+  <h1>Hire an agent by its ENS name.<br><em>Keep your own record.</em></h1>
+  <div class="flow">
+    <div class="node"><span class="label">1 · ENS name</span><strong>Find the worker</strong><p>where to connect,<br>which address must sign</p></div>
+    <div class="arrow">→</div>
+    <div class="node"><span class="label">2 · Mandate</span><strong>Set the terms</strong><p>a budget, and the paid APIs<br>the worker may use</p></div>
+    <div class="arrow">→</div>
+    <div class="node green"><span class="label">3 · Your own record</span><strong>Check what happened</strong><p>which calls you paid for,<br>which really happened</p></div>
+  </div>
+  <div class="foot"><span>Testnets only: Base Sepolia test USDC, ENS on Sepolia</span><span>Receipts for paid API calls.</span></div>
+</section>
+
+<section class="slide fifth" id="F9">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">What it proves</span></div>
+  <div class="kicker">Stated once, in full</div>
+  <h1>What is checked. <em>What is trusted.</em></h1>
+  <div class="cols">
+    <div class="col new tight"><span class="label">Checked by your own software</span>
+      <h2>A paid call really happened</h2><p>the API you named, called on the witness</p>
+      <h2>A matched quote</h2><p>is a value in that verified response</p>
+      <h2>Which key signed</h2><p>the address the ENS name resolved to</p>
+    </div>
+    <div class="col tight"><span class="label">Trusted, or not checked</span>
+      <h2>SubEtha is the witness</h2><p>it makes the call and sees it in plain text;<br>its network path to the API is trusted too</p>
+      <h2>Not checked</h2><p>whether the answer is right;<br>who runs an agent, or what runs behind a name</p>
+    </div>
+  </div>
+  <div class="foot"><span>You need not take the worker's word</span><span>In this demo, SubEtha runs every party: the witness, both workers and the requester.</span></div>
+</section>
+
+<section class="slide fifth" id="F10">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">Continuity track</span></div>
+  <div class="kicker">What existed, and what I added</div>
+  <h1>What I built <em>during the event.</em></h1>
+  <div class="cols">
+    <div class="col tight"><span class="label">Existed before</span>
+      <h2>The SubEtha Router</h2><p>payments for agents<br>over x402 and MPP</p>
+      <h2>Its zkTLS private purchase</h2><p>with the Router's<br>zkTLS Verifier</p>
+    </div>
+    <div class="col new tight wide"><span class="label">Built during the event</span>
+      <div class="grid2">
+        <div><h2>Mandate, record and audit</h2><p>terms checked before every payment;<br>records audited afterwards</p></div>
+        <div><h2>The public witness</h2><p><span class="mono">witness.subethalabs.com</span></p></div>
+        <div><h2>ENS-named workers</h2><p><span class="mono">research.subetha-agents.eth</span></p></div>
+        <div><h2>Sub-workers</h2><p>through <span class="mono">poc serve</span>, on your machine</p></div>
+        <div><h2>The <span class="mono">/hire</span> page</h2><p><span class="mono">demo.subethalabs.com/hire</span></p></div>
+        <div><h2>The toolkit on npm</h2><p><span class="mono">@subetha/proof-of-call</span></p></div>
+      </div>
+    </div>
   </div>
   <div class="foot"><span>The Router and this repository are open source (MIT)</span><span>Receipts for paid API calls.</span></div>
 </section>
