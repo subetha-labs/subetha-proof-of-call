@@ -1,7 +1,10 @@
 # Worker-executor mode: design
 
-Status: **Phase 2: design. Revision 5 approved (tasks review round 2,
-[record](reviews/worker-executor-tasks-review2.md)).** Revision 4 was approved at commit `5014229`; revision 5 is
+Status: **Phase 2: design. Revision 6 — changes forced by the recorded passes of WX-1 and WX-2a, listed in
+section 18.5; awaiting its review.** Revision 5 approved (tasks review round 2,
+[record](reviews/worker-executor-tasks-review2.md)). The design-approval condition "recorded passes of WX-1 and
+WX-2a" is met by the evidence recorded in section 15; WX-2b remains required before restricted acceptance.
+Revision 4 was approved at commit `5014229`; revision 5 is
 the correction found by the tasks review ([tasks review 1](reviews/worker-executor-tasks-review1.md), finding 1)
 — the accepted task binds each API's target — confined to the places listed in section 18.4. Earlier rounds: [review 1](reviews/worker-executor-design-review1.md),
 [review 2](reviews/worker-executor-design-review2.md), [review 3](reviews/worker-executor-design-review3.md); what changed is listed in section 18. Implements
@@ -102,26 +105,174 @@ are upstream of S. After P has received the request the credential's lifetime no
 is bounded by `sessionBy` and `WORKER_EXECUTION_MAX_MS`. A threshold is valid only for the network condition it
 was measured under (stated with it); a deployment outside that condition is not covered.
 
-| Check | By | Threshold | Provisional until WX-2a | On failure |
+| Check | By | Threshold | Published value (revision 6: WX-2a, condition C) | On failure |
 |---|---|---|---|---|
 | Witness availability | R, in `reserve`, before the quote | the witness's description offers the mode to this payer (section 9) | — | call refused, nothing quoted |
-| Reservation still usable | R, **before signing the purchase** | `reservation.expiresAtMs - now ≥ MIN_RESERVATION_REMAINING_MS` = the purchase and finalize timeouts + `M(a) + M(b)` | 60,000 | call refused `execution_capacity:reservation_expiring`; nothing signed or paid |
-| Before registering | R | `K_reg`: `min(credentialExpiresAt, sessionBy) - now ≥ T_register` | 30,000 | nothing registered or handed over; paid, not verified (`credential_lifetime_too_short`) |
+| Network pre-check | R, in `reserve`, before the quote | the round trips R itself just made — `GET /v1/witness` and `reserve_execution`, each on a new connection — each at most `MAX_PRECHECK_ROUND_TRIP_MS` | 2,000 | call refused `execution_capacity:network_out_of_scope`; nothing quoted, nothing paid |
+| **Credential floor** | R, on the quote, **before signing** | the quote's `private.policy.minCredentialLifetimeMs` (the lifetime the Router guarantees at issue) `≥ MIN_ISSUED_CREDENTIAL_LIFETIME_MS` = `T_register` + 3,000 | 35,000 | call refused `credential_floor_too_low`; **nothing signed, nothing paid** |
+| Reservation still usable | R, **before signing the purchase** | `reservation.expiresAtMs - now ≥ MIN_RESERVATION_REMAINING_MS` ≥ this kind's purchase timeout + its finalize timeout + `M(a) + M(b)` (arithmetic below) | 60,000 | call refused `execution_capacity:reservation_expiring`; nothing signed or paid |
+| Before registering | R | `K_reg`: `min(credentialExpiresAt, sessionBy) - now ≥ T_register` | **32,000** | nothing registered or handed over; paid, not verified (`credential_lifetime_too_short`) |
 | Grant expiry | R sets | `min(now + 60,000, sessionBy, credentialExpiresAt)` | — | — |
 | At registration | S | grant not expired; `sessionBy` and `credentialExpiresAt` at least `MIN_ATTACH_MS` (15,000, inherited) away | — | `409 deadline_too_close`; nothing registered |
-| **Before handing over** | R, after the registration answer, immediately before the latch | `K_ho`: `min(credentialExpiresAt, sessionBy, grant expiry) - now ≥ T_handover`; and the reservation not expired | 25,000 | **nothing handed over** (the credential never leaves R); paid, not verified (`handover_deadline`) |
-| Before admitting the hand-over | W | `K_admit`: grant expiry, `credentialExpiresAt` and `sessionBy` at least `T_admit` away | 20,000 | refused `deadline_too_close`; nothing launched |
+| **Before handing over** | R, after the registration answer, immediately before the latch | `K_ho`: `min(credentialExpiresAt, sessionBy, grant expiry) - now ≥ T_handover`; and the reservation not expired | **29,000** | **nothing handed over** (the credential never leaves R); paid, not verified (`handover_deadline`) |
+| Before admitting the hand-over | W | `K_admit`: grant expiry, `credentialExpiresAt` and `sessionBy` at least `T_admit` away | **27,000** | refused `deadline_too_close`; nothing launched |
 | At the grantee attach | S | `K_att`, `K_dial`: RE 4.2 steps 7, 11a, 12b as B1 implements them, unchanged (15,000; then `MIN_DIAL_MS` 10,000 before the dial, on the facts already read and the current clock) | — | RE's codes |
-| Before opening the gate | W | `K_gate`: grant expiry, `credentialExpiresAt` and `sessionBy` at least `T_gate` away | 10,000 | `failed{attach: deadline_before_gate}` |
+| Before opening the gate | W | `K_gate`: grant expiry, `credentialExpiresAt` and `sessionBy` at least `T_gate` away | **23,000** | `failed{attach: deadline_before_gate}` |
 | Session | Verifier | until `sessionBy`; its completion against `sessionBy` is recorded per call | — | — |
 | Bundle collection | R | until `returnBundleBy` (RE 3.7's formula) | — | not verified, `no_bundle` |
 | Reservation | W | lifetime `WORKER_RESERVATION_MS` (120,000, fixed in S1) | — | unconsumed: freed |
 | Execution | W | `WORKER_EXECUTION_MAX_MS` (240,000, fixed in S1), counted once from admission and never reset | — | terminated, `failed{timeout}` |
 
-The provisional column satisfies the recursion with `M(a) = M(b) = M(c) = 5,000`, `M(d) + R_dial ≤ 15,000` and
-`M(e) = 0…2,000`; it is replaced as a whole by WX-2a's numbers, never value by value. The mode is admissible
-under a network condition only if `T_register` plus the worst measured finalize time is at most 40,000 there
-(WX-2a's pass criterion). The inherited front constraints are never lowered by a measurement.
+**The published threshold set (revision 6).** WX-2a passed (section 15) and showed that the provisional values of
+revisions 2–5 were too low under its condition C at every check. S1 publishes **one set — condition C's — for
+every deployment**; there are no per-condition sets:
+
+| Constant (`WORKER_EXECUTOR_THRESHOLDS`) | Value | Enforced by |
+|---|---:|---|
+| `tGateMs` (`T_gate`) | 23,000 | W, at `K_gate` |
+| `R_dial` (needed at `K_dial`) | 24,000 | nobody directly — S enforces the inherited `MIN_DIAL_MS` 10,000; the difference is carried by `T_admit` upstream |
+| `R_att` (needed at `K_att`) | 25,000 | nobody directly — S enforces the inherited `MIN_ATTACH_MS` 15,000; carried by `T_admit` |
+| `tAdmitMs` (`T_admit`) | 27,000 | W, at `K_admit` |
+| `tHandoverMs` (`T_handover`) | 29,000 | R, at `K_ho` |
+| `tRegisterMs` (`T_register`) | 32,000 | R, at `K_reg` |
+| `minIssuedCredentialLifetimeMs` | 35,000 — **an unmeasured policy bound** | R, on the quote, before signing |
+| `purchaseTimeoutMs` | 30,000 — policy (coordinator decision), this kind only | R, on the purchase request |
+| `finalizeTimeoutMs` | 10,000 — policy (coordinator decision), this kind only | R, on `payer-finalize-order` |
+| `minReservationRemainingMs` | 60,000 — **an unmeasured policy bound**, justified by the arithmetic below | R, before signing |
+| `maxPrecheckRoundTripMs` | 2,000 — **an unmeasured policy bound** | R, in `reserve` |
+
+**Measured versus chosen.** The six values `T_gate` … `T_register` are derived from WX-2a's measurements — from
+the **largest value observed in ten runs** per condition, times 1.5; ten runs give an observed maximum, **not a
+worst-case guarantee**. The values marked "policy" are choices, not measurements: 35,000 (`T_register` plus an
+allowance of 3,000 for R's own work), 2,000 (a coarse limit for the pre-check), 60,000, and the two timeouts.
+The reservation round trip was not timed in WX-2a.
+
+**This kind's purchase and finalize timeouts, and the reservation arithmetic** (corrected after the review of
+revision 6: the shared code waits up to 180,000 ms for a purchase — `DEFAULT_EXECUTE_TIMEOUT_MS`,
+`packages/router-client/src/client.ts:98`, `:219`, not overridden in `agents/requester/src/router.ts` — and up to
+60,000 ms for finalize, `agents/requester/src/plan-call.ts:322`; with those, no reservation of 120 s could be
+kept alive). **For this transport kind only, R enforces a purchase timeout of 30,000 ms and a finalize timeout of
+10,000 ms. The shared defaults and the other modes are not changed.** **Why, and what it costs.** The
+shorter timeouts exist for one reason: to keep the path from signing to the hand-over inside the worker's
+120,000 ms reservation (the arithmetic below). They are not justified by the credential: how long a purchase
+takes says nothing about the credential's age — the Router may issue it late in a slow purchase — and with a
+long-lived credential (WX-1's was 599 s) a purchase answering after 31 s or 60 s could still have been
+registered, handed over and executed. **That call is given up**: R stops waiting at 30,000 ms and records
+`unknown` — possibly paid, never repeated — although more patience might have completed it. This is a real cost
+of the mode, accepted so that a worker's slot is never held for an open-ended purchase; it is stated in the
+money table below.
+
+- *Where the purchase timeout is passed.* The Router client already has the option: `createPrivateRouterClient({
+  …, executeTimeoutMs })` (`client.ts:110`); **`packages/router-client` is not edited**. What lacks is a way to
+  choose it per call: `RouterPort.privatePurchase` (`agents/requester/src/router.ts:44`) gains one optional
+  input member, `executeTimeoutMs?: number`. Each of the file's two port factories (the vendored-client one at
+  `:145-152` and the Router-checkout one at `:219-227`) keeps its client as it is and, when the member is
+  present, sends the purchase through a second client instance constructed with the same access and that
+  `executeTimeoutMs` (created on first use). Absent member → today's client, today's 180,000. `plan-call.ts`
+  (`:270`) passes `executeTimeoutMs: purchaseTimeoutMs` when the transport's kind is `worker-executor`, and
+  nothing otherwise.
+- *Where the finalize timeout is passed.* `finalizeOrder(lab, callDir, call)` (`plan-call.ts:318`, the literal
+  `60_000` at `:322`) gains an optional fourth parameter `timeoutMs = 60_000`; the two call sites (`:299`, and
+  the resume path at `:538`) pass `finalizeTimeoutMs` for this kind only.
+- *Check right after the purchase answer, before finalize* (this kind only): if `min(credentialExpiresAt,
+  sessionBy) - now < T_register`, R stops there — no finalize, no grant, no registration — and records the call
+  paid, not verified, `credential_lifetime_too_short`. This saves work and W's slot, not the payment.
+- *Money.* A purchase that times out is `unknown` (`transport_uncertain`) under the existing rules: **possibly
+  paid, never repeated**, resolved later by the existing status read; the credential, if one was issued, was
+  never delivered to R and is not presented to the provider. A finalize that times out is after payment: paid,
+  not verified, the credential never leaves R.
+- *Arithmetic.* From the pre-signing check to the moment W consumes the reservation (its admission of the
+  hand-over), the longest path R can take without having stopped is: purchase 30,000 + finalize 10,000 + registration and hand-over `M(a) + M(b)` = 2,154 + 1,844 = 3,998 →
+  a subtotal of **43,998 ms**. `minReservationRemainingMs` = 60,000 leaves a margin of **16,002 ms**, and
+  **these are charged against that margin, because no timeout covers them**: the inbound signing step before
+  the purchase is sent; and, after finalize, the canonical digest, the grant text, **the grant's signature and
+  the durable writes** (the grant record, the note of the registration answer, the hand-over latch) — work that
+  runs outside the `lab.run` finalize timeout. WX-2a did not time that work separately: its `D_fin` (the purchase
+  answer to `K_reg`: finalize **plus** digest, grant, signature and the grant's publication) was at most 295 ms
+  in condition C, so the part outside the timeout was below that there; on a slower machine or disk it is
+  **unmeasured, and is inside the margin by assumption**, as is a registration or hand-over slower than
+  1.5 × the observed maximum. And 60,000 must itself remain of a reservation that lives 120,000: the quote (its
+  own timeout is 30,000) and the checks between `reserve` and signing have 60,000. So the arithmetic holds with
+  these timeouts, and only with them.
+- *The boundary case* (a test, WET-12): the purchase answers after 29.9 s, finalize takes 9.9 s. (i) With a
+  long-lived credential (the fixture's 600 s): `K_reg` passes, registration and hand-over follow, and the
+  hand-over reaches W with at least 60,000 − 39,800 − 3,998 ≈ 16 s of the reservation left — the call proceeds.
+  (ii) **A purchase answer that arrives with about 10 s of credential left** — arranged explicitly, since a
+  floor-lifetime credential does not by itself establish that (the Router may issue it at any moment of the
+  29.9 s): the Router double's answer carries `deadlines.credentialExpiresAt = (the injected clock at the moment
+  the answer is delivered) + 10,000` and a `sessionBy` far away, and the test's injected clock is what R's
+  check reads. R's check right after the answer finds 10,000 < `T_register` and stops before finalize; paid,
+  not verified. (In the real-binary variant the same is arranged with the provider fixture's offer lifetime:
+  an offer of 42 s and a Router held for 25 s **after** issuance (well inside the 30 s purchase timeout once issuance overhead is added, and leaving less than `T_register` of a 42 s credential) by a pause point in its double — not by a slow
+  purchase alone.) (iii) The purchase answers after 30.1 s — also with a 600 s credential: `unknown`, nothing
+  finalized, never repeated; this is the given-up call of "Why, and what it costs".
+| `condition` | `"C: RTT <= 300 ms and >= 1 Mbit/s per direction on R-S, R-W and W-S; WX-2a harness, 2026-12-05"` | — |
+
+On a faster link the same set applies: the checks compare the time **remaining**, and on conditions A and B the
+path used 0.4–4 s of the 40, so a 32,000 threshold at `K_reg` is met with room (measured there: `T_register`
+would be 18,000). One set costs nothing on good links and is the only one that is safe on the slowest supported
+one. WX-2b re-measures on the implemented path and may only raise these values (section 15).
+
+**The supported network scope, and who can know it.** The thresholds hold for: **round-trip time at most 300 ms
+and at least 1 Mbit/s in each direction on each of the three links**, no loss, and a call like the measured one
+(a GET with a small response: one session moves about 0.59 MB from W to S and about 1.58 MB from S to W before
+and around the request — at 1 Mbit/s the larger direction alone takes 12.7 s, which is why `f` is 15 s and
+`T_gate` 23 s). A larger response, a POST, a lossy or slower link are **outside the scope**: nothing in the
+design makes such a call fit, and it can end paid and not verified.
+
+- *What R can check before paying:* only its own two links, and only their round-trip time — the network
+  pre-check above. It does not measure bandwidth, and it knows nothing of the W↔S link, which carries the
+  session and decides `f`. **The pre-check is a coarse refusal heuristic, not a certification of the scope**:
+  passing it (two round trips under 2 s) does not establish 300 ms and 1 Mbit/s on any link; it only refuses
+  the plainly hopeless case before money moves.
+- *What W can check:* nothing useful before the call. W's acceptance and its published bounds **do not commit to
+  a network quality** and say so (11.3); the worker's description names the scope the mode was measured for.
+- *What the time checks do:* they refuse a call that is already late at a check point. They cannot see that the
+  part still ahead (`f`, after `K_gate`) will be slower than measured: on a W↔S link below the scope the request
+  reaches P after the credential expired, the session fails, and the call is paid and not verified. This is
+  disclosed (11.1 line 6).
+
+**The 40 s minimum credential lifetime: workable, with the check before payment.** The Router guarantees that an
+issued credential has at least `private.policy.minCredentialLifetimeMs` left (40,000 today for x402; *Router:*
+`src/core/private.ts:447`, `:777`) and publishes that number in the quote; the lifetime actually issued follows
+the provider's offer (WX-1: a 600 s offer gave 599 s; WX-2a: a 42 s offer gave 40.8–41.9 s). **R cannot see the
+provider's offered lifetime before paying** — the quote's `private.outbound` carries no lifetime (*Router:*
+`src/core/private.ts:436-444`) — so the only thing R can require before it signs is the Router's floor. With
+`T_register` = 32,000, **the time R has for finalize, the grant and its durable write is `credentialExpiresAt −
+now − 32,000`, counted from the actual expiry and the actual clock** — not "40 s minus 32 s". The floor is
+guaranteed **at issue**; by the time the purchase answer reaches R some of it is already gone (the Router's own
+steps after issuance, the answer in transit). In WX-2a, with a 42 s offer, the answer arrived with 40.8–41.9 s
+left, which gave about 7.7 s against the effective expiry the harness used, and R's work took at most 0.3 s; a
+slower purchase answer leaves less, and nothing guarantees 40 s at R. The mode therefore **requires a floor of at
+least 35,000 ms** (`T_register` + 3,000 for that work) **and refuses before signing when the quote shows less** —
+today's 40,000 passes with 5 s to spare; a Router configured with a lower floor, or a rail with one (the MPP
+rail's is 12,000), is refused before any payment. No longer lifetime than the Router's floor is demanded: it
+could not be checked before paying. (Showing the offer's lifetime in the quote would let R refuse more cases
+before payment; that is a Router change and outside this increment.)
+
+**What each miss costs** — exact about money. "Paid" = R's inbound payment to the Router for this call (its
+total: price and fee) was settled at purchase and is not refunded; the provider is paid only if the credential
+is presented to it in time.
+
+| Miss | When | The credential | Money | Recorded |
+|---|---|---|---|---|
+| Witness unavailable, network pre-check, no reservation | before the quote | does not exist | **nothing paid** | call refused |
+| Credential floor too low; reservation expiring | on the quote, before signing | does not exist | **nothing paid** | call refused |
+| The Router issues less than its floor | at purchase | not released | as today in every mode: the Router answers `unknown` (`private_credential_lifetime`); possibly paid, by the Router's rules | unchanged handling |
+| The purchase does not answer within this kind's 30,000 ms — **including a purchase that would have answered later with a credential still long enough to use** | at purchase | never delivered to R | **`unknown`: possibly paid** (existing rules; resolved by the later status read); never repeated; provider not paid | `unknown:transport_uncertain` |
+| Too little lifetime left when the purchase answer arrives (checked before finalize) | after payment | **never leaves R**; nothing finalized or registered | paid; provider not paid | not verified, `credential_lifetime_too_short` |
+| Finalize does not finish within this kind's 10,000 ms | after payment | never leaves R | paid; provider not paid | not verified (the existing finalize failure) |
+| `K_reg` missed (R was slow after the purchase answer) | after payment | **never leaves R**; not registered | paid; provider not paid | not verified, `credential_lifetime_too_short` |
+| Registration refused by S (`deadline_too_close`, stage, pause) | after payment | never leaves R | paid; provider not paid | not verified, `grant_refused:<code>` |
+| `K_ho` missed (registration was slow) | after payment | never leaves R; the grant lapses | paid; provider not paid | not verified, `handover_deadline` |
+| `K_admit` refused by W | after payment | **has left R** (W received the order and launched nothing) | paid; provider not paid unless W misuses the header | not verified, `handover_refused:deadline_too_close` |
+| S's checks at `K_att` / `K_dial` | after payment | at W; no dial | paid; provider not paid unless W misuses | not verified (reason from the grant view) |
+| `K_gate` missed at W | after payment | at W; **the purchase's one claim and the Verifier's accept are consumed** | paid; provider not paid unless W misuses | not verified, `session_interrupted` |
+| The link is slower than the scope after `K_gate` | after payment | presented late or not at all | paid; the provider is paid only if it accepted the request before expiry | not verified |
+
+In none of these does R fall back to running the session itself or to the witness's executor (WC-2), and in none
+is the call repeated: a miss after payment costs that call's total, once. The inherited front constraints are
+never lowered by a measurement.
 
 ## 3. Wire contract additions (`packages/protocol/src/execution-grant.ts`, new)
 
@@ -168,6 +319,28 @@ record's ENS snapshot (`HireRecord.worker.address`, witness 3). `nonce` is the c
 (`execution.json`). `grant sha256` := sha256 of the UTF-8 text. `intent sha256` is the request digest of the
 purchase (the intent contains the target and the order skeleton); `final order sha256` binds the exact order,
 header included.
+
+**`finalOrderSha256` is the digest of the order's canonical bytes — the definition the committed code already
+uses, and the same function** (made explicit in revision 6; WX-2a's first trial compared plain file digests and
+was refused, because the Router's `finalOrderB64` and the file `payer-finalize-order` writes are the same JSON
+value in different byte forms). Exactly: `finalOrderSha256 := canonicalFinalOrder(input, mode).sha256`
+(`packages/protocol/src/witness.ts:1242`), i.e. `finalOrderSha256(canonicalBytes)` (`:1207`) over the canonical
+bytes that function returns — never a sha256 of a file or of a base64 payload as received.
+
+| Who | Input | Mode | Committed precedent |
+|---|---|---|---|
+| R | its own `order_final.json` | `"lab"` (whitespace-insensitive, otherwise strict) | `agents/requester/src/plan-call.ts:350`, `transport-requester-executor.ts:634` (`final_order_digest_mismatch`) |
+| S, at registration (5.1 step 10) and at the attach (G9) | the Router facts' `finalOrderB64`, decoded | `"exact"` | `witness/src/gateway.ts:865`, compared at `:813` and `:1329` (`final_order_mismatch`) |
+| W, at the hand-over (7.2 step 8) | `ExecuteCallInput.finalOrderB64`, decoded | `"exact"` | — (new; the same call) |
+
+R puts into the grant the digest from its call record (`call.finalOrderSha256`, computed at finalize) and sends
+W **the canonical bytes** (`canonicalFinalOrder(…, "lab").bytes`, base64) — not its file's bytes. W requires the
+decoded bytes to be already canonical (`"exact"` refuses anything else: `order_not_canonical`), requires
+`.sha256` to equal `grant.finalOrderSha256` (`order_digest`), and writes **those canonical bytes** as the order
+file its binary reads (as the witness's own executor does). No party defines another canonical form: the
+"sorted keys" form WX-2a's stand-ins used is not the definition. `handoverSha256` and `parseExecuteCallInput` are
+unchanged in shape: the hand-over's digest is over the canonical JSON of its fields, and because R always sends
+the canonical order bytes, an identical replay has identical `finalOrderB64`.
 
 ```ts
 interface ExecutionGrant {
@@ -707,6 +880,11 @@ each call carrying the task secret (K-5). No new listener, no new channel.
 | Access to a record | ends at `recordRetainUntilMs` = the task's `deadlineAtMs` + 86,400,000 (24 h); written into the record at admission, returned in every state answer | clock comparison at each request |
 | Physical deletion after access ended | within `DELETION_GRACE_MS` = 120,000 while the service runs; otherwise at its next start | collector (60 s period); never for unresolved cleanup (below) |
 
+*Observed (WX-1, WX-2a; revision 6):* one call's run directory was about **90 KB** — 4.1 KB after the session,
+88 KB after the proof (the bundle was 83.9 KB), 89.9 KB with the order, supervisor and state files — for a small
+GET response. `RUN_FS_BYTES_MAX` stays 32 MiB: the observation shows real calls fit with a wide margin; it is
+not what bounds storage.
+
 **The storage maximum is enforced, not estimated** (coordinator decision after review 2). It rests on two
 separate mechanisms, one for each kind of writer, and on nothing else — not on the front's network byte limits
 (they do not bound what a process writes locally) and not on sizes observed in WX-3:
@@ -812,7 +990,13 @@ In this order; each failure is its fixed refusal of 3.5; nothing is launched or 
 10. The binary's sha256 equals the committed pin (hashed now, not at start) → `binary_pin`.
 
 Then the reservation is consumed and the execution record published (7.3 step 1), as one step. W cannot check the
-target against the mandate (it never sees one); the Verifier and R's verification bind it to the purchase [WM-3].
+target against the mandate (it never sees one). **What protects against a substituted target is not the
+Verifier** (corrected in revision 6: WX-1's negative control did not show the Verifier refusing an order for
+another path — the visible failure was the provider's own non-200 answer, relayed). It is two checks that do not
+depend on it: **W's comparison of the order with the target it accepted** (step 9, design 3.6), before anything
+is launched; and **R's verification of the bundle against the purchase** — the Router's attestation of the
+bundle's digest for that payment id and R's own `payer-decrypt` with its intent and release (8.2) — after
+[WM-3]. A session for an order that is not the purchase's can at most produce a bundle R does not accept.
 
 ### 7.3 Running the call [WW-5, WW-9]
 
@@ -829,7 +1013,8 @@ bundle's digest and size, the statement, the two retention times, and **`cleanup
 
 1. Publish the record: `admitted`, `cleanup: "pending"` (the cleanup obligation exists from the first moment a
    run directory can); then create the run directory `<WORKER_RUN_DIR>/<token>/` (`0700`) with the order (`0600`).
-2. Start the forwarder and a gated supervisor; persist its identity.
+2. Start the forwarder, **then** a gated supervisor (the binary's arguments contain the forwarder's port; WX-2a
+   ran them in this order); persist the supervisor's identity.
 3. Sign the 7.6 text; persist `attach_sent` — W's latch: from here the session is never started again.
 4. **One attach attempt** (S1 policy, below). `101` → `attached`; anything else → `failed{attach: <code>}`; no
    answer or a broken connection → `failed{attach: outcome_unknown}`.
@@ -843,12 +1028,16 @@ bundle's digest and size, the statement, the two retention times, and **`cleanup
    directory) — the executor's processes never write outside the run root. A failed proof → `failed{prove: <code>}`; it is not repeated.
 7. Sign the 7.7 statement → publish the record `bundle_ready` (still `cleanup: "pending"`).
 8. **Cleanup** (the same routine for `bundle_ready` and for every `failed`): confirm each recorded group is gone
-   (`confirmGroupGone`); only then remove the run directory; publish `cleanup: "done"`; **only then release the
+   (`confirmGroupGone`); only then remove the run directory — **which removes the response plaintext: the
+   binary keeps it in `executor/private/secret.json` (field `payload_hex`), with `executor/private/oracle.json`,
+   `executor/session.json` and the order file (the payment header) beside it** (WX-1); publish `cleanup: "done"`; **only then release the
    executor slot**. Only the bundle, the statement and the record remain. If a group cannot be confirmed gone,
    nothing is removed, the record becomes `cleanup: "unconfirmed"`, the slot is not released and the executor is
    off (7.4, last row) — the terminal result is still returned to R.
-9. Keep the response text (`suppliedTextOf` of the session's payload, ≤ 2,000 characters) and the raw body's
-   sha256 **in memory** for the brain until `supply_result` arrives or the supply timeout passes.
+9. Keep the response text (`suppliedTextOf` of the session's payload — the bytes decoded from `payload_hex` of
+   `executor/private/secret.json`, read by the runner before cleanup; WX-1 showed their sha256 equals that of
+   R's decrypted body, and that no other file under `executor/` holds the body — ≤ 2,000 characters) and the raw
+   body's sha256 **in memory** for the brain until `supply_result` arrives or the supply timeout passes.
 
 `WORKER_EXECUTION_MAX_MS` bounds steps 1–7 together, once; on expiry the groups are stopped and the call is
 `failed{timeout}`. Every `failed` signs a 7.7 statement with `outcome: failed`.
@@ -1002,7 +1191,17 @@ export interface PlanCallOptions { /* unchanged members */ readonly workerSeq?: 
     requires its origin to be the configured one, `worker-executor` in `modes` — or in `modesRestricted` with
     this home's payer in `restricted.payers` — and `verifierGrants` present, else `{ ok: false, reason:
     "mode_unavailable" }` with nothing asked of W; then `reserve_execution` → `{ ok: true, slotId: reservationId,
-    expiresAtMs }` or W's refusal.
+    expiresAtMs }` or W's refusal. **Network pre-check (revision 6):** it times these two exchanges (each on a
+    new connection) and answers `{ ok: false, reason: "network_out_of_scope" }` when either took longer than
+    `maxPrecheckRoundTripMs` — before any quote; a reservation W already granted is left to expire.
+  - **Credential floor (revision 6), in `plan-call.ts`, for this kind only, after the quote check and before
+    signing:** the quote's `private.policy.minCredentialLifetimeMs` must be a number `≥
+    minIssuedCredentialLifetimeMs`; otherwise the call is refused `credential_floor_too_low` with nothing signed
+    (the same exit as a policy refusal of the quote). The other kinds are not given this check.
+  - **Timeouts and the early lifetime check (after the review of revision 6), in `plan-call.ts` and
+    `router.ts`, for this kind only** — section 2, "This kind's purchase and finalize timeouts": the optional
+    `executeTimeoutMs` of `RouterPort.privatePurchase`; the optional `timeoutMs` of `finalizeOrder`; the check of
+    the remaining lifetime between the purchase answer and finalize.
   - `start`: the "before registering" check; the grant (section 4); registration; the "before handing over"
     recheck, which also requires the reservation unexpired; the latch; `execute_call`. A refusal at any of these
     is `{ outcome: "refused", reason }`; a lost answer `"unknown"`, followed only by the identical replays of 8.1.
@@ -1083,7 +1282,11 @@ Verifier or front can obtain the response body." The state is a constant of the 
    When it accepts the task, the worker is told the Provider host and path of each API the task may use."
 6. "The worker can fail to make the call, use the payment header outside the verified session, or keep the proof.
    Each such call is paid and not verified, costs at most this call's price, and nothing is refunded; over this
-   task that can add up to the whole remaining budget. The session cannot be repeated."
+   task that can add up to the whole remaining budget. The session cannot be repeated. The mode was measured
+   for links of at most 300 ms round trip and at least 1 Mbit/s; on a slower link between the worker and SubEtha
+   a call can be paid and not verified, and this requester cannot see that link before paying. Delays on this
+   requester or during registration can also leave a call paid and not verified before the worker receives its
+   credential; that payment is not refunded."
 7. "This requester accepts the call only after it has verified the proof and decrypted the response itself. The
    proof does not identify the worker. Separately, the witness records that it authenticated a request signed by
    the worker's key under your grant and connected it to the purchase's Verifier, and the worker signs a
@@ -1112,7 +1315,9 @@ For a call that is verified and not attributed the verdict text is "verified; wo
   else; for each such call it holds one single-use payment header, for that call only. It never holds a
   funding key or a Router credential. It runs one call at a time; an unused reservation lapses after <n> s; a
   finished proof is kept until ten minutes after the task's deadline and its record for one day after it; a
-  call that is interrupted is not run again." (the numbers are those of `WORKER_EXECUTOR_BOUNDS_V1`). With `0`:
+  call that is interrupted is not run again. This worker does not promise a network quality: the mode was
+  measured for links of at most 300 ms round trip and at least 1 Mbit/s." (the numbers are those of
+  `WORKER_EXECUTOR_BOUNDS_V1` and of `WORKER_EXECUTOR_THRESHOLDS.condition`). With `0`:
   today's text, unchanged.
 - `GET /v1/witness` `disclosures.workerExecutor`: "In worker-executor mode the hired worker runs the TLS client
   and the proof on its own host under a grant the requester registered here. For each purchase this witness
@@ -1161,10 +1366,10 @@ SIGKILL placed by a test hook **between two named durable steps**, not at an arb
 | WET-6 | Stages and pause: `0` / `restricted` (payer listed or not) / `1`; `withdraw` (purchases already made still register and attach; description withdrawn) and `pause` (new refused; attach in progress continues; drain-complete counts grantee work). **Worker side (7.5)**: with the pause file — no v2 acceptance, no new reservation, an already granted reservation's hand-over still runs to its end, the drain line appears exactly when nothing is live; hard switch — in-flight call failed and cleaned, replays and state reads still answered, `executor_off` for new work | WO-2, WO-4, WF-7 | double |
 | WET-7 | Worker validation: each check of 7.2 violated → its refusal, the binary never started (counter), no connection opened, no record and no statement made. **Hostile target substitution** by a requester holding a valid hire: an order for another host; for another path on the task's host; `target` differing from the order; an order for an API the brain did not ask for at this seq; **an order and a hand-over `target` that agree with each other and name a host or path other than the one accepted for that API id** (the substitution of both together) → `target_mismatch` in every case, decided against the accepted task body the worker persisted, also after a worker restart. **Outbound restriction**: a grant naming a witness origin outside the allow-list or other than the acceptance's; a witness double answering the attach with a `3xx` to another host → no second connection (socket counter). **Startup**: the service with a forbidden credential variable set and `WORKER_EXECUTOR=1` refuses to start | WW-2, WW-3, WW-4, WT-4, WS-4 | double |
 | WET-8 | Reservation and replay boundaries (WA-5's list): two hires competing; hand-over accepted just before expiry and replayed after it during the proof; first hand-over after expiry; replay after the record-retention period; replay after restart; never collected → bundle removed at its bound. **Replay after progress**: identical `execute_call` after `supply_result` moved the brain to the next seq; after the task completed; after the task ended; after a worker restart; with the grant long expired → the retained state each time, nothing launched; a different hand-over → `handover_conflict`. **Reservation**: repeated `reserve_execution` returns the same id and expiry; after expiry `reservation_expired`; **requester side**: a delayed quote leaves less than `MIN_RESERVATION_REMAINING_MS` → refused before signing; a delayed registration leaves less than `T_handover` → nothing handed over (W receives no `execute_call`). **Storage** (on a real size-capped filesystem: a tmpfs on Linux, a size-limited disk image on macOS): startup with the run root on the data directory's filesystem, on an uncapped one, on one larger than the bound, missing, unlistable → the executor not enabled, no v2 acceptance, the named reason. **Contents are judged by reconciliation, not by the filesystem check**: (a) *recoverable crash residue* — the directory of a record with `cleanup: "pending"`, its group gone — on a correctly capped run root → removed, readiness reached, the executor enabled; (b) the same residue on a run root that fails its cap check → still removed, the executor off for the cap reason only; (c) *unexpected contents* — a directory no record names, a stray file, a directory named by two records → nothing deleted, quarantine, the executor off until resolved; (d) residue with the run root unlistable → cleanup stays outstanding, retried at the next start; a fake executor that writes without pause, faster than the poll → its write fails at the filesystem's size and the call ends `failed{storage}`, **the filesystem's usage never above its size** (the claim tested is the filesystem's cap, not the poll); a slower writer is stopped by the poll at 90%; a fake executor writing one large file outside the run root is stopped by the per-file limit; `gated-supervise.mjs` without `--fsize-kib` produces the command line and behaviour of C1's tests unchanged; the data directory: a reservation refused when `used + CALL_DATA_RESERVE` would exceed the budget, with temporary files and quarantine records counted, usage sampled during bundle publication and record updates never above `EXEC_DIR_BYTES_MAX`; an oversized bundle refused before any write. The override: no storage maximum in the description; start refused with a non-loopback listener or a non-loopback witness origin. **Retention** (fake clock): at `bundleRetainUntilMs` + 1 ms the state is answered without `bundle` and at `recordRetainUntilMs` + 1 ms every tool answers as 3.5's expiry rows say — **before the collector has run** (collector paused) and after; the files are gone within `DELETION_GRACE_MS`; an expiry that passes while the service is down; `execute_call` after expiry never reaches first admission; a seq cannot be reserved again after its record was collected; the record limit | WW-8, WW-9, WW-10, WR-6, WA-5 | double, real processes |
-| WET-9 | Worker crash at each state of 7.4 (real SIGKILL of the worker service): the table's outcome; no second session; **no proof started after a restart** (prover spawn counter); no process of the dead instance alive; run directory gone. Kill points, each its own case: after the record `admitted` and before the run directory; after `attach_sent`; during the session; after `session_done`; during the proof; **after the bundle's rename and before `bundle_ready`**; **after `bundle_ready` and before the run directory's removal**; **after a `failed` record and before removal**; after removal and before `cleanup: "done"`. **All kill points are run on the required size-capped run root** (tmpfs on Linux, a size-limited disk image on macOS), with the filesystem checks passing: the restart must clean the residue and reach readiness — the executor enabled again and a new reservation granted — not merely avoid harm. The same kill points with `WORKER_EXECUTOR=0` set for the restart (the hard switch during an execution): the residue is cleaned all the same, the executor stays off. After each restart: no order file and no session plaintext anywhere under the worker's directories (marker search), only bundle, statement and record retained. Ambiguous identity and an unowned run directory → `cleanup: "unconfirmed"`, nothing deleted, `executor_off`. **Containment before collection**: an `"unconfirmed"` execution taken past `bundleRetainUntilMs` and `recordRetainUntilMs` (fake clock), with collector passes and a restart in between → requester access ended, but the run directory, its files, the supervisor identities and a quarantine record are all still there and counted in `used`; the executor still off; `executor-resolve` with the group really gone completes cleanup and re-enables; with it still alive changes nothing. **The slot**: a fake executor whose group outlives the terminal publication → `bundle_ready` / `failed` is answered, yet a reservation for another call is refused until the group is confirmed gone and the directory removed. **Startup order**: a second instance does not start; no tool is served and no file is collected before reconciliation has finished (hook between the steps) | WW-5, WW-7, WW-9, WS-3 | kill |
-| WET-10 | Markers: the credential's marker in no model input, no log, no file left on the worker; the payload's marker in no log and no retained artifact (it may be in the model input); the same searches after each kill point of WET-9; run directory `0700`, order file and records `0600` | WW-3, WW-7, WS-1, WS-2, WA-1 | double + real binary |
+| WET-9 | Worker crash at each state of 7.4 (real SIGKILL of the worker service): the table's outcome; no second session; **no proof started after a restart** (prover spawn counter); no process of the dead instance alive; run directory gone. Kill points, each its own case: after the record `admitted` and before the run directory; after `attach_sent`; during the session; after `session_done`; during the proof; **after the bundle's rename and before `bundle_ready`**; **after `bundle_ready` and before the run directory's removal**; **after a `failed` record and before removal**; after removal and before `cleanup: "done"`. **All kill points are run on the required size-capped run root** (tmpfs on Linux, a size-limited disk image on macOS), with the filesystem checks passing: the restart must clean the residue and reach readiness — the executor enabled again and a new reservation granted — not merely avoid harm. The same kill points with `WORKER_EXECUTOR=0` set for the restart (the hard switch during an execution): the residue is cleaned all the same, the executor stays off. After each restart: no order file and no session plaintext anywhere under the worker's directories — **by name: no `executor/private/secret.json` (the file whose `payload_hex` is the response plaintext), no `executor/private/oracle.json`, no `executor/session.json`, no order file** — and by marker search (the marker also searched hex-encoded, as `payload_hex` stores it); only bundle, statement and record retained. Ambiguous identity and an unowned run directory → `cleanup: "unconfirmed"`, nothing deleted, `executor_off`. **Containment before collection**: an `"unconfirmed"` execution taken past `bundleRetainUntilMs` and `recordRetainUntilMs` (fake clock), with collector passes and a restart in between → requester access ended, but the run directory, its files, the supervisor identities and a quarantine record are all still there and counted in `used`; the executor still off; `executor-resolve` with the group really gone completes cleanup and re-enables; with it still alive changes nothing. **The slot**: a fake executor whose group outlives the terminal publication → `bundle_ready` / `failed` is answered, yet a reservation for another call is refused until the group is confirmed gone and the directory removed. **Startup order**: a second instance does not start; no tool is served and no file is collected before reconciliation has finished (hook between the steps) | WW-5, WW-7, WW-9, WS-3 | kill |
+| WET-10 | Markers: the credential's marker in no model input, no log, no file left on the worker; the payload's marker — plain and hex-encoded — in no log and no retained artifact (it may be in the model input), and `executor/private/secret.json` absent after cleanup on every path; the same searches after each kill point of WET-9; run directory `0700`, order file and records `0600` | WW-3, WW-7, WS-1, WS-2, WA-1 | double + real binary |
 | WET-11 | The case table of WA-2: both predicates per case, including statement cases, grant-view cases, a grant naming an unpinned key, and collusion (no text says more than "the key"). Grant-view cases, each "verified; not attributed" with its reason: path `payer`; path `witness-executor`; path `grantee` with another `grantSha256`; another `attachedBy`; no `attachedAtMs` (failed before the dial); and the positive boundary — a grantee claim with `attachedAtMs` and a failed end (`interrupted`, `peer_closed`) **satisfies the attachment predicate**, so a call with a verified bundle and a valid statement is attributed, and the report's wording says "authenticated and connected", never "opened the session" or "received"; a view from another origin; unreadable. Not-verified cases (wrong, missing, foreign bundle; wrong Router digest or status; failed proof; failed decryption) are never attributed. **Audit**: each saved file removed or altered in turn (grant text, signature, view, statement, bundle byte) fails the predicate it belongs to | WM-6, WR-3, WR-4, WR-7, WD-3, WT-5, WT-6, WA-2 | double |
-| WET-12 | R crash at each boundary (before the grant; after it; after registration; after the hand-over latch; while collecting; before verify): resume as section 10; no second purchase, grant, or attach by R; an unknown attach outcome is recorded `attach_outcome_unknown` until a view resolves it. **Money, with the mode on** (the existing budget and policy tests re-run through this transport): a quote over the per-call maximum, another recipient, another asset, a target outside the mandate → refused before signing exactly as in the other modes; the ledger reserves before signing; every paid-not-verified outcome of section 10 charges that call once; **a worker that fails every call** exhausts at most the mandate's budget and the task ends there — the sum of charges never exceeds it, no call is repeated, nothing is refunded | WR-1, WR-2, WM-4, WT-7 | kill + double |
+| WET-12 | R crash at each boundary (before the grant; after it; after registration; after the hand-over latch; while collecting; before verify): resume as section 10; no second purchase, grant, or attach by R; an unknown attach outcome is recorded `attach_outcome_unknown` until a view resolves it. **Timeouts of this kind (section 2's boundary case)**: a purchase answering after 29.9 s then a finalize of 9.9 s — with a long-lived credential the hand-over reaches W while the reservation is live; with an answer whose `credentialExpiresAt` is set to the injected clock at delivery + 10,000 (the arrangement of section 2, not a floor-lifetime credential alone) R stops before finalize; a purchase answering after 30.1 s — with a 600 s credential that could still have been used — is `unknown` and never repeated; a finalize over 10 s is paid, not verified; the same slow purchase in another mode still waits the shared 180 s (the shared timeouts unchanged). **Money, with the mode on** (the existing budget and policy tests re-run through this transport): a quote over the per-call maximum, another recipient, another asset, a target outside the mandate → refused before signing exactly as in the other modes; the ledger reserves before signing; every paid-not-verified outcome of section 10 charges that call once; **a worker that fails every call** exhausts at most the mandate's budget and the task ends there — the sum of charges never exceeds it, no call is repeated, nothing is refunded | WR-1, WR-2, WM-4, WT-7 | kill + double |
 | WET-13 | No downgrade and old workers: a new worker with `WORKER_EXECUTOR=0`; **a worker service built from `deac26f`**; a witness without the mode; no reservation → refused before any quote; nothing run in another mode; the old worker then completes a hire in an existing mode; the old worker given a v2 task body (it rejects the input, or answers v1: both `mode_unavailable`); an acceptance whose `task sha256` or `targets sha256` differs from R's own → refused before any quote; the witness's description withdrawn between hire and call → `mode_unavailable` from `reserve`, nothing asked of W, nothing quoted | WC-2, WC-3, WW-1, WR-8, WT-9, WA-4 | double + the real old worker |
 | WET-14 | Disclosures: the lines of 11.1 before signing; `{BODY}` in each of the three states in **every** text that speaks of body privacy — this mode's lines, non-claims and witness description, the worker's description, **the requester-executor mode's revised texts** (its pre-signing lines, non-claims and witness description), the README and toolkit README, and the label of every cited run (evidence files are scanned); "verified; worker not attributed" wording; forbidden phrases; the worker's instructions by `WORKER_EXECUTOR`, with the published bounds | WD-1…WD-7 | double |
 | WET-15 | With the mode off: the whole existing suite; requester-executor clients parse every session view, including one of a grantee-attached purchase read on the old path | WF-6, WA-7 | double |
@@ -1223,6 +1428,54 @@ Evidence files are committed under `evidence/` (no secrets, no absolute paths). 
 both repositories, binary sha256, platform, the commands run, the numbers, and **PASS / FAIL / INCONCLUSIVE**.
 WX-1 and WX-2a are runnable locally now: real binaries, a local Router, loopback, no funds.
 
+### Recorded results (revision 6)
+
+| Gate | Result | Evidence | Run |
+|---|---|---|---|
+| **WX-1** | **PASS** | [`evidence/worker-executor-wx1.md`](../evidence/worker-executor-wx1.md) | 2026-12-05, 13:11:21Z–13:11:35Z (final run; two earlier runs also passed); Router `8c7b0fa`; harness `tests/wire/wx-worker-executor.local.test.ts`, sha256 `03c5d655…79bee4` (one file holding WX-1 and WX-2a, one writer); `delivery` sha256 `fb330265…c976c92e` |
+| **WX-2a** | **PASS for condition C** (and A, B) | [`evidence/worker-executor-wx2a.md`](../evidence/worker-executor-wx2a.md) | 2026-12-05, 13:11Z–13:20Z; 10 runs per condition, 30 of 30 verified; the same Router commit, harness file and sha256, and binary |
+| WX-2b | **not run — still required before restricted acceptance**, on the implemented path (the real front, worker service and requester transport) | — | — |
+| WX-3 | not run — the gate for each worker host | — | — |
+| WX-4 | not run | — | — |
+
+*What WX-1 established:* a process given only the final order (and `PATH`, the SRS) ran the session and the
+proof against the purchase's Verifier; the Router attested R's submission of that bundle (`delivered_private`,
+the bundle's digest) and R's `payer-decrypt` verified and decrypted it; W's payload bytes
+(`executor/private/secret.json`, `payload_hex`) have the sha256 of R's decrypted body; the run directory was
+about 90 KB; `executor-prove` reported about **1.07 GiB** of memory for the proving key (WX-3 remains the gate
+for a worker host's memory). *What WX-2a established:* the thresholds of section 2 (condition C: `T_gate` 23,
+`R_dial` 24, `R_att` 25, `T_admit` 27, `T_handover` 29, `T_register` 32 s; conditions A and B: `T_register`
+18 s), `T_register + max(D_fin)` = 32.3 s ≤ 40 s, every session finished at least 153 s before `sessionBy`, and
+the stream's volume (≈ 0.59 MB W→S, ≈ 1.58 MB S→W). **How far these go:** each threshold comes from the largest
+value seen in **ten runs** — an observed maximum, not a worst-case guarantee; the reservation step was performed
+but **not timed**; and three published numbers are **unmeasured policy bounds**, not results of this experiment:
+the 35,000 credential floor, the 2,000 pre-check limit and the 60,000 reservation margin (with the 30,000 /
+10,000 timeouts it rests on). The harness measured from the purchase answer with an effective expiry of answer +
+40,000; in production the time available is the actual expiry minus the actual clock (section 2).
+
+*Deviations the evidence lists, which limit what the passes mean:*
+
+- **The signed texts were stand-ins** (JSON with the fields of a grant, a grantee request and a statement,
+  signed and recovered with the real EIP-191 primitives) — not the 7.5 / 7.6 / 7.7 texts.
+- **The supervisor was the lane-C working copy** of `gated-supervise.mjs` (sha256 `72799bd6…abc7a77f`), not the
+  version integrated at `539272e` (`381ee303…`).
+- **The forwarder was started before the supervisor** (the supervisor's arguments contain its port); design 7.3
+  step 2 names them together, and the runner follows the order that works: forwarder, then supervisor.
+- The front, the registration and the worker service were stand-ins in one process on one machine with the
+  Router and the Verifier; `K_att` was taken after the first facts read and `K_dial` after a second, extra one;
+  the stand-in front did no capacity accounting; the final-order digest was compared over a sorted-keys form
+  (the design's definition is 3.2's); the credential lifetime was set by wrapping the fixture's offer (42 s),
+  with the effective expiry `t0 + 40,000` used for every check; the reservation round trip was not timed.
+- WX-1 copied only the helpers it needed, used the production 180 s session window, and the binary came from
+  another checkout of the same source.
+
+*Not shown by either:* isolation between R and W; that the Verifier refuses a session for another order; a POST,
+a larger response, MPC mode, a public-PKI provider, a real payment; a real network (loss, jitter), two or three
+machines, a reverse proxy; any condition worse than C (at 0.5 Mbit/s the larger direction alone would need about
+25 s); a loaded or slow worker host or disk; more than one call at a time; worst cases beyond 10 runs. **WX-2b,
+on the implemented path, remains required before restricted acceptance**, and the paid run records the same
+intervals on a real network.
+
 **Common prerequisites.** A checkout of the Router repository at `ec61dc6` or later (its path in
 `SUBETHA_ROUTER_CHECKOUT`), `npm ci` done there; the `delivery` binary and the SRS as the Router's wire tests need
 them (`tests/fixtures/private/lab.ts` `labPaths` reads the environment the same way; with them missing the Router's
@@ -1266,6 +1519,9 @@ Procedure (world started with `newWorld({ proxy: true })`, as that file's proxy 
    `--release`) in `R/`.
 6. Negative controls in the same file: (i) W runs the session with an order whose path differs by one character
    → the session must fail and no bundle be attested; (ii) R attests a bundle from another purchase → refused.
+   *(Revision 6: as run, control (i) failed because the provider fixture answered the altered path with a
+   non-200, relayed through the Verifier. It does not show that the Verifier refuses an order for another
+   target, and no sentence of this design relies on that — see 7.2.)*
 
 Recorded: exit codes; the status projection (`status`, `private.attest`); the decrypted body's sha256 against
 the provider fixture's body **and against the sha256 of the payload bytes in W's own session output** (the
@@ -1390,6 +1646,10 @@ intervals on the real network as a third data point, without changing constants 
 
 ### WX-3: worker host [WX-3] — before a host advertises the capability
 
+*Known before it is run (WX-1, on an Apple M4 Pro with 48 GB):* `executor-prove` reports about 1.07 GiB for the
+proving key, takes 2.2–2.5 s, and the session about 0.2 s unshaped. A worker host needs that memory free beside
+its other services; this experiment, on the host itself, is what decides — the number above is not a pass.
+
 On the host, with its services running as in production, five times each, under `/usr/bin/time -v` (peak RSS,
 wall time, CPU time), while sampling the other services' response time on their health endpoints:
 
@@ -1505,6 +1765,42 @@ shows which). The provider's behaviour for a credential presented outside the se
 verified in the requirements and in the RE design.
 
 ## 18. Revisions 2 and 3: what changed, the requirement sentences affected, coverage
+
+### 18.6 After the review of revision 6 ([record](reviews/worker-executor-design-review6.md)): corrections
+
+WX-1 and WX-2a are accepted there as PASS for the recorded scope. One MUST and three SHOULD, applied:
+
+| Place | Change |
+|---|---|
+| **2, check table and constants table** | The reservation row refers to this kind's timeouts; two new constants `purchaseTimeoutMs` 30,000 and `finalizeTimeoutMs` 10,000; 35,000, 2,000 and 60,000 labelled "unmeasured policy bounds" |
+| **2, new paragraphs** "Measured versus chosen" and "This kind's purchase and finalize timeouts, and the reservation arithmetic" | The shared 180,000 / 60,000 timeouts named; per-kind timeouts and exactly where they are passed (`RouterPort.privatePurchase`'s optional `executeTimeoutMs`, `finalizeOrder`'s optional `timeoutMs`; `packages/router-client` not edited); the check right after the purchase answer; the money outcome of each timeout; the arithmetic (43,998 ms needed, 60,000 kept); the boundary case |
+| **2**, the scope paragraph and the 40 s paragraph | The pre-check is a coarse refusal heuristic, not certification; the time available is actual expiry minus current time, a floor at issue is not 40 s at R |
+| **2**, the money table | Three rows: purchase timeout (`unknown`), too little lifetime at the purchase answer, finalize timeout |
+| **9** | The per-kind timeouts and the early check, by reference to section 2 |
+| **11.1 line 6** | The reviewer's sentence on requester-side and registration delays |
+| **15**, "Recorded results" | Ten runs = observed maximum; the reservation step not timed; the three policy bounds named as unmeasured |
+
+### 18.5 Revision 6: the complete list of changes since the approved revision 5
+
+Forced by the recorded results of WX-1 and WX-2a (`evidence/worker-executor-wx1.md`,
+`evidence/worker-executor-wx2a.md`). Nothing else was changed.
+
+| Place | Change |
+|---|---|
+| Status line | Revision 6 awaits review; the WX-1 / WX-2a condition of approval is met by recorded evidence |
+| **2, the check table** | The "provisional" column is the published one: `T_register` 32,000, `T_handover` 29,000, `T_admit` 27,000, `T_gate` 23,000 (were 30,000 / 25,000 / 20,000 / 10,000). **Two new checks before any payment**: the network pre-check in `reserve` (round trips ≤ 2,000 ms) and the credential floor on the quote (`private.policy.minCredentialLifetimeMs ≥ 35,000`) |
+| **2, after the table** (replaces the paragraph about the provisional column) | "The published threshold set": one set, condition C's, with `R_dial` 24,000 and `R_att` 25,000 carried upstream, and the `condition` string. "The supported network scope, and who can know it": RTT ≤ 300 ms, ≥ 1 Mbit/s per direction, a small GET; what R, W and the time checks can and cannot know. "The 40 s minimum credential lifetime": workable; the mode requires a floor of 35,000 and refuses before signing below it; R cannot see the offer's lifetime before paying. "What each miss costs": the money table |
+| **3.2** | `finalOrderSha256` defined exactly: `canonicalFinalOrder(input, mode).sha256` — the committed definition and function; who computes it from which input in which mode; R sends W the canonical bytes; W checks with `"exact"` and writes the canonical bytes as its order file; `handoverSha256` and `parseExecuteCallInput` unchanged in shape |
+| **7.1** | The observed run-directory size (about 90 KB); 32 MiB stays |
+| **7.2, last paragraph** | The sentence relying on the Verifier to bind a substituted target is replaced: the protection is W's acceptance-bound target check and R's verification of the bundle against the purchase |
+| **7.3 steps 2, 8, 9** | Forwarder before supervisor; cleanup names `executor/private/secret.json` (`payload_hex`: the response plaintext) and the files beside it; the response text comes from that field, read before cleanup |
+| **9** | The transport's network pre-check in `reserve`; the credential-floor check in `plan-call.ts` for this kind only |
+| **11.1 line 6; 11.3 worker instructions** | The measured network scope and what follows outside it; the worker promises no network quality |
+| **13, WET-9, WET-10** | "No plaintext left" names the files and searches the marker hex-encoded too |
+| **15** | New subsection "Recorded results": WX-1 PASS and WX-2a PASS (dates, harness sha256, binary), what each established, the deviations the evidence lists, what was not shown, WX-2b still required. WX-1's negative control (i) annotated. WX-3: the proof's 1.07 GiB noted; WX-3 stays the host gate |
+
+Not changed: the wire shapes of 3.1–3.6, the recursion of section 2 and its check points, the inherited front
+constants (15,000 / 10,000), storage, recovery, the experiments' procedures.
 
 ### 18.4 Revision 5: the complete list of changes since the approved revision 4 (`5014229`)
 

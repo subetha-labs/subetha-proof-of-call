@@ -4,7 +4,9 @@ Status: **Phase 3: tasks. Draft, revision 3** (after [review 1](reviews/worker-e
 [review 2](reviews/worker-executor-tasks-review2.md); what changed: section 11). Phase 1 approved at
 requirements revision 3 with the WX-2a/WX-2b amendment; Phase 2 approved at design revision 5 (revision 4 at
 commit `5014229`; revision 5, the accepted task binding each API's target, approved in this document's review
-round 2), **conditionally: recorded passes of WX-1 and WX-2a are still required**. Implements [`worker-executor-design.md`](worker-executor-design.md)
+round 2). **WX-1 and WX-2a have recorded passes** (2026-12-05; design 15, "Recorded results"); they forced the
+design's revision 6 (design 18.5), and this document's edits for it are listed in section 11 ("Edits for design
+revision 6"); WX-2b remains required before restricted acceptance. Implements [`worker-executor-design.md`](worker-executor-design.md)
 ("design 7.3" etc.) for [`worker-executor-requirements.md`](worker-executor-requirements.md) (ids WU-, WM-, WG-,
 WF-, WW-, WR-, WN-, WC-, WO-, WD-, WT-, WS-, WA-, WX-, WDD-; tests WET-). It is run **alongside** the
 requester-executor increment ([`requester-executor-tasks.md`](requester-executor-tasks.md), "RE tasks"; its task
@@ -33,12 +35,13 @@ carry-overs** at the end of the RE tasks document are binding context for every 
 - **Every task leaves types and the full suite green**: `npm run types` and the full `npm test` pass in the
   task's worktree before it is handed to review, with only that task's changes on top of its base. Commands as
   RE tasks section 1 (npm, not pnpm; "types, focused, full"; a skipped test is reported as skipped).
-- **State of the RE increment when this was written** (2026-12-05): A1, A2, B4, B1 integrated; B2 and C1 in
-  progress; C2, C3, CZ1–CZ3, D1, B3, E1–E3, G, F1, F2, ZL, ZF, S still to come. Section 3 orders every shared
+- **State of the RE increment** (2026-12-05, updated): A1, A2, B4, B1, **B2 (`fa555a2`) and C1 (`539272e`)
+  integrated**; C2, C3, CZ1–CZ3, D1, B3, E1–E3, G, F1, F2, ZL, ZF, S still to come. Section 3 orders every shared
   file after its RE owner.
-- **The design's approval is conditional.** If WX-1 fails, all work here stops (requirements section 7's
-  fallback). If WX-2a passes only for a narrower network condition, the constants task (WP1) takes that
-  condition's thresholds and the rollout is limited to it; nothing else changes.
+- **The experiments the design's approval needed have passed** (WX-1 PASS; WX-2a PASS for condition C: round
+  trip ≤ 300 ms, ≥ 1 Mbit/s per direction). WP1 ships condition C's thresholds as the one published set (design
+  2, revision 6); the rollout is limited to that network scope; WX2b may only raise the values or narrow the
+  scope.
 - Sections: **S1** (one worker, one call at a time, USDC, to restricted testnet acceptance) is specified in
   full; **S2** (zUSDC) and **S3** (nested hires) are later waves with shorter briefs (5.8).
 - Hours are estimates of focused work, with the same honesty note as the RE tasks: optimistic, without
@@ -49,7 +52,7 @@ carry-overs** at the end of the RE tasks document are binding context for every 
 
 | Wave | Content | Runs |
 |---|---|---|
-| **WV0** (running) | WX1, WX2a: the two experiments the design's approval needs | now, outside the increment branch (evidence files only) |
+| **WV0** (**done: both PASS**, 2026-12-05) | WX1, WX2a: the two experiments the design's approval needs | run outside the increment branch; the two evidence files are to be integrated by the coordinator |
 | **WV1** (can start now) | WP1 (protocol module); WK1 (worker execution store, storage checks, collector); WS3 (deployment files); WX4 (body-privacy experiment) | in parallel; all on files no RE task owns or will own |
 | **WV2** | WK2 (worker tools and validation, after WP1 + WK1); WS0 (grant store and limit counters, after WP1); WR1 (requester transport and attribution, after WP1) | in parallel; still independent of B2, C1, C2, C3 |
 | **WV3** | WS1 → WS2 (witness, after B2 and WS0); WK3 (the real runner and crash recovery, after C1 and WK2); WR2 → WR3 → WT1 (requester planning, verification, hire, after C2 and WR1; the toolkit after C3 and WR3) | the three chains in parallel |
@@ -123,7 +126,7 @@ the worker-executor task is cut only after X is integrated.
 | WS1 | new `witness/src/grant-front.ts`; `witness/src/gateway.ts` **⚠ after B2**; `witness/src/verifier-front.ts` **⚠ after B2** (exports only: the pre-`101` client watch and the `101` writer made reusable; no behaviour change); `witness/src/session-store.ts` **⚠ after B1 (integrated); B2 does not own it**; `witness/src/http.ts` **⚠ after B1 (integrated)**; `witness/src/main.ts` **⚠ after B2**; `live/src/main.ts` (mounting the grant upgrade handler only) **⚠ after B1 (integrated)**; `tests/witness/front-harness.ts` **⚠ after B2** (additions only); new `tests/witness/grant-registration.test.ts`, `grant-admission.test.ts`, `grant-view.test.ts`, `grant-failures.test.ts` |
 | WS2 (after WS1) | `witness/src/gateway.ts`; `witness/src/main.ts`; `tests/witness/front-harness.ts`; new `tests/witness/grant-stages.test.ts`, `grant-limits-published.test.ts` |
 | WK3 (after WK2) | new `agents/worker-service/src/runner.ts`; new `agents/worker-service/src/attach-client.ts`; `agents/worker-service/src/{executor,main}.ts`; `packages/runtime/src/gated-supervise.mjs` and `packages/runtime/src/gated-exec.ts` **⚠ after C1 — the one additive option of design 7.1 and nothing else**; `tests/runtime/gated-supervise.test.ts` **⚠ after C1** (additions only); new `tests/worker-service/executor-run.test.ts`, `executor-kill.test.ts`, `executor-kill-daemon.ts`, `executor-storage.test.ts` |
-| WR2 | `packages/protocol/src/witness.ts` (the additive extension of section 4A; A1's, integrated — no RE task edits it again); `packages/protocol/src/types.ts` (A2's, integrated — no RE task edits it again); `agents/requester/src/transport-local.ts` **⚠ after C1**; `agents/requester/src/plan-call.ts`, `verify.ts`, `verdict.ts`, `audit.ts` **⚠ after C2, and the order rule below with CZ1, CZ3**; `agents/requester/src/hire.ts` (the non-claims call only) **⚠ after C2, order rule with CZ1**; new `tests/requester-remote/worker-executor-plan.test.ts`, `worker-executor-verify.test.ts`, `worker-executor-audit.test.ts` |
+| WR2 | `packages/protocol/src/witness.ts` (the additive extension of section 4A; A1's, integrated — no RE task edits it again); `packages/protocol/src/types.ts` (A2's, integrated — no RE task edits it again); `agents/requester/src/transport-local.ts` **⚠ after C1**; `agents/requester/src/plan-call.ts`, `verify.ts`, `verdict.ts`, `audit.ts` **⚠ after C2, and the order rule below with CZ1, CZ3**; `agents/requester/src/router.ts` (**one optional member of `RouterPort.privatePurchase`'s input and its use in the file's two port factories, nothing else**; no RE task has edited it yet — **CZ1 owns it later: order rule with CZ1**); `agents/requester/src/hire.ts` (the non-claims call only) **⚠ after C2, order rule with CZ1**; new `tests/requester-remote/worker-executor-plan.test.ts`, `worker-executor-verify.test.ts`, `worker-executor-audit.test.ts` |
 | WR3 (after WR2) | `agents/requester/src/hire.ts` **⚠ after C2**; `agents/requester/src/hire-ens.ts` (no RE task owns it); new `agents/requester/src/hire-transport.ts` (the per-hire factory and the MCP adapter, section 4A); `agents/requester/src/task-verdict.ts` **⚠ order rule with CZ1**; `agents/requester/src/report.ts`, `task-report.ts` **⚠ order rule with CZ2**; new `tests/requester-remote/worker-executor-hire.test.ts`, `worker-executor-adapter.test.ts` |
 | WT1 (after WR3) | `packages/toolkit/src/**` **⚠ after C3, order rule with CZ1, CZ3**; `agents/requester-mcp/src/core.ts` **⚠ after C3, order rule with CZ2**; new `tests/requester-remote/worker-executor-toolkit.test.ts`, `worker-executor-toolkit-hire.test.ts` |
 | WD1 | `README.md`, `docs/**`, `packages/toolkit/README.md` **⚠ after D1; whole files held for the task's duration, so never while S or another documentation task runs; it does not change the stage lines**; `specs/README.md` **⚠ after D1**; new `scripts/sync-body-privacy-texts.mjs`; new `tests/worker-executor-texts.test.ts` |
@@ -346,8 +349,16 @@ export function responseSha256(rawBody: Uint8Array): string;
 export const WORKER_EXECUTOR_BOUNDS_V1: { reservationMs: 120000; executionMaxMs: 240000; runFsBytesMax: 33554432;
   execDirBytesMax: 16777216; callDataReserveBytes: 655360; bundleRetainAfterDeadlineMs: 600000;
   recordRetainAfterDeadlineMs: 86400000; deletionGraceMs: 120000; maxExecutionRecords: 256; callsAtOnce: 1 };
-export const WORKER_EXECUTOR_THRESHOLDS: { tRegisterMs: number; tHandoverMs: number; tAdmitMs: number; tGateMs: number;
-  minReservationRemainingMs: number; condition: string };   // provisional values of design 2 until WX2a / WX2b
+// Design 2, revision 6: ONE published set — WX-2a's condition C. WX2b may only raise a value or narrow the condition.
+export const WORKER_EXECUTOR_THRESHOLDS: { tRegisterMs: 32000; tHandoverMs: 29000; tAdmitMs: 27000; tGateMs: 23000;
+  minIssuedCredentialLifetimeMs: 35000;      // required of the quote's private.policy.minCredentialLifetimeMs, before signing
+  purchaseTimeoutMs: 30000; finalizeTimeoutMs: 10000;   // this transport kind only; the shared 180,000 / 60,000 are not changed
+  minReservationRemainingMs: 60000; maxPrecheckRoundTripMs: 2000;   // with minIssuedCredentialLifetimeMs: unmeasured policy bounds
+  condition: "C: RTT <= 300 ms and >= 1 Mbit/s per direction on R-S, R-W and W-S; WX-2a harness, 2026-12-05" };
+// The order digest is NOT new: `canonicalFinalOrder(input, mode).sha256` / `finalOrderSha256(canonicalBytes)` of witness.ts
+// (:1242, :1207) — re-exported use only; execution-grant.ts defines no other canonical form (design 3.2).
+/** Decodes ExecuteCallInput.finalOrderB64 and requires it to be ALREADY canonical ("exact"): the bytes W hashes, checks and writes. */
+export function handoverOrderOf(input: ExecuteCallInput): Parsed<{ readonly bytes: Buffer; readonly sha256: string; readonly order: FinalOrder }>;
 // texts
 export type BodyPrivacyState = "demonstrated" | "inconclusive" | "contrary";
 export const BODY_PRIVACY_STATE: BodyPrivacyState;                      // "inconclusive" until WB
@@ -680,6 +691,9 @@ WX2a the six derived thresholds with the condition they hold for. Checklist: [WX
 repeat with R's directory moved away, the payload-bytes comparison, both negative controls; [WX-2a] every real
 operation performed or the result is INCONCLUSIVE; `E` enforced; a preliminary run under the revision 1
 procedure is labelled preliminary. Hand-off: WX2a's numbers go to WP1 (if it is still open) or to WX2b.
+**Done (2026-12-05): both PASS**, summarised with their deviations in design 15 ("Recorded results"). As run,
+one harness file (`tests/wire/wx-worker-executor.local.test.ts`, sha256 `03c5d655…79bee4`) held both
+experiments under the one writer — the single-file case section 3 allows for, recorded with its sha256.
 **Ownership in the Router checkout:** one writer, one Router worktree, WX1 finished before WX2a's harness file
 is touched; the two harness files of section 3; each evidence file states the harness file's name and sha256 at
 the time of the run it reports, so a later edit of a harness cannot silently change what a result means.
@@ -694,8 +708,15 @@ Read: requirements WG, WF-6, WW-1, WW-6, WW-10, WR-5, WD, WM-7; design 2 (consta
 carry-overs (use its helpers — `parseSessionJson`, `sessionJsonWithinBounds`, the id and hex patterns — rather
 than re-implementing rules); `packages/protocol/src/witness.ts` for texts 7.1, 7.2 and `canonicalJson`.
 Files: section 3 (WP1). **You do not edit `witness.ts`, `types.ts` or `verifier-session.ts`.**
-Provide: section 4A (WP1), exactly; `BODY_PRIVACY_STATE = "inconclusive"`; the thresholds' provisional values
-with `condition: "provisional"` (or WX2a's, if recorded when you start).
+Provide: section 4A (WP1), exactly; `BODY_PRIVACY_STATE = "inconclusive"`; **the thresholds of design 2,
+revision 6, as literal values with the condition string** (section 4A) and a vector that checks the recursion's
+ordering (`tRegisterMs ≥ tHandoverMs ≥ tAdmitMs ≥ tGateMs ≥ 10,000`, `minIssuedCredentialLifetimeMs = tRegisterMs
++ 3,000 ≤ 40,000`). **The final-order digest** (design 3.2, revision 6): you add no hashing rule —
+`handoverOrderOf` calls `canonicalFinalOrder(decoded, "exact")` from `witness.ts`; `parseExecuteCallInput`
+checks the base64 and the size only and leaves canonicality to `handoverOrderOf` (so `order_not_canonical` and
+`order_digest` stay distinct refusals); vectors: canonical bytes accepted; the same order pretty-printed, with
+another key order, with a trailing newline → refused; the digest equal to `canonicalFinalOrder(prettyPrinted,
+"lab").sha256` of the same order (R's side) — the cross-form equality WX-2a's first trial lacked.
 Checklist: [WF-6] no export of `verifier-session.ts` changes behaviour; the old vectors untouched; [WG-1] the
 7.5 text line for line; a cross-domain signature never verifies; [3.3] the per-path member rules, `attachedAtMs`
 semantics in the doc comment exactly as design 3.3; [3.4] `GRANT_NOT_REGISTERED_BODY` is one constant; the
@@ -788,7 +809,10 @@ after a restart; `target_mismatch` for another host, another path, `target` ≠ 
 ask for at this seq, **and for an order and a `target` that agree with each other but not with the accepted
 target**; the hand-over's `target` is never the basis; **[recovery contract]** `startup()` builds one
 `RecoveryInput` per unfinished record, per quarantine record and per unexpected run-root entry and applies the
-table of section 4A to each `RecoveryOutput` — the store is written and the slot released by the executor only; [WW-3] the forbidden-variable refusal still holds with the executor on; no argument logged; the order and
+table of section 4A to each `RecoveryOutput` — the store is written and the slot released by the executor only;
+**[design revision 6]** check 8 is `handoverOrderOf(input)` — `order_not_canonical` when the bytes are not
+already canonical, `order_digest` when `.sha256` differs from `grant.finalOrderSha256`; `T_admit` (27,000) is
+read from the constants; [WW-3] the forbidden-variable refusal still holds with the executor on; no argument logged; the order and
 the grant signature never reach the task store; [3.5] every row of the tool table; [7.5] pause file: no v2
 acceptance, no new reservation, a granted reservation honoured, the drain line once; hard switch; [v1] an
 acceptance without `executor` is byte for byte today's v1; existing tests unchanged.
@@ -840,7 +864,13 @@ identical replays only after a lost answer; **no code path attaches a session or
 `returnBundleBy`; the bundle's digest and size checked; the no-bundle reason from the authenticated view
 (`noBundleReason`), `attach_outcome_unknown` when it cannot be read; [attribution] the three pieces of evidence,
 each from saved files, revalidated; the attachment predicate exactly as design 8.3; never attributed when not
-verified.
+verified; **[design revision 6]** the thresholds are read from `WORKER_EXECUTOR_THRESHOLDS` (32,000 at `K_reg`,
+29,000 at `K_ho`), never typed; **the network pre-check** in `reserve`: the `GET /v1/witness` and the
+`reserve_execution` exchange are each timed on a new connection, and either above `maxPrecheckRoundTripMs` →
+`network_out_of_scope` before any quote; **the order sent to W is the canonical bytes**
+(`canonicalFinalOrder(order_final.json, "lab").bytes`, base64) and the grant's `finalOrderSha256` is the call
+record's digest — the transport refuses (`final_order_digest_mismatch`, as `transport-requester-executor.ts:364`
+does) if the two disagree; no other hashing of the order.
 Assume: WP1's exports; your own doubles (`worker-executor-doubles.ts`, header comment freezing them for WE1).
 Tests: WET-11's predicate table; WET-8's requester side; WET-12's in-process latch cases.
 Focused: `npx vitest run tests/requester-remote/worker-executor-transport.test.ts tests/requester-remote/worker-executor-attribution.test.ts`.
@@ -897,7 +927,13 @@ release, in that order; [7.4] the startup order; reconciliation whatever the fil
 whatever `WORKER_EXECUTOR` is; owned residue cleaned once its groups are confirmed gone; unexpected entries
 quarantined; **no proof after a restart**; the time bound never reset; [WW-2] one outbound connection, the
 allow-listed origin, no redirect, nothing sent before the `101`; [supervisor] without the new option the
-wrapper's command line and C1's tests are unchanged.
+wrapper's command line and C1's tests are unchanged; **[design revision 6]** the forwarder is started before the
+supervisor (its port is in the binary's arguments); `T_gate` (23,000) is read from the constants; the order
+file written for the binary is the canonical bytes W checked; **the response is read from
+`executor/private/secret.json` (`payload_hex`, hex-decoded) before cleanup, and that file is the plaintext
+cleanup must remove** — with `executor/private/oracle.json`, `executor/session.json` and the order file; the
+"no plaintext left" tests assert those names absent and search the marker both plain and hex-encoded, after
+every kill point.
 Assume: C1 integrated, with section 4A (C1) of the RE tasks; WK2's `WorkerExecutor` and fakes.
 Tests: WET-9 (every kill point; on the capped filesystem; with the switch off), WET-10 (real binary part, where
 the lab is available), WET-8's storage cases on a real capped filesystem, the supervisor-option test.
@@ -912,7 +948,23 @@ Files: section 3 (WR2). Provide: section 4A (WR2), exactly; `readExecution` acce
 `worker` argument and the `expiresAtMs` check before signing; disclosure lines by kind; `verify.ts` computing
 `attribution` after a verified call; the verdict member; the audit's revalidation; **the requester-executor
 mode's pre-signing lines and non-claims made conditional on `BODY_PRIVACY_STATE`** (WD-7; in the inconclusive
-state they read "has not been demonstrated").
+state they read "has not been demonstrated"); **the credential-floor check (design 2 and 9, revision 6)**: for
+this kind only, after the quote check and before signing, the quote's `private.policy.minCredentialLifetimeMs`
+must be a number `≥ WORKER_EXECUTOR_THRESHOLDS.minIssuedCredentialLifetimeMs`, else the call is refused
+`credential_floor_too_low` with nothing signed and nothing reserved in the ledger; a test with a quote at
+34,999, at 35,000, without the field, and the same quotes in the other kinds (no check there);
+**this kind's timeouts and the early lifetime check (design 2, "This kind's purchase and finalize timeouts")**:
+(a) `RouterPort.privatePurchase`'s input gains the optional `executeTimeoutMs?: number` in
+`agents/requester/src/router.ts`; each of that file's two port factories, when the member is present, sends the
+purchase through a second client instance built with the same access and that `executeTimeoutMs` (the client
+option exists: `packages/router-client/src/client.ts:110` — **`packages/router-client` is not edited**); absent
+member → today's client and today's 180,000; (b) `plan-call.ts` passes `executeTimeoutMs:
+WORKER_EXECUTOR_THRESHOLDS.purchaseTimeoutMs` at `:270` for this kind only; (c) `finalizeOrder` gains an
+optional fourth parameter `timeoutMs = 60_000`, and both call sites pass `finalizeTimeoutMs` for this kind only;
+(d) between the purchase answer and finalize, for this kind only, `min(credentialExpiresAt, sessionBy) - now <
+tRegisterMs` → stop: paid, not verified, `credential_lifetime_too_short`, nothing finalized. A timed-out
+purchase stays `unknown` under the existing rules (possibly paid, never repeated). Tests: design 13's WET-12
+timeout cases, including that the other kinds still use the shared timeouts.
 Checklist: no behaviour change for the three existing kinds (golden outputs); mandate, policy, quote check and
 ledger order untouched; the transport is entered only after them; a not-verified call is never attributed;
 `attribution` absent in the other modes.
@@ -1019,7 +1071,13 @@ Tests: WET-16.
 
 Procedure: design 15 (WX-2b), with WE2's harness. Files: section 3 (WX2b). Provide: the evidence file; the
 constants in `execution-grant.ts` set to the larger of WX2a's and WX2b's thresholds, with the condition string;
-a condition that passed in WX2a and fails here withdrawn. Tests: the constants' vector; the full suite.
+a condition that passed in WX2a and fails here withdrawn. **Starting point: WX2a's condition C set (32,000 /
+29,000 / 27,000 / 23,000).** A value may only go up; if `tRegisterMs` goes up, `minIssuedCredentialLifetimeMs`
+follows (`tRegisterMs` + 3,000), and **if that exceeds the Router's 40,000 floor the mode is not admissible
+under condition C** — the result is then a narrowed scope (the condition string changed to the one that still
+fits) or a FAIL, never a set that cannot be met. What WX2a could not show and this must: the real 7.5 / 7.6 /
+7.7 texts, the integrated supervisor, the real front's capacity accounting, the reservation round trip timed,
+the order digest by the design's definition. Tests: the constants' vector; the full suite.
 
 ### 5.6 WV5 — WG
 
@@ -1117,7 +1175,9 @@ publication; merges.
 
 | Risk | Effect | Handling |
 |---|---|---|
-| WX-1 fails | The mode cannot be built without a Router change | All tasks stop; scope revision (requirements section 7) |
+| The margin under condition C is thin: `T_register` 32 s of a 40 s floor leaves R about 7.7 s after the purchase answer | A slow requester machine, or WX2b measuring more, makes the mode inadmissible at the Router's floor | R refuses before signing when the quote's floor is below 35 s; a miss after payment is paid and not verified, once, and the credential never leaves R (design 2); WX2b may narrow the scope |
+| The W↔S link is slower than the scope (below about 1 Mbit/s) and nobody can see it before paying | Paid, not verified | Disclosed (design 11.1 line 6, 11.3); R's pre-check covers its own two links' round trips only; the rollout names the scope |
+| A larger response or a POST moves more than the measured 0.59 / 1.58 MB | `f` grows beyond `T_gate` | Outside the measured scope; S1's acceptance uses calls like the measured one; anything else needs its own measurement |
 | WX-2a passes only for a narrow condition, or WX-2b disagrees | The mode fits only some networks | Thresholds and the supported condition are constants (WP1, WX2b); rollout limited to the measured condition |
 | A real call does not fit a 32 MiB run root | Calls fail `failed{storage}` | WX1 and WF2 record sizes; the constant and the published maximum are raised together — never an unbounded root outside local testing |
 | WX-4 inconclusive or contrary | No public stage; no body-privacy text in either mode | Restricted acceptance may still run, labelled; WOA-6 |
@@ -1155,18 +1215,21 @@ available only after WZ2.
 ## 9. What exists before WV1
 
 - The approved requirements and design; reviews under `specs/reviews/worker-executor-*`.
-- WX1 and a preliminary WX2 run are in progress under design 15; WX2a's revision 3 procedure supersedes the
-  preliminary one.
+- **WX1 and WX2a: recorded PASS** (2026-12-05; `evidence/worker-executor-wx1.md`,
+  `evidence/worker-executor-wx2a.md`; summarised in design 15). C1 is integrated (`539272e`); B2 is integrated
+  (`fa555a2`).
 - Committed code this increment builds on: A1 (`verifier-session.ts`), A2 (`types.ts`), B4 (deployment files),
-  B1 (`witness/src/{gateway,verifier-front,session-store,store}.ts`, commit `28b8280`). Not yet integrated:
-  B2, C1 (the supervisor, the forwarder), C2, C3.
+  B1 (`witness/src/{gateway,verifier-front,session-store,store}.ts`, commit `28b8280`), B2 (stages, pause file,
+  published limits, `fa555a2`), C1 (the supervisor, the forwarder, the requester-executor transport,
+  `539272e`). Not yet integrated: C2, C3. So the tasks waiting only on B2 or C1 (WS1, WK3) wait on nothing of
+  the RE increment any more.
 
 ## 10. Execution record
 
 | Task | Worktree / base commit | Integrated as | Review rounds | Verdict | Notes |
 |---|---|---|---|---|---|
-| WX1 | | | | | result: |
-| WX2a | | | | | result and condition: |
+| WX1 | Router `8c7b0fa`; harness sha256 `03c5d655…79bee4` | (evidence file, to be integrated) | | | result: **PASS**, 2026-12-05 |
+| WX2a | the same worktree, harness file and sha256 | (evidence file, to be integrated) | | | result and condition: **PASS, condition C** (RTT 300 ms, 1 Mbit/s); A and B also pass |
 | WP1 | | | | | |
 | WK1 | | | | | |
 | WS3 | | | | | |
@@ -1217,6 +1280,31 @@ Every experiment row also records: the Router worktree, the harness file and its
 | 10 | **Recovery is a discriminated contract** (execution record, quarantine record, unexpected entry): the runner alone touches the run root and confirms containment; the executor alone writes the store and releases the slot | 4A (WK2 ↔ WK3) |
 | 11 | **Experiments have one writer per harness file and per Router worktree**; WX1 and WX2a are serialized under one writer; every result records its harness sha256 | 1, 3, 5.1 |
 | 12 | **S1 local acceptance is a named gate, WL**, recorded by the coordinator; S2's local work depends on it and not on the paid run | 2, 8 |
+
+**Edits after the review of design revision 6** ([record](reviews/worker-executor-design-review6.md)):
+
+| Place | Edit |
+|---|---|
+| 4A, WP1 | `purchaseTimeoutMs` 30,000 and `finalizeTimeoutMs` 10,000 in `WORKER_EXECUTOR_THRESHOLDS`; the policy bounds labelled |
+| Section 3, WR2's files | **One file added to WR2: `agents/requester/src/router.ts`** (the optional `executeTimeoutMs` of `RouterPort.privatePurchase` only), under the order rule with CZ1, which owns that file later. `packages/router-client` stays unedited |
+| Brief WR2 | The per-kind purchase and finalize timeouts, where each is passed, the lifetime check between the purchase answer and finalize, the tests |
+| Sections 1 and 9 | The stale sentences about B2 and C1 corrected: both are integrated |
+
+**Edits for design revision 6** (after the recorded passes of WX-1 and WX-2a; no task, file ownership, dependency
+or estimate changed):
+
+| Place | Edit |
+|---|---|
+| Status; section 1 ("The experiments … have passed"); section 2, WV0 row; section 9 | WX1 and WX2a recorded PASS; C1 and B2 integrated |
+| 4A, WP1 | `WORKER_EXECUTOR_THRESHOLDS` with literal values (32,000 / 29,000 / 27,000 / 23,000), `minIssuedCredentialLifetimeMs` 35,000, `minReservationRemainingMs` 60,000, `maxPrecheckRoundTripMs` 2,000, the condition string; `handoverOrderOf` (the order digest through `canonicalFinalOrder`, no new canonical form) |
+| Brief WP1 | The published thresholds and their ordering vector; the final-order digest vectors (cross-form equality with R's `"lab"` digest) |
+| Brief WK2 | Check 8 through `handoverOrderOf`; `T_admit` from the constants |
+| Brief WK3 | Forwarder before supervisor; `T_gate` from the constants; the response read from `executor/private/secret.json` (`payload_hex`); cleanup and the plaintext tests name the files and search hex-encoded |
+| Brief WR1 | Thresholds from the constants; the network pre-check in `reserve`; the canonical order bytes sent to W |
+| Brief WR2 | The credential-floor check before signing, this kind only |
+| Brief WX2b | Starts from condition C's set; may only raise; the consequence if `tRegisterMs` + 3,000 exceeds 40,000; what WX2a did not show |
+| Brief 5.1 | WX1, WX2a done; the single harness file and its sha256 as run |
+| Section 8, risks | Three rows updated or added (below) |
 
 **Revision 3 — tasks review 2** (design revision 5 approved there; four findings, all in this document).
 
