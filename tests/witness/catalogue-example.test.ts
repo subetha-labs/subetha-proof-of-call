@@ -164,10 +164,13 @@ describe("template checks of the env examples and the Caddy site text (design 11
     const text = read("witness.Caddyfile");
     expect(text).toContain("vars_regexp {http.request.orig_uri} ^/v1/verifier-sessions/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$");
     expect(text).toContain("request>headers>X-Subetha-Session-Request delete");
+    expect(text).toContain("resp_headers>X-Subetha-Session-Nonce delete");
     const block = text.slice(text.indexOf("handle @gateway_session {"), text.indexOf("# --- witness Router: exactly"));
     expect(block).toContain("max_size 1KiB");
     expect(block).toContain("reverse_proxy 127.0.0.1:8610");
     expect(block).toContain("header_up X-Forwarded-For {remote_host}");
     expect(block).not.toContain("stream_timeout");
+    // Present from the first installation of the route: a stream opened without it is cut by a reload (B3).
+    expect(block).toContain("stream_close_delay 200s");
   });
 });

@@ -817,8 +817,9 @@ Read: requirements O-5, appendix A; design 4.1, 11.
 File: `evidence/requester-executor-b3-caddy.md` (new).
 Do: with a local Caddy v2.11.9 using the host's `servers` options and B4's site block, and B1's front behind it:
 the non-WebSocket Upgrade passes and the first bytes are flushed at once; a stream with idle gaps runs past 10 s
-and up to 180 s; a config reload with a stream attached; the pinned binary's full session through it (the real
-binary, fixture provider, no funds). Read-only facts about the host's own Caddy (version, options) are obtained by
+and up to 180 s; a config reload with a stream attached. (The pinned real binary's full session through Caddy
+was moved to E2/F1 by the coordinator on 2026-12-05: B3 was run on the demo host against an isolated Caddy with
+the test harness's gateway and a Verifier double.) Read-only facts about the host's own Caddy (version, options) are obtained by
 the coordinator, not by the writer.
 Result: pass, or the failing check and the switch to the WebSocket fallback (which becomes new tasks for B and C).
 **Never cut; gates F1.** Acceptance: the written result with the commands and observed outcomes.
@@ -1163,3 +1164,20 @@ From C1 (reviews `specs/reviews/requester-executor-c1-review{1..4}.md`):
   points; the real `delivery` binary; the real front; an actual system clock change; the cross-process waiter test
   uses a timed delay (scheduling determinism unverified).
 
+
+From B3 (evidence `evidence/requester-executor-b3-caddy.md`; reviews `specs/reviews/requester-executor-b3-review{1..4}.md`):
+
+- **Result:** PASS, isolated Caddy v2.11.9 transport compatibility; production acceptance pending (F1). The raw
+  Upgrade is kept; no WebSocket fallback.
+- **Design 4.1/4.2 read with this amendment:** the front's guarantees about the client are guarantees about what
+  the front OBSERVES on its Caddy-facing socket. Behind Caddy: bytes sent together with the upgrade request are not
+  refused (they are delivered after the 101; the requester sends none); unrouted requests and oversized bodies get
+  Caddy's empty 404 / 413 (unknown to the requester, never an authoritative `session_not_found`); the `Upgrade`
+  header on 426 is absent; the 101 head is not byte-identical. A client leaving while authentication is pending was
+  seen by the front within 0–2 ms through Caddy (nothing claimed, the payer can still attach); a client leaving
+  during the dial window has its single session consumed, with or without Caddy.
+- **Template:** `stream_close_delay 200s` on the session route; both log-filter lines (the session-request header
+  and the response nonce) are installed and verified before the route is enabled.
+- **F1 repeats on the real instance:** section A (pre-101 FIN and reset), a configuration-changing reload with a
+  stream attached, the real binary's full session, `witness/src/main.ts` address handling behind Caddy, more than
+  one stream at a time.

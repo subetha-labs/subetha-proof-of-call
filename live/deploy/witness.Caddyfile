@@ -2,13 +2,21 @@
 # the demo host NEXT TO the existing demo.subethalabs.com block (which does not change). DNS: witness.subethalabs.com
 # A <the demo host's public address>, DNS only (Caddy obtains the certificate itself, as for the demo).
 #
-# Three lines are also added to the GLOBAL log filter that is already there (the owner key is a bearer capability; the
-# principal is published but is not needed in logs; the session request carries the payer's signature over one
-# purchase, requester-executor design 11), next to the existing `request>headers>Authorization delete`:
+# Lines of the GLOBAL log filter (next to the existing `request>headers>Authorization delete`). The first two are
+# on the host already (the owner key is a bearer capability; the principal is published but is not needed in logs).
+# The last two belong to the Verifier-session route (the session request carries the payer's signature over one
+# purchase; the nonce identifies the session) and the host's filter has NEITHER of them today
+# (evidence/requester-executor-b3-caddy.md, read 2026-12-05):
 #
 #     request>headers>X-Router-Owner-Key delete
 #     request>headers>X-Router-Principal delete
 #     request>headers>X-Subetha-Session-Request delete
+#     resp_headers>X-Subetha-Session-Nonce delete
+#
+# BOTH MUST BE INSTALLED AND VERIFIED BEFORE the `@gateway_session` block below is enabled (live/DEPLOY.md,
+# "Requester-executor rollout", step 2). Having no access log is not enough: Caddy's `http.log.error` entries carry
+# the request's headers whether or not a site has a `log` directive (B3 checks 7 and C). With today's filter the
+# whole session request, and the nonce, are written wherever the request is logged.
 #
 # The global `servers` options already on the host (read_header 10s, read_body 10s, idle 60s, max_header_size 16KB)
 # apply to this site too. Like the demo block, there is no rate limiter in Caddy's standard build: per-principal and
@@ -28,8 +36,9 @@
 #          the gateway, not here: with `Connection: Upgrade` and `Upgrade: subetha-verifier-stream/1` it is the attach
 #          (answered `101`, then an opaque byte stream to that purchase's Verifier); without them it is the
 #          authenticated read of the session's state. This route STAYS during a rollback of the mode
-#          (WITNESS_REQUESTER_EXECUTOR=0 refuses new attaches in the gateway and keeps the read); removing it is an
-#          emergency measure that gives up the read.
+#          (WITNESS_REQUESTER_EXECUTOR=0 refuses new attaches in the gateway and keeps the read). Removing it gives
+#          up the read (Caddy's empty 404 for new attaches and reads alike) and does NOT end streams that are
+#          attached (B3 section B); it is not a way to cut a session.
 #   witness Router    (127.0.0.1:8510, its MAIN listener; the routes a requester uses, design 12 step 2a)
 #     POST /v1/private/quotes
 #     POST /v1/private/purchases
@@ -52,14 +61,25 @@
 #
 # The Verifier-session stream (requester-executor design 4.1, 11). The attach is an HTTP/1.1 Upgrade with a token of
 # its own, NOT a WebSocket. After the gateway's `101` the connection is a plain byte stream in both directions that
-# lives up to the purchase's session deadline (up to about 180 s) with idle gaps. What this needs from Caddy, and is NOT yet
-# shown on the host's version (v2.11.9; task B3 of specs/requester-executor-tasks.md, then again on the host in F1):
-#   - the non-WebSocket Upgrade is passed to the gateway and the first bytes are flushed at once;
-#   - the global `read_header` / `read_body` timeouts (10 s) do not cut the upgraded stream;
-#   - no `stream_timeout` shorter than 180 s applies to this block (none is set here; do not add one);
-#   - a configuration reload does not cut attached streams. Until B3 has shown that (with `stream_close_delay` or
-#     otherwise), a reload is treated like a restart of the live service (live/DEPLOY.md, "Requester-executor rollout").
-# If B3 fails, the wire format changes to the WebSocket fallback and this block is revised by a new task.
+# lives up to the front's 180 s lifetime, with idle gaps of less than the front's 30 s.
+# Observed with Caddy v2.11.9 (task B3: a second, isolated Caddy process on the demo host with the host's `servers`
+# options and this site block, on loopback; evidence/requester-executor-b3-caddy.md):
+#   - the non-WebSocket Upgrade passed, and single bytes crossed in either direction at once;
+#   - a stream with gaps of 28 s ran to 180 s and was ended by the front: the global `read_header` / `read_body`
+#     (10 s) and `idle` (60 s) timeouts did not touch the upgraded stream;
+#   - 2 MiB each way arrived intact;
+#   - no `stream_timeout` is set on the block; do not add one.
+# Reloads and stops (B3 check 5 and section B):
+#   - a stream keeps the `stream_close_delay` of the configuration IT WAS OPENED UNDER. Opened under 200 s it was
+#     left alone by forced reloads, by a reload that changed the delay and by a reload that removed this route, and
+#     ended at the front's 180 s;
+#   - a stream opened BEFORE the delay was installed is cut by the reload that installs it (34 ms after it);
+#   - stopping the Caddy process cuts every stream within milliseconds, whatever the delay.
+#   The runbook's drain before planned maintenance stays (live/DEPLOY.md); the delay is a second line of defence.
+# NOT shown by B3, and repeated in F1 on the real instance: the host's own Caddy on port 443 over a public path, the
+# pinned real binary's full session, `witness/src/main.ts` behind Caddy, more than two streams at a time.
+# Loading this file logs "Unnecessary header_up X-Forwarded-For" once per gateway route; that is expected (a client's
+# own value was still replaced, B3 check 2).
 
 witness.subethalabs.com {
 	# --- the origin itself: a fixed pointer, answered here ----------------------------------------------------------
@@ -116,9 +136,16 @@ witness.subethalabs.com {
 			# As for the other gateway routes: the per-address attach limits read the last entry.
 			header_up X-Forwarded-For {remote_host}
 			# Responses from the gateway (the state read, refusals) are flushed to the client at once, as on the host's
-			# other reverse_proxy blocks. This says nothing about the upgraded stream: how Caddy carries that is
-			# what task B3 establishes.
+			# other reverse_proxy blocks. The upgraded stream: task B3 showed (evidence/requester-executor-b3-caddy.md,
+			# Caddy v2.11.9, an isolated instance on the demo host) that the non-WebSocket Upgrade passes and that a
+			# stream runs to the front's 180 s lifetime.
 			flush_interval -1
+			# Without this, a (forced) reload cuts an attached stream within milliseconds (B3 check 5a). With it,
+			# streams opened under the old config are kept for up to 200 s, longer than the front's 180 s lifetime
+			# (B3 check 5b). It protects only streams opened after it was loaded. The runbook still drains before
+			# every planned reload; this is the second line of defence, and it does not cover a stop or restart of
+			# Caddy.
+			stream_close_delay 200s
 		}
 	}
 

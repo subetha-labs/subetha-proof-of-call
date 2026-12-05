@@ -315,7 +315,7 @@ Files (no secrets in any of them; placeholders in `<...>`):
 | `live/deploy/poc-router.witness.env.example` | lines added to the witness Router's environment (`/srv/poc/start-router.sh`) |
 | `live/deploy/proof-of-call-worker.service` | `/etc/systemd/system/proof-of-call-worker.service` |
 | `live/deploy/proof-of-call-worker.env.example` | `/etc/proof-of-call-worker.env` (root, 0600) |
-| `live/deploy/witness.Caddyfile` | a second site block in `/etc/caddy/Caddyfile`, and lines in its global log filter (two for this rollout; the `@gateway_session` block and a third filter line belong to the requester-executor rollout below) |
+| `live/deploy/witness.Caddyfile` | a second site block in `/etc/caddy/Caddyfile`, and lines in its global log filter (two for this rollout; two more filter lines, and after them the `@gateway_session` block, belong to the requester-executor rollout below) |
 
 Ports on the host, all bound to 127.0.0.1: Router main 8510 (proxied, exact routes only), **Router facts 8511
 (`ROUTER_PRIVATE_FACTS_PORT`: never proxied, never opened; only the gateway in this process reads it)**, live 8600,
@@ -514,8 +514,8 @@ reads (`GET`) and completes normally.
 ### 7. The Caddy site block — owner go-ahead required (public exposure)
 
 1. Add the two log-filter lines and the site block of `live/deploy/witness.Caddyfile` to `/etc/caddy/Caddyfile`
-   (the demo block is not changed; the file's `@gateway_session` block and third filter line are added later, in
-   the requester-executor rollout below). `sudo caddy validate --config /etc/caddy/Caddyfile`, then
+   (the demo block is not changed; the file's two further filter lines and then its `@gateway_session` block are
+   added later, in the requester-executor rollout below). `sudo caddy validate --config /etc/caddy/Caddyfile`, then
    `sudo systemctl reload caddy`.
 2. Check from outside the host (read-only, admission still off):
    - routed: `GET https://witness.subethalabs.com/v1/witness` (200, `"admission":"off"`);
@@ -650,17 +650,20 @@ ticket), while the Router still keeps the purchase on the host. Nothing of this 
 **Status of what this section says about the service.** The gateway side is built (tasks B1, B2; this repository
 at `fa555a2` or later): the settings, the list formats, the answers, the fields of `GET /v1/witness`, the pause
 file and the drain read below are as the header of `witness/src/main.ts` documents them and as its tests show them
-on the development machine (macOS). **Not yet shown, and still to be established before the stages that need
-them:** the service on the host (Linux); the stream through Caddy (task B3 locally, then step 3a on the host). A
-session lasting longer than 30 seconds through the host's Caddy remains unverified. The gateway configures a
-30-second HTTP request timeout; after upgrade, the relay enforces its own idle and lifetime limits. Step 3a checks
-such a session. If the deployed commit is a later one, compare the header again before use.
+on the development machine (macOS). **Through Caddy:** task B3 ran the stream through a second,
+isolated Caddy v2.11.9 process on the demo host, on loopback, with the host's `servers` options and the template's
+site block (`evidence/requester-executor-b3-caddy.md`; result: pass for transport compatibility, production
+acceptance pending). There a session with idle gaps of 28 s ran to the front's 180 s lifetime. The gateway
+configures a 30-second HTTP request timeout; after upgrade, the relay enforces its own idle and lifetime limits.
+**Not yet shown, and established only in step 3a (task F1):** the host's own Caddy instance on port 443 over a
+public network path, the live service as started by `witness/src/main.ts` behind it, and the pinned real binary's
+full session. If the deployed commit is a later one, compare the header again before use.
 
 Files (no secrets; placeholders in `<...>`):
 
 | File | What changes |
 |---|---|
-| `live/deploy/witness.Caddyfile` | the `@gateway_session` block in the witness site, and a third line in the global log filter (`request>headers>X-Subetha-Session-Request delete`) |
+| `live/deploy/witness.Caddyfile` | two more lines in the global log filter (`request>headers>X-Subetha-Session-Request delete`, `resp_headers>X-Subetha-Session-Nonce delete`), installed and verified first; then the `@gateway_session` block in the witness site (with `stream_close_delay 200s`) |
 | `live/deploy/proof-of-call-live.witness.env.example` | the gateway lines of the mode: `WITNESS_REQUESTER_EXECUTOR`, `WITNESS_REQUESTER_EXECUTOR_PAYERS`, `WITNESS_RESTRICTED_PROFILES`, `WITNESS_VERIFIER_SESSIONS`, the optional `WITNESS_SESSION_MAX_BYTES`, the pause file's `WITNESS_SESSION_PAUSE_FILE` and the drain read's `WITNESS_SESSION_STATUS_PORT` |
 | `live/deploy/witness-catalogue.example.json` | optional `inbound` entries per profile. A catalogue without them keeps meaning "USDC on the profile's own `profileId`". **Its zUSDC entries are not installed in this rollout** (zUSDC rollout, step 7) |
 
@@ -696,7 +699,7 @@ exist** (from stage `restricted` on): a restart cuts whatever is attached.
 | Stage | Value | What the witness does | What `GET /v1/witness` says | Entered only after |
 |---|---|---|---|---|
 | Deployed, off | `0` (default) | a new attach answers `503 mode_off`; the state read and every execution route answer as before | `modes` without `requester-executor` | the code merged and deployed |
-| Restricted acceptance | `restricted` | a session only for a payer on the allow-list; everyone else gets `503 mode_off`, exactly as when the mode is off | the mode under `modesRestricted` (not under `modes`), and `restricted: { modes, profiles, payers }` | task B3's result is "pass" (a local Caddy of the host's version, `evidence/requester-executor-b3-caddy.md`), the local real-binary run (RT-14) is recorded, the Caddy route is in place (step 2), and the owner's go-ahead. It starts with commissioning (step 3a); other participants and the counted paid run come only after the host stream checks passed there |
+| Restricted acceptance | `restricted` | a session only for a payer on the allow-list; everyone else gets `503 mode_off`, exactly as when the mode is off | the mode under `modesRestricted` (not under `modes`), and `restricted: { modes, profiles, payers }` | task B3's result (recorded: pass on an isolated Caddy of the host's version, `evidence/requester-executor-b3-caddy.md`), the local real-binary run (RT-14) is recorded, the Caddy route is in place (step 2), and the owner's go-ahead. It starts with commissioning (step 3a); other participants and the counted paid run come only after the host stream checks passed there |
 | General availability | `1` | sessions for every payer who owns the purchase (restricted profiles stay restricted) | the mode under `modes` | the first paid run (A-2, RT-15) recorded, and the owner's go-ahead; the toolkit release that makes the mode the default follows it, and its publication is the owner's |
 
 A stage is never skipped. A local run that was only partly met stays stated as incomplete wherever a stage is
@@ -794,8 +797,9 @@ This order **reduces the loss that maintenance itself causes. It does not promis
 already late, still succeeds.**
 
 **Without `WITNESS_SESSION_PAUSE_FILE` and `WITNESS_SESSION_STATUS_PORT` set in the deployed environment there is
-no drain**: an ordinary stop of the service does not wait for sessions (it waits for admitted executions only), so
-a rollback or a stage change by restart can cut a paid session and does not demonstrate the rollback requirement
+no drain**: an ordinary stop of the service does not wait for sessions (it waits for other work in progress, such
+as admitted executions, and exits when that is done), so a rollback or a stage change by restart can cut a paid
+session and does not demonstrate the rollback requirement
 (O-2, A-9: attached sessions finish). Both are therefore set from the first deployment (step 1). The procedure
 itself has been exercised by the gateway's tests only; its first run on the host is step 3a.
 
@@ -803,7 +807,8 @@ itself has been exercised by the gateway's tests only; its first run on the host
 
 1. Read-only first, as step 0 of the witness rollout: the units' state, the deployed commit, the budget figures,
    and `caddy version` (the checks below were written for v2.11.9 with the global `servers` options of this page; a
-   different version or different options is a reason to stop and repeat task B3's checks for that version).
+   different version or different options is a reason to stop and repeat task B3's checks for that version: its
+   results are for v2.11.9 with those options).
 2. Back up `/etc/proof-of-call-live.env` and `/etc/caddy/Caddyfile` with a UTC timestamp suffix.
 3. Deploy the commit as step 4 of the witness rollout (stop the service, check out, `npm ci`, start). Append the
    lines of the env example: **`WITNESS_REQUESTER_EXECUTOR=0`**; `WITNESS_VERIFIER_SESSIONS` equal to the witness
@@ -826,8 +831,22 @@ itself has been exercised by the gateway's tests only; its first run on the host
 
 ### 2. The Caddy route — owner go-ahead required (public exposure)
 
-**A Caddy reload is treated like a restart of the live service**, here and later, unless task B3's written result
-(`evidence/requester-executor-b3-caddy.md`) says a reload leaves attached streams alone. Two cases:
+**Reloads of Caddy: one policy.** Planned maintenance keeps the drain: every planned reload is done as below,
+whatever task B3 observed. What B3 observed (`evidence/requester-executor-b3-caddy.md`, check 5 and section B, an
+isolated Caddy v2.11.9) is the second line of defence, and its exact extent is:
+
+- A stream keeps the `stream_close_delay` of the configuration **it was opened under**. Opened under the template's
+  200 s, it was left untouched by forced reloads of an unchanged file, by a reload that changed the delay, and by a
+  reload that removed the session route, and ended at the front's own 180 s lifetime.
+- **Installing `stream_close_delay` for the first time does not protect streams opened before it**: such a stream
+  was cut 34 ms after the reload that installed the line. Without the line, a forced reload cut the stream at once.
+- **Removing the route and reloading does not end existing streams.** New attaches and state reads then get
+  Caddy's empty `404`.
+- So, once the delay is in place, **a reload of any kind is not a way to cut sessions** (see "Emergency
+  termination" below), and a reload that slips through without a drain is not expected to cut one either — which
+  is a margin, not the procedure.
+
+The two cases of a planned reload:
 
 - **A standalone reload** (nothing else is being done): the whole of "Before restarting the live service" —
   `withdraw`, the wait, `pause`, drain-complete, the reload, **then remove the pause file and verify that admission
@@ -837,12 +856,44 @@ itself has been exercised by the gateway's tests only; its first run on the host
   reload, verify that the file still says `pause` and that drain-complete is still reported; reload; and resume
   only at the enclosing procedure's own last step, in its order.
 
-At stage `0` no session can be attached, so this first reload needs no drain.
+At stage `0` no session can be attached, so the two reloads of this step need no drain.
 
-1. Add the `@gateway_session` block of `live/deploy/witness.Caddyfile` to the witness site and the third log-filter
-   line to the global filter. Nothing else in the Caddyfile changes; in particular no `stream_timeout` is added.
-   `sudo caddy validate --config /etc/caddy/Caddyfile`, then `sudo systemctl reload caddy`.
-2. Check from outside the host (read-only, stage still `0`):
+1. **Log protection first, before the route exists.** The host's global log filter has neither line today (read
+   from the host on 2026-12-05). Add both to it, next to the existing `request>headers>Authorization delete`:
+
+   ```
+   request>headers>X-Subetha-Session-Request delete
+   resp_headers>X-Subetha-Session-Nonce delete
+   ```
+
+   `sudo caddy validate --config /etc/caddy/Caddyfile`, `sudo systemctl reload caddy`. **Having no access log is
+   not enough**: the live sites have no `log` directive, but Caddy's `http.log.error` entries carry the request's
+   headers all the same, and with today's filter the whole session request is written wherever a request is
+   logged. Verify before going on:
+   - **the file:** `caddy adapt --config /etc/caddy/Caddyfile` (read-only) shows both fields in the filter. This
+     checks the file on disk, **not what Caddy is running**;
+   - **the running configuration:** read it back from Caddy's admin API on its loopback address
+     (`curl -s http://localhost:2019/config/`, on the host; read-only) and find both fields in the logging
+     filter there. Only this shows that the reload took. `localhost:2019` is Caddy's default and is **not
+     confirmed for the live instance**: first confirm the live instance's admin endpoint (the `admin` global
+     option of its Caddyfile; `admin off` means there is no read-back and the check cannot be made this way);
+   - **the error log, in a window of its own:** this needs the gateway down, so it is scheduled as a separate,
+     short stop of the live service with the owner's go-ahead — **an outage of the public demo and of the witness
+     for as long as it lasts** (both are that one service), at a moment with no demo run in progress; at stage `0`
+     no session can be attached, so no drain is needed. `sudo systemctl stop proof-of-call-live`; send one request
+     to a witness gateway route that already exists (`GET /v1/witness`) carrying a marker value in
+     `X-Subetha-Session-Request`, `X-Router-Owner-Key`, `X-Router-Principal` and `Authorization`; it answers `502`;
+     `sudo systemctl start proof-of-call-live` and check it as after any start. The `http.log.error` entry the
+     request left must hold none of the four markers and no line naming `X-Subetha-Session-Request`. Search
+     Caddy's log for the exact marker strings, not by eye;
+   - **the access log:** if any site has a `log` directive (none has today), the same search after an ordinary
+     request; the nonce line can be seen at work only once a `101` exists, so that part is checked again in step 3a.
+2. **Then the route.** Add the `@gateway_session` block of `live/deploy/witness.Caddyfile` to the witness site,
+   as it is in the file — with `stream_close_delay 200s` from this first installation on, so that no stream is
+   ever opened under a configuration without it. Nothing else in the Caddyfile changes; in particular no
+   `stream_timeout` is added. `sudo caddy validate --config /etc/caddy/Caddyfile` (the warning "Unnecessary
+   header_up X-Forwarded-For", once per gateway route, is expected), then `sudo systemctl reload caddy`.
+3. Check from outside the host (read-only, stage still `0`):
    - routed to the gateway: `GET https://witness.subethalabs.com/v1/verifier-sessions/x` without credentials is
      answered by the gateway with one of its own fixed JSON errors, not by Caddy's bare 404;
    - not routed (404 from Caddy): `POST` and `DELETE` on that path; `/v1/verifier-sessions`,
@@ -851,11 +902,33 @@ At stage `0` no session can be attached, so this first reload needs no drain.
      `/v1/verifier-sessions/x?y=1`, `/v1/verifier-sessions%2Fx`;
    - an attach attempt (the headers `Connection: Upgrade` and `Upgrade: subetha-verifier-stream/1`) is refused by
      the gateway and connects nothing while the stage is `0`;
-   - a request with a body over 1 KiB on that path is refused by Caddy (413);
-   - the access log (if any) holds no `X-Subetha-Session-Request`, `X-Router-Owner-Key`, `Authorization` or request
-     URI;
+   - a request with a declared body over 1 KiB on that path is refused by Caddy (an empty `413`);
+   - Caddy's log holds no `X-Subetha-Session-Request`, no `X-Subetha-Session-Nonce`, no `X-Router-Owner-Key`, no
+     `Authorization` and no request URI — error entries included;
    - every check of step 7 of the witness rollout still passes (the other routes are untouched).
-3. These checks say that the route is the intended one. They say nothing about the stream: that is step 3a.
+4. These checks say that the route is the intended one. They say nothing about the stream on this instance: that is
+   step 3a.
+
+**What a client sees through Caddy that differs from the gateway reached directly** (B3 check 3 and observations
+F-2 to F-6, isolated instance; no code change follows from any of them):
+
+- **Unrouted requests** — another method, another case, a bad id, a trailing segment, **a query string** — get
+  Caddy's `404` with an empty body, never the gateway's JSON. **A body over 1 KiB** gets an empty `413`. To the
+  requester both are *unknown*: it reads the session's state and never takes them for an authoritative
+  `session_not_found`. (An empty `413` does not prove the request stayed away from the gateway: with a chunked body
+  the request head reached it all the same; the gateway refuses any body by itself.)
+- **`426 upgrade_required`** arrives with its status and body unchanged, but without the gateway's `Upgrade`
+  response header.
+- **The `101` head is not byte-identical**: the three protocol headers once each, plus `Alt-Svc`, `Server` and
+  `Date`, in another order and with canonical header-name case. The requester's own check of the `101` accepted
+  it.
+- **Bytes sent together with the upgrade request are not refused behind Caddy.** Directly the gateway answers
+  `400`; through Caddy it never sees them early, and they are delivered as the first stream bytes after the `101`.
+  The requester sends none.
+- **A client that only half-closes (FIN) before the `101`** gets `HTTP/1.1 499` from Caddy, which then closes;
+  without Caddy such a client gets nothing.
+- Other answers of the gateway come through with status and body unchanged, with `Alt-Svc`, `Via` and `Date`
+  added.
 
 ### 3. Restricted acceptance — owner go-ahead required
 
@@ -871,20 +944,41 @@ At stage `0` no session can be attached, so this first reload needs no drain.
      payer's signature;
    - a payer taken off the list buys nothing more through the toolkit and gets no new session, and still reads the
      state of its earlier sessions and executions.
-2. **3a. Commissioning (the operator alone).** Set `WITNESS_REQUESTER_EXECUTOR=restricted` with **exactly one
-   address on the list: the operator's own dedicated test payer**, and restart the service (no demo run in
+2. **3a. Commissioning (the operator alone).** Set `WITNESS_REQUESTER_EXECUTOR=restricted` with **two addresses on
+   the list and no more: two dedicated test payers that the operator alone controls** (two, because one check
+   below needs two streams at a time and a payer has one session at a time), and restart the service (no demo run in
    progress; nothing can be attached yet). Nobody else can get a session in this state, and the stage is not yet
    "acceptance": nothing is announced, no participant is listed, no run is counted. Do item 3's check, then, with
-   that payer and the owner's go-ahead for each paid call (test USDC), repeat task B3's checks **on the host's own
-   Caddy**: the non-WebSocket Upgrade passes and the first bytes arrive at once; a stream with idle gaps (each under the
-   gateway's 30 s idle limit) runs past the 10 s read timeouts, past 30 s in all, and up to the 180 s lifetime; what a reload does to an attached stream; and "Before restarting the
-   live service" once, with a session attached (`withdraw` takes the mode out of the description while a session
-   of a purchase already made is still admitted; `pause` answers a new attach `503 mode_off`; the attached session
-   finishes; `"drainComplete": true` is reported only after it; the file survives the restart and `"pause"` is
-   `"none"` again once it is removed).
+   those payers and the owner's go-ahead for each paid call (test USDC), run the **F1 checklist on the real
+   instance** — the host's own Caddy, the public path, port 443 — because B3 ran on an isolated instance on
+   loopback with a gateway built by the test harness:
+   - **B3's stream checks again:** the non-WebSocket Upgrade passes and the first bytes arrive at once; a stream
+     with idle gaps (each under the gateway's 30 s idle limit) runs past the 10 s read timeouts, past 30 s in all,
+     and up to the 180 s lifetime, ended by the front (`deadline` in its record);
+   - **B3's section A again — a client that leaves before the `101`**, by FIN and by reset. Expected, as observed
+     there: while authentication is pending the front sees it (there: within 0–2 ms), **nothing is claimed, the
+     Verifier sees no accept, the state read answers `404 session_not_found`, and the same payer can still
+     attach**; a client that leaves during the dial window has its purchase's single session consumed (record
+     `closed` / `peer_closed`, zero bytes, capacity released, a later attach `409 session_exists`) — the same
+     without Caddy, the gateway's own rule. Record claims, accepts, bytes, the terminal state and the capacity for
+     each case; **if the first expectation fails on the real instance, stop: paid rollout does not start**;
+   - **a configuration-changing reload with a stream attached** (not only a forced reload of an unchanged file):
+     the stream must run on to its own end;
+   - **the pinned real binary's full session** through the public path (B3 did not run it);
+   - **`witness/src/main.ts` behind Caddy:** the per-address limits count the client's real address whatever
+     `X-Forwarded-For` it sends (B3 saw Caddy replace the client's value, but the gateway there took its address
+     from the harness);
+   - **more than one stream at a time** (the two commissioning payers, from different client addresses: the
+     gateway allows one session per payer and one per address; B3 had at most two, and never through the real
+     instance);
+   - **the log again**, now with a real `101`: no session request and no nonce in Caddy's log;
+   - **"Before restarting the live service" once, with a session attached** (`withdraw` takes the mode out of the
+     description while a session of a purchase already made is still admitted; `pause` answers a new attach
+     `503 mode_off`; the attached session finishes; `"drainComplete": true` is reported only after it; the file
+     survives the restart and `"pause"` is `"none"` again once it is removed).
    **All of them must pass before any other payer is listed and before the paid run of item 4 is counted.** If one
-   fails, go back to `0` (the rollback below) and stop: the fallback is another wire format, which is new work, not
-   a setting.
+   fails, go back to `0` (the rollback below) and stop: what follows is new work (a fix, or another wire format),
+   not a setting.
    **3b. Acceptance readiness.** Only then add the other dedicated acceptance payers (through "Before restarting the
    live service").
 3. Check (read-only): the drain read says `"stage":"restricted"`, `"pause":"none"`; `GET /v1/witness` names the
@@ -931,9 +1025,11 @@ below; that is stated by the toolkit's setup, not configured here.
    them the only switch is the restart itself, which cuts attached sessions: that is a disruptive stop, not a
    demonstration of the rollback requirement, and is recorded as such. Not yet run on the host (step 3a is its
    first run there).
-2. **Keep the Caddy route.** It serves the state read. Removing the `@gateway_session` block is an emergency measure
-   only (for instance the route itself is being abused): it gives up the state read, and calls that were paid and
-   not yet read then end not verified on the requester's side.
+2. **Keep the Caddy route.** It serves the state read. Removing the `@gateway_session` block gives up the state
+   read (new attaches and reads get Caddy's empty `404`), so calls that were paid and not yet read end not verified
+   on the requester's side — and it **does not end sessions that are attached** (B3 section B). It is a way to
+   close the route to new requests when the route itself is being abused, not a way to cut a session; for that see
+   "Emergency termination".
 3. **No journal is restored and no session record is removed.** A purchase that had a session keeps its claim:
    after a restart, and after the mode is enabled again, a second attach or an execution for that purchase is
    refused (`409`). By the design, session records are kept at least 90 days after a session ends and are never
@@ -943,6 +1039,44 @@ below; that is stated by the toolkit's setup, not configured here.
    end). The witness rollout's own rollback (`WITNESS_ENABLED=0` and its later steps) is separate;
    `WITNESS_ENABLED=0` alone does not switch this mode off, and each of its restarts and reloads follows the rule
    stated at its head.
+
+### Emergency termination (owner go-ahead; not part of any planned procedure)
+
+Almost never needed: after `pause` no new attach is admitted, and every attached session ends by itself within the
+front's 180 s lifetime. Use what follows only when an attached stream must end **now** (for instance a compromise
+is suspected and 180 s is too long). Write `pause` first in every case: new attaches are then refused, **but an
+attach whose complete header block was accepted before the file changed still finishes its authentication and its
+dial and may attach** — the drain read's `admissionsInProgress` shows whether any is left.
+
+A session that is cut is the purchase's one session: **the call was paid, ends not verified, and nothing is
+refunded**; a later attach for that purchase answers `409 session_exists`.
+
+- **A reload is not a cutoff.** With `stream_close_delay 200s` in place, none of the reloads B3 ran — forced,
+  changing the delay, removing the route — ended a stream.
+- **Stopping Caddy is the only verified immediate cutoff** (`sudo systemctl stop caddy`): it cuts every attached
+  stream at once, whatever the delay (B3: the client saw the end 4 ms after the signal, on the isolated instance;
+  a stop of the live instance was not run). Each session is recorded `closed` / `peer_closed` with the bytes
+  forwarded so far and its capacity is returned. **It takes the whole public surface down** — the witness origin
+  and the demo site are the same Caddy process — including the state read and every execution route, until Caddy
+  is started again. Justified when a stream has to end at once, or the proxy and everything behind it has to be
+  off the network.
+- **Restarting the live service is not an immediate cutoff, and its effect on an attached session is not fixed.**
+  On an ordinary stop the service refuses new work and then waits for what is in progress — a demo run past its
+  paid step, an open agent task, a hire, admitted witness executions — and exits when those are done
+  (`live/src/main.ts`, the `stop` function; the unit allows it up to `TimeoutStopSec`, 830 s in
+  `live/deploy/proof-of-call-live.service`). It neither closes session streams nor waits for them. So:
+  - with nothing else in progress the process exits at once and an attached session is cut then; it is found at
+    the next start and recorded `failed` with the reason `interrupted`, never dialed again, its claim kept;
+  - with other work in progress the process stays up for as long as that work takes, and a session attached
+    meanwhile runs on. If the session reaches its normal end or the front's 180 s lifetime first, it ends
+    normally; if the other work finishes first, the process exits then and the session is cut exactly as in
+    the first case. Other work in progress does not guarantee that a session finishes.
+  Which of the two happens depends on work the operator does not control at that moment. A restart is therefore
+  used neither to cut a session now nor to let one finish: for the first, stop Caddy; for the second, the drain
+  of "Before restarting the live service".
+
+Afterwards: record which sessions were cut (after a Caddy stop, the drain read's `ended` counts; after a restart
+of the live service, the recovery log's `sessionsInterrupted`), and remove the pause file only on the owner's word.
 
 ## zUSDC inbound rollout (witness Router, rail `subetha-exact`) — owner go-ahead required for each step
 
