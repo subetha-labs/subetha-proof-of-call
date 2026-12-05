@@ -1236,7 +1236,7 @@ available only after WZ2.
 | WX4 | | | | | state: |
 | WK2 | | | | | |
 | WS0 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WS0" below. The last fix (data directory resolved with realpath) was made by an Opus writer and confirmed in round 4 |
-| WR1 | | | | | |
+| WR1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WR1" below |
 | WS1 | | | | | |
 | WS2 | | | | | |
 | WK3 | | | | | |
@@ -1424,4 +1424,48 @@ Where these differ from section 4A, these win (`witness/src/grant-store.ts`, `wi
   `restoreRegistration` for each record that is unclaimed and not lapsed.
 - **WS2** publishes `limits.published()` for the per-payer and per-grantee-key members of `verifierGrants`.
 - **Not shown by WS0:** real power loss; Linux; enforcement in the gateway (WS1); the in-memory owner credentials.
+
+### From WR1 (binding for WR2, WR3, WK2, WE1; reviews `specs/reviews/worker-executor-wr1-review{1,2,3}.md`)
+
+Where these differ from section 4A, these win (`agents/requester/src/transport-worker-executor.ts`,
+`worker-execution-port.ts`, `attribution.ts`; read their headers).
+
+- **Record shape (WR2 widens `readExecution` to it):** `transport: "worker-executor"`; `reservation
+  { reservationId, expiresAtMs, seq }` (kept in a durable note `<home>/worker-reservations/<id>.json`, bound to
+  the worker address and witness origin, until `start` copies it); `grantRegistration` and `handover` with
+  optional `sentAtMs` / `handoverSha256` and `lastState` (`not_sent:<reason>`, `sent`, `registered` / `lapsed` /
+  `claimed`, `unknown`, `refused:<code>`, a worker state, `failed:<reason>`); `workerState { state, atMs,
+  failure?: { stage }, bundle? }` where `bundle` is R's own hash and length; `statement { signer, signature,
+  acceptanceSha256, bundleSha256 }` holding R's OWN values, stored only after the statement was verified against
+  them, else `statementRejected` (one of `STATEMENT_REJECTIONS`, plus `statement_unchecked`); `lastView` (a parsed
+  grant view). Until WR2 lands, `plan-call`'s `updateExecution` throws for this kind.
+- **Nothing the worker controls as free text is stored or returned:** W's failure reason is reduced to its stage
+  (`worker_failed:<stage>`). Residual channel, stated in the code: the bundle bytes and the bytes of a signature
+  that verifies under W's key are W-chosen and kept.
+- **`acceptanceSha256` (WR3 MUST supply it):** the transport's constructor takes `acceptanceSha256?: string |
+  (() => string | undefined)` — the sha256 (`acceptanceSha256V2`) of the hire's v2 acceptance text R rebuilt and
+  verified. Without it the bundle is collected but the statement is discarded (`statement_unchecked`), a later
+  collection of the saved bundle does not retry, and no call of that hire can be attributed. WR3's factory makes it
+  effectively required and tests attribution through the real factory.
+- **Outcomes:** `reserve` reasons `worker_seq_missing`, `mode_unavailable`, `network_out_of_scope`,
+  `witness_unreachable`, `worker_unreachable`, `reservation_expired`, `reservation_not_recorded`,
+  `reservation_conflict`, and W's codes; `start` → `refused` with `session_deadline_passed` /
+  `credential_lifetime_too_short` / `reservation_expired` / `final_order_digest_mismatch` (recorded durably: a
+  wrong `ctx.finalOrder` ends that call) / `grant_refused:<code>` (every known registration error code is
+  terminal) / `handover_deadline` / `claimed_before_handover` / `handover_not_admitted` /
+  `handover_not_reproducible`; `collect` → `no_bundle` with a view-derived reason (`no_session`,
+  `session_interrupted`, `no_bundle`, `claimed_by_other_path`, `attach_outcome_unknown`) or `execution_failed`
+  with R's stop reason; once the hand-over latch is set an unreadable view is always `attach_outcome_unknown`.
+- **Hand-over replay (stricter than the design):** after a lost answer R asks `execution_state` first and re-sends
+  the identical `execute_call` only when W answers `execution_not_found` and the margins and reservation still
+  hold. **WK2 must therefore answer `execution_not_found` when no execution exists, do the replay lookup before
+  every other check, and echo `handoverSha256` in its state answers.**
+- **Attribution:** `computeAttribution(…)` (saved files only; never true without `verified`) and
+  `attributionMissing(…)` → `attributionLine`. NOT checked there, owed by WR2's audit: the payer's signature over
+  the grant, and that `acceptanceSha256` belongs to an acceptance W signed.
+- **Ports:** `GrantWitnessAccess.register` / `view` return RAW bodies; `workerExecutionPortFrom(call, task)` needs
+  the RAW tool text, the 512 KiB client for the two bundle-returning tools and a new connection for
+  `reserve_execution` (WR3). The witness-description check is structural (no strict parser yet).
+- **Not shown by WR1:** a real worker, witness, MCP or TLS; real kills and cross-process races; filesystems without
+  hard links (`reservation_not_recorded` before purchase); `planCall` / `verifyCall` with this transport.
 
