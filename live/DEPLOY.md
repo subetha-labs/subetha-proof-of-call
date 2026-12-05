@@ -349,8 +349,8 @@ The journal is never replaced.
 **When requester-executor sessions are possible** (the deployed build has the mode and `WITNESS_REQUESTER_EXECUTOR`
 is `restricted` or `1`), the four steps above cut paid sessions as written: step 1's restart and its Caddy reload
 end attached streams, and step 4 opens purchases before the last restart. They are then applied with these rules
-(the mechanism, and its status as a B2 dependency pending implementation, are in "Before restarting the live
-service" of the requester-executor rollout):
+(the mechanism — the pause file and the drain read — is in "Before restarting the live service" of the
+requester-executor rollout; not yet run on the host):
 
 - **Before step 1:** that section's planned-maintenance order up to drain-complete (`withdraw`, the purchases
   already made past their session deadlines, `pause`, drain-complete). Not "attached = 0". Step 1's removal of the
@@ -360,11 +360,12 @@ service" of the requester-executor rollout):
   until the very end. It is a file, so the restarts do not lift it.
 - **In step 1, additionally set `WITNESS_REQUESTER_EXECUTOR=0`** (note the stage it had), so that the mode is off
   as well as paused across the restarts in between.
-- **Step 3's drain additionally requires** drain-complete as the gateway reports it, and every session record
-  terminal (none `attaching` or `attached`).
+- **Step 3's drain additionally requires** `"drainComplete": true` in the drain read. After step 1's restart read
+  it again: the pause file is still there, so it must again say `"pause":"pause"` and `"drainComplete": true`.
 - **Step 4's undo order is replaced by:** restart the Router and check it; put the environment lines back
   (`LIVE_DISABLED`, `WITNESS_ENABLED`, and `WITNESS_REQUESTER_EXECUTOR` at the stage noted) and restart the live
-  service — it comes up still paused; check it; remove the pause file and verify that session admission is back;
+  service — it comes up still paused; check it; remove the pause file and verify with the drain read
+  (`"pause":"none"`, the stage noted) that session admission is back;
   **then, last, the Caddy `@router_buy` block back and the reload.** Purchases are opened only when everything
   behind them is in its final state; at that reload no purchase exists that could have a session.
 
@@ -437,7 +438,8 @@ current binary; nothing else depends on it.
 2. `sudo install -d -o proofofcall -g proofofcall -m 0700 /var/lib/proof-of-call-witness`; install the catalogue
    file (`/srv/poc/witness-catalogue.json`, readable by `proofofcall`) **without the example's zUSDC `inbound`
    entries**: delete every entry with `"asset": "zusdc"` (the USDC entry may stay or the whole `inbound` member may
-   be dropped; both mean the same). Those entries show the restricted zUSDC stage and are installed only in step 7
+   be dropped; both mean the same). Installed with them and without a matching `WITNESS_RESTRICTED_PROFILES`, the live service does not start (a
+   build with the requester-executor mode exits with status 2). Those entries show the restricted zUSDC stage and are installed only in step 7
    of the zUSDC rollout below, with real profile ids, the real Provider id and the restriction settings together. Each profile must be a full paid-API entry
    (`id`, `host`, `path`, `profileId`, `upstream` terms, as in the example): the gateway serves the file as is, and
    `poc mcp` (and, from 2026-12-05, `poc setup`) refuses a catalogue of bare profile ids
@@ -545,8 +547,8 @@ restart of the live service and every Caddy reload in the steps below (steps 1, 
 pause file and drain-complete of "Before restarting the live service" in the requester-executor rollout; the pause
 file stays through all of them; `WITNESS_REQUESTER_EXECUTOR=0` is set with the first restart; and whatever is opened
 again afterwards is opened in that section's order, purchases last. `WITNESS_ENABLED=0` does not stop that mode: it
-stops slots and executions only. (The mechanism is a B2 dependency pending implementation; without it these steps
-can cut a paid session, as that section says.)
+stops slots and executions only. (Without the pause file and the status port configured these steps can cut a
+paid session, as that section says.)
 
 1. **Admission off** (first, and usually enough): `WITNESS_ENABLED=0`, restart the service at a moment with no demo
    run in progress. New `POST /v1/executions` and slots are refused; an existing execution's `POST` retry and every
@@ -645,23 +647,44 @@ attach; without: the authenticated read of the session's state). **No new public
 change, no new DNS record or certificate**; the host runs no executor and no proof for such a call (no scheduler
 ticket), while the Router still keeps the purchase on the host. Nothing of this section has been run on the host.
 
-**Status of what this section says about the service.** It was written from the design
-(specs/requester-executor-design.md sections 7 and 11) while the gateway side was still being built (tasks B1, B2).
-The four settings, the format of the two lists, the answers and the fields of `GET /v1/witness` named below, the
-retention of session records, and the pause of session admission with its drain-complete condition (the pause file,
-`WITNESS_SESSION_PAUSE_FILE`) are **design requirements pending integration, not observed behaviour**. Before any step here is run on the host, read the header of `witness/src/main.ts` at the
-commit being deployed and correct this section where they differ; each check below is where a difference shows.
+**Status of what this section says about the service.** The gateway side is built (tasks B1, B2; this repository
+at `fa555a2` or later): the settings, the list formats, the answers, the fields of `GET /v1/witness`, the pause
+file and the drain read below are as the header of `witness/src/main.ts` documents them and as its tests show them
+on the development machine (macOS). **Not yet shown, and still to be established before the stages that need
+them:** the service on the host (Linux); the stream through Caddy (task B3 locally, then step 3a on the host). A
+session lasting longer than 30 seconds through the host's Caddy remains unverified. The gateway configures a
+30-second HTTP request timeout; after upgrade, the relay enforces its own idle and lifetime limits. Step 3a checks
+such a session. If the deployed commit is a later one, compare the header again before use.
 
 Files (no secrets; placeholders in `<...>`):
 
 | File | What changes |
 |---|---|
 | `live/deploy/witness.Caddyfile` | the `@gateway_session` block in the witness site, and a third line in the global log filter (`request>headers>X-Subetha-Session-Request delete`) |
-| `live/deploy/proof-of-call-live.witness.env.example` | four more gateway lines: `WITNESS_REQUESTER_EXECUTOR`, `WITNESS_REQUESTER_EXECUTOR_PAYERS`, `WITNESS_RESTRICTED_PROFILES`, `WITNESS_VERIFIER_SESSIONS`; and, named only, the pause file's `WITNESS_SESSION_PAUSE_FILE` |
+| `live/deploy/proof-of-call-live.witness.env.example` | the gateway lines of the mode: `WITNESS_REQUESTER_EXECUTOR`, `WITNESS_REQUESTER_EXECUTOR_PAYERS`, `WITNESS_RESTRICTED_PROFILES`, `WITNESS_VERIFIER_SESSIONS`, the optional `WITNESS_SESSION_MAX_BYTES`, the pause file's `WITNESS_SESSION_PAUSE_FILE` and the drain read's `WITNESS_SESSION_STATUS_PORT` |
 | `live/deploy/witness-catalogue.example.json` | optional `inbound` entries per profile. A catalogue without them keeps meaning "USDC on the profile's own `profileId`". **Its zUSDC entries are not installed in this rollout** (zUSDC rollout, step 7) |
 
-The live service mounts the stream on the witness gateway's existing loopback listener (8610); the unit file and the
-ports of the witness rollout stay as they are.
+The live service mounts the stream on the witness gateway's existing loopback listener (8610); the unit file stays
+as it is. One more loopback port is used: `WITNESS_SESSION_STATUS_PORT` (the example uses 8611), a listener of its
+own bound to 127.0.0.1 only, for the operator's drain read. Like 8511 it is **never proxied by Caddy and never
+opened in the security group or the firewall**. Requests with an unaccepted Host or any of the checked
+forwarding headers receive 404. Keep this listener unproxied; these checks do not prevent every possible proxy
+configuration.
+
+**A configuration the gateway refuses stops the whole live service, the public demo included.** A value of
+`WITNESS_REQUESTER_EXECUTOR` other than `0`, `restricted`, `1`; a list entry that is not in the format below; a
+catalogue whose entries marked `"restricted": true` are not exactly `WITNESS_RESTRICTED_PROFILES`; a pause-file
+path that is not absolute; a byte cap above 8388608: the process logs one `witness: …` line naming the variable
+(never its value) and exits with status 2, and systemd then restarts it into the same refusal. **Check the journal
+after every start in this section**, and keep the backup of the environment file at hand. A status port that is
+set and cannot be opened is different: the witness alone refuses to start (`session_status_listener_failed`; no
+witness listener, the demo's paid lab work off), as for the other refusals of step 4.5 of the witness rollout.
+
+List formats (both read at start): `WITNESS_REQUESTER_EXECUTOR_PAYERS` is EIP-55 addresses (mixed-case checksum)
+separated by commas, spaces around an entry ignored, no quotes, no JSON, at most 64, no duplicates. Addresses must
+match their canonical EIP-55 spelling. Lowercase spellings are rejected when the canonical spelling requires
+uppercase letters. `WITNESS_RESTRICTED_PROFILES` is Router profile ids (1 to 64 of
+`A-Z a-z 0-9 . _ -`) separated by commas, at most 64, no duplicates. Unset or empty means none.
 
 ### The stages
 
@@ -686,22 +709,43 @@ A restart ends every stream and every attach in progress: the session is recorde
 **although it was paid**. Looking ("nothing is attached right now") is not a drain: the process keeps admitting until
 it stops, and an attach that is still being authenticated or dialed is in no count of attached sessions.
 
-**The mechanism (task B2; specified, pending implementation — verify every point against the header of
-`witness/src/main.ts` at the deployed commit before relying on it):**
+**The mechanism** (as built; the header of `witness/src/main.ts` is the reference):
 
 - **The pause file, in two steps selected by its content.** Its path is the value of
-  `WITNESS_SESSION_PAUSE_FILE`; the gateway checks it at every admission.
-  - content `withdraw`: `GET /v1/witness` stops offering the mode, so an updated toolkit, which reads the
-    description before every quote, buys nothing more in this mode. **Sessions of purchases already made are still
-    admitted.**
-  - content `pause`: as `withdraw`, **and new sessions are refused.** Any other content, and an empty file, count
-    as `pause` (fail closed).
-  - In both, the state read, every stream already attached and every admission already in progress continue. The
-    file **survives restarts** and its effect ends **only when the file is removed**.
-- **Drain-complete.** A condition the gateway reports on loopback only (how it is read: that header): `pause` is
-  in force **and** zero admissions are in progress (counted from the accepted upgrade request through
-  authentication and the dial, so before any session record or capacity unit exists) **and** zero sessions are
-  active. **Only this condition ends a drain.** "Attached sessions: 0" does not.
+  `WITNESS_SESSION_PAUSE_FILE` (absolute). The gateway reads the file at the start of every attach and for every
+  `GET /v1/witness`; nothing is cached.
+  - content `withdraw` — exactly those eight bytes, or followed by exactly one line feed (`printf 'withdraw\n'`):
+    `GET /v1/witness` stops offering the mode (it is published as at stage `0`), so an updated toolkit, which reads
+    the description before every quote, buys nothing more in this mode. **Sessions are still admitted as the stage
+    says**, so purchases already made still get theirs.
+  - anything else is `pause` (fail closed): the content `pause`, any other content, an empty file, a path that
+    exists but cannot be read. Nothing is trimmed: a leading or trailing space, a carriage return or a second line
+    feed after `withdraw` is `pause`. As `withdraw`, **and a new attach is refused `503 mode_off`** — the same
+    answer as at stage `0` — before anything is looked up.
+  - In both, the state read, every stream already attached and every attach whose complete header block was
+    accepted before the file changed continue. The file **survives restarts** and its effect ends **only when the
+    file is removed**.
+  - Because an unreadable path counts as `pause`, the directory of the pause file must be one the service's user
+    can enter and read; otherwise session admission is paused from the first start although no file exists. The
+    drain read shows it (`"pause"` must be `"none"` in normal operation).
+- **The drain read**, on the host only:
+
+  ```bash
+  curl -s http://127.0.0.1:<WITNESS_SESSION_STATUS_PORT>/v1/session-drain
+  ```
+
+  answers JSON with counts and fixed codes only: `pause` (`none`, `withdraw` or `pause`), `stage` (`off`,
+  `restricted`, `on`), `admissionsInProgress`, `activeSessions`, `drainComplete`, and `ended` / `refused` (counters since
+  this process started: session ends recorded through the running gateway, and the gateway's admission refusals;
+  front-level rejections and restart-recovered interruptions are not in them). `drainComplete` is true exactly when `pause` is
+  `pause` **and** both counts are 0. **Only `"drainComplete": true` ends a drain.** "Attached sessions: 0" does
+  not.
+  - An admission in progress is a request from its **complete header block** until its authentication has settled
+    and its dial is over. A session is active from its capacity unit until its record is terminal; there is no gap
+    between the two counts.
+  - Not counted, and not held by a drain: a connection whose header block is still incomplete. It has claimed
+    nothing: if the service restarts under it the requester sees a failed connection and its state read answers
+    `404 session_not_found`; if it completes under `pause` it is refused.
 
 **What `withdraw` does not cover:** a caller that never reads the description (someone using the Router directly
 with the published principal). Such a caller can still buy after `withdraw`, and after `pause` its attach is
@@ -721,19 +765,22 @@ Removing the file at the end is a plain removal.
 
 **Planned maintenance, in this order:**
 
-1. **Withdraw:** put `withdraw` in place (temporary file, then rename). Confirm: `GET /v1/witness` no longer offers the mode; a state
-   read still answers; sessions are still admitted.
+1. **Withdraw:** put `withdraw` in place (temporary file, then rename). Confirm: the drain read says
+   `"pause":"withdraw"`; `GET /v1/witness` no longer offers the mode (`modes` without it; no `modesRestricted`
+   entry for it); a state read still answers.
 2. **Let the purchases already made reach their sessions:** wait until the session deadline (`sessionBy`) of every
    purchase made before the confirmation in 1 has passed — the deadlines observed in the Router's own records of
    the latest purchases, or the Router's configured session timeout counted from that confirmation, read from its
    configuration. Not a guessed figure. Until then their requesters can still attach and finish.
-3. **Pause:** put `pause` in place the same way (temporary file, then rename). Confirm: an attach attempt is refused; a state read still answers.
-4. **Wait for drain-complete**, as the gateway reports it. Nothing else counts.
+3. **Pause:** put `pause` in place the same way (temporary file, then rename). Confirm: the drain read says
+   `"pause":"pause"`; a state read still answers. (A new attach now answers `503 mode_off`.)
+4. **Wait for `"drainComplete": true`** in the drain read. Nothing else counts.
 5. **Restart** the live service (or reload Caddy). The file is still there afterwards, so the service comes up
    paused.
 6. **Resume, explicitly:** after the checks of the step that needed the restart, **remove the file**, and verify
-   that admission is back: the gateway no longer reports the pause, and `GET /v1/witness` offers the mode again as
-   the stage in the environment file says (`modes` at `1`, `modesRestricted` at `restricted`). Where the file is
+   that admission is back: the drain read says `"pause":"none"` and the `stage` expected, and `GET /v1/witness`
+   offers the mode again as the stage in the environment file says (`modes` at `1`, `modesRestricted` at
+   `restricted`). Where the file is
    kept on purpose (a rollback, a longer maintenance), say so in the record instead; it is never left in place by
    omission. Where the procedure had also closed purchases at Caddy, **the `@router_buy` block is restored last**,
    after this.
@@ -746,10 +793,11 @@ purchase was paid.
 This order **reduces the loss that maintenance itself causes. It does not promise that a client which is slow, or
 already late, still succeeds.**
 
-**Until that mechanism is implemented, tested and found in the deployed build, there is no drain: a rollback or a
-stage change by restart is disruptive (it can cut a paid session), and doing it does not demonstrate the rollback
-requirement (O-2, A-9: attached sessions finish).** In that state, restart only when the count of attached sessions
-is 0, accept the remaining window, and record it as such.
+**Without `WITNESS_SESSION_PAUSE_FILE` and `WITNESS_SESSION_STATUS_PORT` set in the deployed environment there is
+no drain**: an ordinary stop of the service does not wait for sessions (it waits for admitted executions only), so
+a rollback or a stage change by restart can cut a paid session and does not demonstrate the rollback requirement
+(O-2, A-9: attached sessions finish). Both are therefore set from the first deployment (step 1). The procedure
+itself has been exercised by the gateway's tests only; its first run on the host is step 3a.
 
 ### 1. Deploy at `0` — owner go-ahead required
 
@@ -758,17 +806,22 @@ is 0, accept the remaining window, and record it as such.
    different version or different options is a reason to stop and repeat task B3's checks for that version).
 2. Back up `/etc/proof-of-call-live.env` and `/etc/caddy/Caddyfile` with a UTC timestamp suffix.
 3. Deploy the commit as step 4 of the witness rollout (stop the service, check out, `npm ci`, start). Append the
-   four lines of the env example with **`WITNESS_REQUESTER_EXECUTOR=0`** and `WITNESS_VERIFIER_SESSIONS` equal to the
-   witness Router's private `maxConcurrentSessions`; leave the two list variables unset. Set
-   `WITNESS_SESSION_PAUSE_FILE` to a path the service can read and only the operator can create or remove, and
-   leave the file absent. Compare the names and their accepted values with the header of `witness/src/main.ts` at
-   the deployed commit first (B2 dependency).
+   lines of the env example: **`WITNESS_REQUESTER_EXECUTOR=0`**; `WITNESS_VERIFIER_SESSIONS` equal to the witness
+   Router's private `maxConcurrentSessions` (1 to 16); the two list variables unset;
+   `WITNESS_SESSION_PAUSE_FILE` set to an absolute path in a directory the service's user can read and only the
+   operator can write, **the file itself absent**; `WITNESS_SESSION_STATUS_PORT` set to a free loopback port
+   (`ss -ltnp` first); `WITNESS_SESSION_MAX_BYTES` only if a cap below the protocol's 8 MiB per direction is
+   wanted.
    **The installed catalogue (`/srv/poc/witness-catalogue.json`) is not changed in this step and holds no zUSDC
    entry**: `live/deploy/witness-catalogue.example.json` shows the later, restricted zUSDC stage as an illustration.
-   A catalogue entry marked `"restricted": true` while `WITNESS_RESTRICTED_PROFILES` is unset makes the description
-   disagree with itself, and updated toolkits then treat the capability as unavailable.
-4. Check (read-only): the journal shows the witness gateway listening as before; `GET /v1/witness` through the
-   public origin still describes the witness, with no `requester-executor` in `modes`; a 0.1.2 toolkit still starts
+   A catalogue entry marked `"restricted": true` while `WITNESS_RESTRICTED_PROFILES` is unset is a start failure:
+   the live service exits with status 2 and the public demo is down until it is corrected.
+4. Check (read-only): the journal shows no `witness: …` configuration line and the witness gateway listening as
+   before; the drain read answers `"pause":"none"`, `"stage":"off"`, both counts 0 (and from outside the host the
+   status port is not reachable); `ss -ltnp` shows it on 127.0.0.1 only; `GET /v1/witness` through the
+   public origin still describes the witness, with no `requester-executor` in `modes`, with `verifierSessions` (the
+   published limits) and with the two disclosure keys of the mode (`requesterExecutor`, `sessionOnce`), which are
+   published at every stage; a 0.1.2 toolkit still starts
    against it (`poc mcp` lists the APIs); one demo `verified` run ends as before.
 
 ### 2. The Caddy route — owner go-ahead required (public exposure)
@@ -823,21 +876,22 @@ At stage `0` no session can be attached, so this first reload needs no drain.
    progress; nothing can be attached yet). Nobody else can get a session in this state, and the stage is not yet
    "acceptance": nothing is announced, no participant is listed, no run is counted. Do item 3's check, then, with
    that payer and the owner's go-ahead for each paid call (test USDC), repeat task B3's checks **on the host's own
-   Caddy**: the non-WebSocket Upgrade passes and the first bytes arrive at once; a stream with idle gaps runs past
-   the 10 s read timeouts and up to 180 s; what a reload does to an attached stream; and "Before restarting the
+   Caddy**: the non-WebSocket Upgrade passes and the first bytes arrive at once; a stream with idle gaps (each under the
+   gateway's 30 s idle limit) runs past the 10 s read timeouts, past 30 s in all, and up to the 180 s lifetime; what a reload does to an attached stream; and "Before restarting the
    live service" once, with a session attached (`withdraw` takes the mode out of the description while a session
-   of a purchase already made is still admitted; `pause` refuses a new attach; the attached session finishes;
-   drain-complete is reported only after it; the file survives the restart and its effect ends when it is removed).
+   of a purchase already made is still admitted; `pause` answers a new attach `503 mode_off`; the attached session
+   finishes; `"drainComplete": true` is reported only after it; the file survives the restart and `"pause"` is
+   `"none"` again once it is removed).
    **All of them must pass before any other payer is listed and before the paid run of item 4 is counted.** If one
    fails, go back to `0` (the rollback below) and stop: the fallback is another wire format, which is new work, not
    a setting.
    **3b. Acceptance readiness.** Only then add the other dedicated acceptance payers (through "Before restarting the
    live service").
-3. Check (read-only): `GET /v1/witness` names the mode under `modesRestricted` and not under `modes`, and
-   `restricted.payers` is exactly the list; the published `verifierSessions` limits are there. A description that
-   names a restriction without the payers, or whose catalogue marks and `restricted.profiles` disagree, is read as
-   malformed by toolkits, which then treat the capability as unavailable — fix the configuration, do not work
-   around it on the client.
+3. Check (read-only): the drain read says `"stage":"restricted"`, `"pause":"none"`; `GET /v1/witness` names the
+   mode under `modesRestricted` and not under `modes`, `restricted.modes` equals it, and `restricted.payers` is
+   exactly the list; the published `verifierSessions` limits are there. (`modesRestricted` and `restricted` are
+   present exactly when the mode or at least one profile is restricted, and absent otherwise.) A list the gateway
+   does not accept never gets this far: the service does not start (see the section's head).
 4. The acceptance runs (task F1; each spends test USDC and is the owner's go-ahead), after 3a passed: one hire
    from a user machine through the public origin with the toolkit set up with
    `--mode requester-executor --acceptance` (A-2: the call verified, the audit clean, both payment legs visible,
@@ -854,8 +908,12 @@ and its npm publication, are separate owner actions.
 
 ### What to watch
 
-Counts of sessions by end reason and of refusals by code, sessions attached at once, bytes per session — none of
-them with a payload, a header or an address. Look at once at any `verifier_unreachable` or `interrupted` end. On the
+The drain read reports gateway admission-refusal counters and session ends recorded through the running gateway,
+with the admissions in progress and the sessions active now — counts and fixed codes only, no payload, header, id
+or address; the counters start again at every restart. Front-level rejections and restart-recovered interruptions
+are excluded. Check recovery logs (`sessionsInterrupted` and `session_end`) for interruptions. Completed attached
+sessions have byte counts in their owner-readable records; active, pre-attachment and interrupted records do not.
+No byte aggregate is exposed. Look at once at any `verifier_unreachable` or `interrupted` end. On the
 requester's side the mode needs about 2 GiB of free memory and is not recommended on links of about 1 Mbit/s or
 below; that is stated by the toolkit's setup, not configured here.
 
@@ -869,16 +927,18 @@ below; that is stated by the toolkit's setup, not configured here.
    auditing what they bought. In an emergency, writing `pause` at once (without the `withdraw` wait) already ends new
    sessions, at the price of the purchases then waiting for a session; the restart can wait for drain-complete. After the restart at `0` the pause file may be removed (the stage keeps the mode off) or
    kept; record which.
-   **This is the rollback O-2 and A-9 ask for only with the pause mechanism in the deployed build** (B2 dependency,
-   see that section). Without it the only switch is the restart itself, which cuts attached sessions: that is a
-   disruptive stop, not a demonstration of the rollback requirement, and is recorded as such.
+   **This is the rollback O-2 and A-9 ask for only with the pause file and the status port configured.** Without
+   them the only switch is the restart itself, which cuts attached sessions: that is a disruptive stop, not a
+   demonstration of the rollback requirement, and is recorded as such. Not yet run on the host (step 3a is its
+   first run there).
 2. **Keep the Caddy route.** It serves the state read. Removing the `@gateway_session` block is an emergency measure
    only (for instance the route itself is being abused): it gives up the state read, and calls that were paid and
    not yet read then end not verified on the requester's side.
 3. **No journal is restored and no session record is removed.** A purchase that had a session keeps its claim:
    after a restart, and after the mode is enabled again, a second attach or an execution for that purchase is
-   refused (`409`). Session records are kept at least 90 days after a session ends and are never removed while one
-   is open; `/var/lib/proof-of-call-witness` is archived, never deleted as a fix.
+   refused (`409`). By the design, session records are kept at least 90 days after a session ends and are never
+   removed while one is open. The gateway publishes `recordDays: 90`, but published session records are not deleted by any
+   timer today (only temporary files are removed); retention enforcement is an open item. `/var/lib/proof-of-call-witness` is archived, never deleted as a fix.
 4. Going back from `1` to `restricted` is the same procedure with the list set (and the pause file removed at its
    end). The witness rollout's own rollback (`WITNESS_ENABLED=0` and its later steps) is separate;
    `WITNESS_ENABLED=0` alone does not switch this mode off, and each of its restarts and reloads follows the rule
@@ -949,10 +1009,9 @@ do not guess them from this table.
    whenever such sessions are possible**: the planned-maintenance order (`withdraw`, the wait, `pause`) up to drain-complete first; the
    pause file kept through every restart from here to step 8; `WITNESS_REQUESTER_EXECUTOR=0` set with the pause's first
    restart; paid work and witness admission paused; the `@router_buy` block removed; the pause confirmed; every
-   purchase past its Router deadlines, drain-complete reported, every session record terminal.
-   Until the pause mechanism exists in the deployed build (B2 dependency) this drain can cut a paid session;
-   schedule it then for a moment the owner accepts, with no session attached as far as can be seen, and record
-   that it was not a drain.
+   purchase past its Router deadlines, `"drainComplete": true` in the drain read.
+   If the pause file and the status port are not configured in the deployed environment this drain can cut a paid
+   session; configure them first (one ordinary restart at a moment the owner accepts, recorded as not a drain).
 5. **Switch the Router to the new build**, exactly as step 3.2 of the witness rollout — the old build does not know
    the rail and must never be started with its settings:
    1. point the unit's `WorkingDirectory=` **and** the start script's own `cd` at the new directory, and
@@ -989,10 +1048,14 @@ do not guess them from this table.
    witness registration (the example's is a placeholder), and bump the catalogue's `version`; in the same edit set
    `WITNESS_RESTRICTED_PROFILES` to exactly those profile ids and `WITNESS_REQUESTER_EXECUTOR_PAYERS` to the
    dedicated acceptance payers (the allow-list and its privacy note above apply unchanged: the list is published).
-   Never one of the three without the others: entries without the settings, or settings naming a profile the
-   catalogue does not mark, make the description malformed for updated toolkits. `routerRecipient` in the
-   description stays the USDC recipient. Check after step 8's restart of the live service: `restricted.profiles` equals the marked
-   entries' profile ids, `restricted.payers` is the list; a 0.1.2 toolkit still lists the APIs and still pays USDC
+   **The catalogue entries and `WITNESS_RESTRICTED_PROFILES` must reach the service in the same restart, and
+   must agree exactly** (the profile ids of the entries marked `"restricted": true`, and the list, as sets): with
+   entries and no list, a list and no entries, or one id spelled differently, **the live service does not start**
+   (it exits with status 2 and the public demo is down until it is corrected). Compare the two by eye before the
+   restart, and read the journal after it. The allow-list is not part of that check: with it empty the service
+   starts and nobody can execute on those profiles. `routerRecipient` in the
+   description stays the USDC recipient. Check after step 8's restart of the live service: no `witness: …` configuration line in the journal;
+   `restricted.profiles` equals the marked entries' profile ids, `restricted.payers` is the list; a 0.1.2 toolkit still lists the APIs and still pays USDC
    on the profiles' own `profileId`.
 8. **Re-open**, in the order of "Before every Router restart": the environment lines back (with the stage noted in
    step 4, and step 7's settings) and the restart of the live service, which comes up still paused; step 7's
@@ -1003,14 +1066,13 @@ do not guess them from this table.
    released and completed with the Router's own inspect tool; no token in any output.
 9. **Public availability of the asset** (a later, separate go-ahead): remove `"restricted": true` from the entries
    and the profile ids from `WITNESS_RESTRICTED_PROFILES` together, in one restart (through "Before restarting the
-   live service"); never one without the other.
+   live service"); never one without the other — the service does not start on a disagreement.
 
 ### Rollback
 
 - **The asset off:** the catalogue entries, the restriction settings and the Router's zUSDC profiles go together,
-  after a drain — never the entries alone (settings naming profiles the catalogue no longer marks are the
-  disagreement step 7 warns of, and updated toolkits would then treat every capability of the witness as
-  unavailable), and never the restriction alone (a profile that is still enabled in the Router and no longer
+  after a drain — never the entries alone (a list naming profiles the catalogue no longer marks is the
+  disagreement step 7 warns of: the live service would not start), and never the restriction alone (a profile that is still enabled in the Router and no longer
   restricted could be executed by anyone who buys on it). In this order:
   1. the drain of step 4, so that no purchase on any profile is in flight and none can still attach or execute
      within its deadlines;
@@ -1019,8 +1081,9 @@ do not guess them from this table.
      bullet). Then restart the Router and check it;
   3. in one edit, remove the zUSDC `inbound` entries from the catalogue (bump its `version`) **and** their profile
      ids from `WITNESS_RESTRICTED_PROFILES` (and the allow-list, if no restriction is left that uses it);
-  4. re-open as step 8. Check: no zUSDC entry, `restricted.profiles` without those ids, the description read as
-     well-formed by an updated toolkit and by a 0.1.2 one.
+  4. re-open as step 8. Check: the service started (no `witness: …` configuration line); no zUSDC entry;
+     `restricted.profiles` without those ids (and no `restricted` object at all if nothing is restricted any more);
+     an updated toolkit and a 0.1.2 one both read the description.
   A toolkit set up for zUSDC then refuses before any quote (`inbound_asset_unavailable`); it never falls back to
   USDC by itself. Reading the state of earlier sessions and executions never consults the lists, so owners of
   earlier purchases keep that.
