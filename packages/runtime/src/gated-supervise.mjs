@@ -27,11 +27,25 @@
 // it. `exec` twice (the shell, then `env`) leaves the tool itself in the group, with core dumps off and with an
 // environment of exactly PATH and DELIVERY_SRS_DAT (the shell would otherwise add variables of its own). stdin is
 // closed and stdout and stderr go to /dev/null.
+//
+// One additive option (worker-executor design 7.1, mechanism 2), as the very first argument:
+//     node gated-supervise.mjs --fsize-kib <n> --id <token> ...
+// It adds a per-file size limit to the tool's resource limits. WITHOUT it nothing above changes: the same arguments
+// are read and the same wrapper is started, byte for byte. WITH it the wrapper is the second fixed literal
+//     /bin/sh -c 'ulimit -c 0 && ulimit -f "$1" && shift && exec "$@"' sh <n> /usr/bin/env -i PATH=<v> ...
+// (<n> is a positional parameter, a validated integer; nothing is interpolated). The unit of `ulimit -f` belongs to
+// the shell: 1024 bytes in the `sh` of macOS (bash 3.2), 512 bytes in dash and in a newer bash in POSIX mode. <n> is
+// passed as it is, so the limit on any single file the tool writes is <n> KiB or <n>/2 KiB — never more than <n> KiB.
 import { execFile, spawn } from "node:child_process";
 import { readFileSync, writeSync } from "node:fs";
 import net from "node:net";
 
-const argv = process.argv.slice(2);
+const given = process.argv.slice(2);
+// Optional, before everything else: `--fsize-kib <n>`.
+const hasFsize = given[0] === "--fsize-kib";
+const fsizeKiB = hasFsize ? Number(given[1]) : undefined;
+const fsizeUsable = !hasFsize || (/^[1-9][0-9]{0,9}$/.test(given[1] ?? "") && Number.isSafeInteger(fsizeKiB) && fsizeKiB <= 2147483647);
+const argv = hasFsize ? given.slice(2) : given;
 const [idFlag, token] = argv;
 // Optional, right after the id: `--until <ms since epoch>`, an ABSOLUTE end for the tool on this machine's clock.
 const hasUntil = argv[2] === "--until";
@@ -124,7 +138,7 @@ process.on("SIGTERM", stopNow);
 process.on("SIGINT", () => undefined);
 process.on("SIGHUP", () => undefined);
 
-const usable = (untilMs === undefined || (Number.isSafeInteger(untilMs) && untilMs > 0)) && idFlag === "--id" &&/^[0-9a-f]{32}$/.test(token ?? "") && Number.isFinite(timeoutMs) && timeoutMs > 0 && Number.isFinite(graceMs) && graceMs >= 0 && typeof file === "string" && file.length > 0 && !file.includes("=");
+const usable = fsizeUsable && (untilMs === undefined || (Number.isSafeInteger(untilMs) && untilMs > 0)) && idFlag === "--id" &&/^[0-9a-f]{32}$/.test(token ?? "") && Number.isFinite(timeoutMs) && timeoutMs > 0 && Number.isFinite(graceMs) && graceMs >= 0 && typeof file === "string" && file.length > 0 && !file.includes("=");
 if (!usable) {
   // `env` would read a file name with "=" as an assignment; such a name is refused, not worked around.
   report(2);
@@ -148,6 +162,8 @@ const wallNow = () => {
 };
 
 const WRAPPER = 'ulimit -c 0 && exec "$@"';
+// Only with `--fsize-kib`: the limit is the first positional parameter, dropped before the tool is started.
+const WRAPPER_FSIZE = 'ulimit -c 0 && ulimit -f "$1" && shift && exec "$@"';
 const open = () => {
   if (started || sweeping) return;
   started = true;
@@ -166,7 +182,7 @@ const open = () => {
   const srsValue = process.env.DELIVERY_SRS_DAT ?? "";
   let child;
   try {
-    child = spawn("/bin/sh", ["-c", WRAPPER, "sh", "/usr/bin/env", "-i", `PATH=${pathValue}`, `DELIVERY_SRS_DAT=${srsValue}`, file, ...args], { stdio: ["ignore", "ignore", "ignore"], env: { PATH: pathValue, DELIVERY_SRS_DAT: srsValue } });
+    child = spawn("/bin/sh", [...(hasFsize ? ["-c", WRAPPER_FSIZE, "sh", String(fsizeKiB)] : ["-c", WRAPPER, "sh"]), "/usr/bin/env", "-i", `PATH=${pathValue}`, `DELIVERY_SRS_DAT=${srsValue}`, file, ...args], { stdio: ["ignore", "ignore", "ignore"], env: { PATH: pathValue, DELIVERY_SRS_DAT: srsValue } });
   } catch {
     sweep(127);
     return;

@@ -208,9 +208,10 @@ export function executorBoundsV1(): ExecutorBounds {
 }
 
 /**
- * The placeholder runner `main.ts` uses until task WK3 supplies the real one: it starts nothing and deletes nothing.
- * `listRunRoot` answers "cannot be listed", so startup leaves every cleanup obligation outstanding and the executor
- * stays off (`executor_off`, no v2 acceptance); every other operation fails closed.
+ * A runner that starts nothing and deletes nothing (the service's runner is `runner.ts`, task WK3; this one remains for
+ * tests and as a fail-closed stand-in). `listRunRoot` answers "cannot be listed", so startup leaves every cleanup
+ * obligation outstanding and the executor stays off (`executor_off`, no v2 acceptance); every other operation fails
+ * closed.
  */
 export function unavailableRunner(): CallRunner {
   return {

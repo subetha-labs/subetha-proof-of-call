@@ -1239,7 +1239,7 @@ available only after WZ2.
 | WR1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WR1" below |
 | WS1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WS1" below |
 | WS2 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WS2" below |
-| WK3 | | | | | |
+| WK3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WK3" below. Full suite on the integrated tree: 2336 passed, 1 skipped |
 | WR2 | | | | | order with CZ1 / CZ3: |
 | WR3 | | | | | order with CZ2: |
 | WT1 | | | | | order with CZ1 / CZ3: |
@@ -1586,3 +1586,39 @@ Where these differ from the design or section 4A, these win (`witness/src/gatewa
   purpose; WT1 updates those rows.
 - **Not shown by WS2:** Linux; Caddy; a real process restart (restarts are a new gateway on the same directories).
 
+
+### From WK3 (binding for WE1, WE2, WX-3 and the rollout; reviews `specs/reviews/worker-executor-wk3-review{1,2}.md`)
+
+- **The real runner:** `agents/worker-service/src/runner.ts` (forwarder before supervisor, awaited durable updates
+  before each guarded action, one attach and one proof, the response decoded before cleanup) and
+  `attach-client.ts` (allow-listed origin, TLS verified, no redirects, no body, no Router credential header).
+  The absolute deadline is checked again after every durable write, before the attach and before the gate opens.
+- **Supervisor option:** `--fsize-kib` / `fileSizeLimitKiB` is the one additive option of design 7.1. Without it
+  the argument vector is the one of C1. On a shell whose limit unit is coarser the effective limit can be
+  smaller, never larger ("never more than n KiB").
+- **Cleanup durability:** a cleanup is confirmed only after the run-root directory was synced, also when the
+  paths are already absent; a failed sync leaves the obligation open and is retried by recovery and by the
+  operator command.
+- **Design amendments accepted in review (recorded in the design, sections 3.4 and 7.1):** the attach nonce is
+  not persisted (the `attach_sent` latch and the no-retry rule give the at-most-one-attach property);
+  `run_fs_full` is reported only when the runner itself observes ENOSPC or EDQUOT.
+- **Operator command:** `<the service's environment> npx tsx agents/worker-service/src/main.ts executor-resolve
+  <key>`, with the service stopped (it takes the task-store and execution-store locks without retrying and stops
+  if either is held). It runs the start-up reconciliation first, which can remove other owned residue confirmed
+  gone, and never an unnamed unowned entry. A start-up prints `worker executor: unresolved <key>…; resolve it
+  with executor-resolve` for each outstanding entry. The runbook carries the exit codes.
+- **Tests:** real SIGKILL points with both restart settings kill the executor stack in a test daemon, not the
+  listening `main.ts` service; the capped-filesystem cases mount a small volume and need a writable host.
+- **Outstanding, assigned:** WET-10 with the real binary → alongside **WE2**; TLS interoperability with the real
+  witness front and the listening `main.ts` service end to end → **WE1**; Linux and the host's resource evidence
+  → **WX-3**, before that host offers the capability.
+
+### Test stabilisation, second round (review `specs/reviews/flaky-tests-review2.md`)
+
+Four intermittent tests, test code only: `tests/witness/grant-admission.test.ts` (a random key whose EIP-55
+spelling has no uppercase letter made the "wrong spelling" case valid, about 1 key in 4,000; a fixed example
+address now), `tests/witness/verifier-front.test.ts` (the deadline test's clock starts at the relay start),
+`tests/live-showcase.test.ts` (waits up to 30 s for a complete port line from the browser),
+`tests/lab-env.test.ts` (not reproduced; diagnostics only). The review named three more tests with the same
+random-address dependence (`tests/identity/sign.test.ts`, `tests/witness/grant-view.test.ts`,
+`tests/witness/verifier-front-stages.test.ts`); they are fixed in a following change.

@@ -40,6 +40,13 @@ export interface GatedOptions {
   readonly token?: string;
   /** Test seam: another supervisor script. */
   readonly supervisorFile?: string;
+  /**
+   * Additive (worker-executor design 7.1, mechanism 2): a per-file size limit for everything the tool writes, set by
+   * the supervisor's wrapper (`ulimit -f`). A positive integer; the limit enforced is this many KiB, or half of it
+   * where the system's `sh` counts 512-byte blocks — never more. Absent: the supervisor's command line and behaviour
+   * are exactly what they are without this member.
+   */
+  readonly fileSizeLimitKiB?: number;
 }
 
 export interface GatedRun {
@@ -118,11 +125,13 @@ export async function startGated(file: string, args: readonly string[], options:
   if (file.length === 0 || file.includes("=")) throw new Error("the tool's file name must not be empty or contain '='");
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) throw new Error("timeoutMs must be positive");
   if (options.deadlineAtMs !== undefined && !Number.isFinite(options.deadlineAtMs)) throw new Error("deadlineAtMs must be a time");
+  const fsize = options.fileSizeLimitKiB;
+  if (fsize !== undefined && (!Number.isSafeInteger(fsize) || fsize < 1 || fsize > 2_147_483_647)) throw new Error("fileSizeLimitKiB must be a positive integer");
   await loadBootId();
   const grace = options.killGraceMs ?? GATED_KILL_GRACE_MS;
   const startedAtMs = Date.now();
   // fd 3: status (read here), fd 4: control (written here). The tool gets neither.
-  const supervisor: ChildProcess = spawn(process.execPath, [options.supervisorFile ?? SUPERVISOR, "--id", token, ...(options.deadlineAtMs === undefined ? [] : ["--until", String(Math.max(1, Math.floor(options.deadlineAtMs)))]), String(options.timeoutMs), String(grace), file, ...args], {
+  const supervisor: ChildProcess = spawn(process.execPath, [options.supervisorFile ?? SUPERVISOR, ...(fsize === undefined ? [] : ["--fsize-kib", String(fsize)]), "--id", token, ...(options.deadlineAtMs === undefined ? [] : ["--until", String(Math.max(1, Math.floor(options.deadlineAtMs)))]), String(options.timeoutMs), String(grace), file, ...args], {
     cwd: options.cwd,
     env: options.env,
     stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],

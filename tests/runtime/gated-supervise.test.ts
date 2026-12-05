@@ -426,3 +426,122 @@ describe("recovery check (confirmGroupGone)", () => {
     expect(await confirmGroupGone({ pgid: 4242, token: "short", bootId: boot, startedAtMs: 1 })).toBe("ambiguous");
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The one additive option: `--fsize-kib <n>` / `fileSizeLimitKiB` (worker-executor design 7.1, mechanism 2; task WK3).
+// Every test above runs WITHOUT it and is unchanged: that is the proof that the option's absence changes nothing.
+// ---------------------------------------------------------------------------------------------------------------
+
+// (An addition, kept with the block it serves: the lines above this block are C1's and are not edited.)
+import { spawnSync } from "node:child_process";
+
+describe("gated supervisor: the per-file size limit (additive option)", () => {
+  /**
+   * `node -e WRITER <out file> <bytes>`: appends one JSON line (its `ulimit -f` and `ulimit -c` as a child sees them,
+   * its environment's names) to the file DELIVERY_SRS_DAT names, then writes <bytes> bytes to <out file> in 64 KiB
+   * pieces. Exits 0 when all were written, 9 when a write failed.
+   */
+  const WRITER = `
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const [out, bytes] = process.argv.slice(1);
+const limit = (flag) => { try { return cp.execFileSync("/bin/sh", ["-c", "ulimit " + flag], { encoding: "utf8" }).trim(); } catch { return "unreadable"; } };
+fs.appendFileSync(process.env.DELIVERY_SRS_DAT, JSON.stringify({ fsize: limit("-f"), core: limit("-c"), names: Object.keys(process.env).sort() }) + "\\n");
+const piece = Buffer.alloc(64 * 1024, 0x61);
+let fd;
+try {
+  fd = fs.openSync(out, "w");
+  for (let written = 0; written < Number(bytes); written += piece.length) fs.writeSync(fd, piece);
+  process.exit(0);
+} catch {
+  process.exit(9);
+}
+`;
+  const KIB = 1024;
+  const seen = (): { fsize: string; core: string; names: string[] }[] =>
+    existsSync(dump) ? readFileSync(dump, "utf8").split("\n").filter((line) => line.length > 0).map((line) => JSON.parse(line) as { fsize: string; core: string; names: string[] }) : [];
+  const write = (token: string, out: string, bytes: number, fileSizeLimitKiB?: number) =>
+    startGated(process.execPath, ["-e", WRITER, out, String(bytes), token], { cwd: dir, env: { PATH: "/usr/bin:/bin", DELIVERY_SRS_DAT: dump }, timeoutMs: 60_000, killGraceMs: 300, token, ...(fileSizeLimitKiB === undefined ? {} : { fileSizeLimitKiB }) });
+  const leaderCommand = async (pgid: number): Promise<string> => (await listProcesses()).find((entry) => entry.pid === pgid)?.command ?? "";
+  const fileSize = (file: string): number => readFileSync(file).length;
+
+  it("WITHOUT the option: the supervisor's command line is C1's, the tool has no file-size limit of the supervisor's making, and the wrapper is the committed literal", async () => {
+    const token = newSupervisorToken();
+    const out = path.join(dir, "large.bin");
+    const run = await write(token, out, 2048 * KIB);
+    // The supervisor's own argument list: `--id <token> <timeoutMs> <graceMs> <file> [args...]`, nothing before `--id`.
+    const command = await leaderCommand(run.identity.pgid);
+    expect(command).toContain(`${SUPERVISOR} --id ${token} 60000 300 ${process.execPath} -e`);
+    expect(command).not.toContain("--fsize-kib");
+    run.openGate();
+    expect(await run.done).toEqual({ code: 0, groupConfirmedEmpty: true });
+    expect(fileSize(out)).toBe(2048 * KIB);
+    const [tool] = seen();
+    // Whatever this test process itself runs under is inherited unchanged (normally `unlimited`).
+    expect(tool!.fsize).toBe(spawnShell("ulimit -f"));
+    expect(tool!.core).toBe("0");
+    expect(tool!.names.filter((name) => name !== "__CF_USER_TEXT_ENCODING")).toEqual(["DELIVERY_SRS_DAT", "PATH"]);
+    // The two fixed wrapper literals, and which one is used when: C1's, exactly, unless the option was given.
+    const source = readFileSync(SUPERVISOR, "utf8");
+    expect(source).toContain(`const WRAPPER = 'ulimit -c 0 && exec "$@"';`);
+    expect(source).toContain(`const WRAPPER_FSIZE = 'ulimit -c 0 && ulimit -f "$1" && shift && exec "$@"';`);
+    expect(source).toContain(`...(hasFsize ? ["-c", WRAPPER_FSIZE, "sh", String(fsizeKiB)] : ["-c", WRAPPER, "sh"]), "/usr/bin/env", "-i",`);
+  });
+
+  it("WITH the option: a tool writing one large file is stopped at the limit — never more than <n> KiB — and core dumps stay off, the environment stays the allow-list", async () => {
+    const token = newSupervisorToken();
+    const out = path.join(dir, "large.bin");
+    const run = await write(token, out, 2048 * KIB, 256);
+    expect(await leaderCommand(run.identity.pgid)).toContain(`${SUPERVISOR} --fsize-kib 256 --id ${token} 60000 300 ${process.execPath} -e`);
+    run.openGate();
+    const done = await run.done;
+    expect(done.code).not.toBe(0);
+    expect(done.groupConfirmedEmpty).toBe(true);
+    // 256 KiB where the shell's `ulimit -f` counts 1024-byte blocks (macOS), 128 KiB where it counts 512 (dash).
+    const size = fileSize(out);
+    expect(size).toBeLessThanOrEqual(256 * KIB);
+    expect([128 * KIB, 256 * KIB]).toContain(size);
+    const [tool] = seen();
+    expect(tool!.fsize).toBe("256");
+    expect(tool!.core).toBe("0");
+    expect(tool!.names.filter((name) => name !== "__CF_USER_TEXT_ENCODING")).toEqual(["DELIVERY_SRS_DAT", "PATH"]);
+    expect(await confirmGroupGone(run.identity)).toBe("empty");
+  });
+
+  it("WITH the option a file within the limit is written whole, and the tool's exit code is its own", async () => {
+    const out = path.join(dir, "small.bin");
+    const run = await write(newSupervisorToken(), out, 64 * KIB, 256);
+    run.openGate();
+    expect(await run.done).toEqual({ code: 0, groupConfirmedEmpty: true });
+    expect(fileSize(out)).toBe(64 * KIB);
+  });
+
+  it("the option composes with the absolute deadline, and a value that is not a positive integer starts nothing", async () => {
+    const token = newSupervisorToken();
+    const run = await startGated(process.execPath, toolArgs(0, 30_000, "plain", token), { cwd: dir, env: { PATH: "/usr/bin:/bin", DELIVERY_SRS_DAT: dump }, timeoutMs: 60_000, deadlineAtMs: Date.now() + 1_000, killGraceMs: 300, token, fileSizeLimitKiB: 1024 });
+    expect(await leaderCommand(run.identity.pgid)).toContain(`--fsize-kib 1024 --id ${token} --until `);
+    run.openGate();
+    expect(await run.done).toEqual({ code: 124, groupConfirmedEmpty: true });
+    for (const bad of [0, -1, 1.5, Number.NaN, 2 ** 31]) {
+      await expect(startGated(process.execPath, [], { cwd: dir, env: {}, timeoutMs: 1000, fileSizeLimitKiB: bad })).rejects.toThrow();
+    }
+    // The supervisor itself refuses a malformed value (code 2) and starts nothing.
+    for (const bad of ["0", "abc", "1.5", "-4", "99999999999", ""]) {
+      const refused = spawn(process.execPath, [SUPERVISOR, "--fsize-kib", bad, "--id", newSupervisorToken(), "60000", "300", process.execPath, "-e", "0"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], detached: true });
+      cleanupChildren.push(refused);
+      let status = "";
+      (refused.stdio[3] as NodeJS.ReadableStream).on("data", (chunk: Buffer) => void (status += chunk.toString("utf8")));
+      const code = await new Promise<number | null>((resolve) => refused.once("exit", (exit) => resolve(exit)));
+      expect(code).toBe(2);
+      expect(status).toContain('{"code":2}');
+      expect(status).not.toContain("ready");
+    }
+    // Only the first tool of this test (the one stopped at its deadline) ever ran.
+    expect(dumped()).toHaveLength(1);
+  });
+});
+
+/** The output of a shell builtin in a plain `/bin/sh` of this test process (what a child inherits from it). */
+function spawnShell(script: string): string {
+  return spawnSync("/bin/sh", ["-c", script], { encoding: "utf8" }).stdout.trim();
+}
