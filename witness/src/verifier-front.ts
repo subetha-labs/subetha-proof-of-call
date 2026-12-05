@@ -20,6 +20,7 @@ import {
   HEADER_SESSION_REQUEST,
   MAX_SESSION_BYTES_EACH_WAY,
   SESSION_ERRORS,
+  SESSION_IDLE_MS,
   SESSION_JSON_HEADERS,
   sessionErrorBody,
   sessionErrorHeaders,
@@ -29,7 +30,7 @@ import {
   type SessionError,
   type VerifierSessionView,
 } from "../../packages/protocol/src/verifier-session.js";
-import { ATTACH_DESTROYED, type Answer, type AttachSessionResult, type RequestHeaders, type WitnessGateway } from "./gateway.js";
+import { ATTACH_DESTROYED, MAX_SESSION_RETAINED_BYTES, type Answer, type AttachSessionResult, type RequestHeaders, type WitnessGateway } from "./gateway.js";
 import type { WitnessHttpOptions } from "./http.js";
 
 /** One JSON answer of the session route as it goes on the wire: the protocol's exact body and headers. */
@@ -103,15 +104,22 @@ export interface RelayOptions {
    * value may be passed, a higher one is ignored.
    */
   readonly maxBytesEachWay?: number;
+  /**
+   * The idle timeout, ms: no byte received from either leg and no write to either leg completed for this long ends
+   * the session `idle_timeout`. A destination that takes nothing is therefore idle too. Default: `SESSION_IDLE_MS`.
+   */
+  readonly idleMs?: number;
+  /**
+   * The longest the relay forwards, ms, counted from this call on the process's own timer (not on `now`): the
+   * session ends `deadline` at `sessionBy` or after this, whichever comes first. Default: no bound besides `sessionBy`.
+   */
+  readonly maxLifetimeMs?: number;
   /** Called exactly once, after both legs are destroyed, with the fixed reason and the bytes forwarded each way. */
   readonly onEnd: (reason: SessionEndReason, bytes: { toVerifier: number; fromVerifier: number }) => void;
 }
 
-/**
- * F-5 as amended: at most this many bytes are retained by the front per direction per session — the source leg's
- * read buffer plus the writes pending on the destination leg. 256 KiB.
- */
-export const MAX_SESSION_RETAINED_BYTES = 256 * 1024;
+/** F-5 as amended (256 KiB retained per direction). Defined next to the other published limits, in `gateway.ts`. */
+export { MAX_SESSION_RETAINED_BYTES };
 
 /** What a running relay retains right now, per direction: the source's read buffer plus the destination's pending writes. */
 export interface RelayHandle {
@@ -136,13 +144,15 @@ export interface RelayHandle {
  *  - end, close or error of either leg destroys both at once (no half-close): `peer_closed` when the client's leg
  *    went first, `verifier_closed` when the Verifier's did.
  *
- * (Task B2 adds the idle timer and a deployment's lower byte cap here.)
+ *  - no byte moving either way for `idleMs` ends the session `idle_timeout`.
  */
 export function relaySession(client: Duplex, verifier: Duplex, options: RelayOptions): RelayHandle {
   const cap = Math.min(MAX_SESSION_BYTES_EACH_WAY, options.maxBytesEachWay ?? MAX_SESSION_BYTES_EACH_WAY);
   const bytes = { toVerifier: 0, fromVerifier: 0 };
+  const idleMs = options.idleMs ?? SESSION_IDLE_MS;
   let ended = false;
   let deadline: ReturnType<typeof setTimeout> | undefined;
+  let idle: ReturnType<typeof setTimeout> | undefined;
   const handle: RelayHandle = {
     retained: () => ({ toVerifier: client.readableLength + verifier.writableLength, fromVerifier: verifier.readableLength + client.writableLength }),
   };
@@ -151,14 +161,24 @@ export function relaySession(client: Duplex, verifier: Duplex, options: RelayOpt
     if (ended) return;
     ended = true;
     clearTimeout(deadline);
+    clearTimeout(idle);
     client.destroy();
     verifier.destroy();
     options.onEnd(reason, { toVerifier: bytes.toVerifier, fromVerifier: bytes.fromVerifier });
   };
 
+  /** Restarted by every byte that moves: a chunk received from a leg, a write to a leg completed. */
+  const touch = (): void => {
+    if (ended) return;
+    clearTimeout(idle);
+    idle = setTimeout(() => finish("idle_timeout"), idleMs);
+    idle.unref();
+  };
+
   const forward = (source: Duplex, destination: Duplex, direction: "toVerifier" | "fromVerifier"): void => {
     source.on("data", (chunk: Buffer) => {
       if (ended) return;
+      touch();
       if (options.now() >= options.sessionBy) {
         finish("deadline");
         return;
@@ -177,6 +197,7 @@ export function relaySession(client: Duplex, verifier: Duplex, options: RelayOpt
         // A failed write is the destination's end; its own handlers below give the reason.
         if (error !== undefined && error !== null) return;
         bytes[direction] += chunk.length;
+        touch();
         if (!ended) source.resume();
       });
     });
@@ -203,8 +224,9 @@ export function relaySession(client: Duplex, verifier: Duplex, options: RelayOpt
     finish("deadline");
     return handle;
   }
-  deadline = setTimeout(() => finish("deadline"), remaining);
+  deadline = setTimeout(() => finish("deadline"), options.maxLifetimeMs === undefined ? remaining : Math.min(remaining, Math.max(0, options.maxLifetimeMs)));
   deadline.unref();
+  touch();
   forward(client, verifier, "toVerifier");
   forward(verifier, client, "fromVerifier");
   client.resume();
@@ -259,7 +281,7 @@ function startSession(client: Duplex, session: Extract<AttachSessionResult, { ok
       session.onEnd("peer_closed", zero);
       return;
     }
-    relaySession(client, session.verifier, { sessionBy: session.sessionBy, now, onEnd: session.onEnd });
+    relaySession(client, session.verifier, { sessionBy: session.sessionBy, now, maxLifetimeMs: session.maxLifetimeMs, idleMs: session.idleMs, maxBytesEachWay: session.maxBytesEachWay, onEnd: session.onEnd });
   });
 }
 
@@ -308,6 +330,9 @@ export function verifierUpgradeHandler(gateway: WitnessGateway, options: Witness
           clientAlive: () => !watch.gone() && socket.writable,
           cancelled: () => watch.gone(),
           receivedAt,
+          // Still the turn in which the upgrade request was accepted (nothing above awaited): the request is counted
+          // as an admission in progress, and the pause file is read, before any other event can observe the gateway.
+          admission: gateway.beginSessionAdmission(),
         });
         if (!result.ok) {
           watch.release();

@@ -12,6 +12,7 @@
  * in memory for the comparisons and in the per-execution directory while the session needs them.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
+import { closeSync, openSync, readSync } from "node:fs";
 import { readdirSync, mkdirSync, chmodSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -47,10 +48,14 @@ import {
   MAX_RETRY_AFTER_MS,
   MAX_SESSION_BUFFERED_BYTES,
   MAX_SESSION_BYTES_EACH_WAY,
+  MAX_SESSION_SIGNATURE_AHEAD_MS,
   MIN_ATTACH_MS,
   MIN_DIAL_MS,
   SESSION_CLOSED_REASONS,
   SESSION_ERRORS,
+  SESSION_IDLE_MS,
+  SESSION_PATH_PREFIX,
+  SESSION_UPGRADE_TOKEN,
   sessionRequestTextOf,
   sessionSignatureFresh,
   type SessionEndReason,
@@ -100,6 +105,114 @@ export const VERIFIER_SESSION_LIMITS = Object.freeze({
 });
 
 /**
+ * Forwarding lifetime of one session from its attach, at most, ms (design 4.3: the Router's session timeout, 180 s).
+ * The forwarding deadline is the purchase's `sessionBy` or this, whichever comes first. Published as
+ * `verifierSessions.maxLifetimeMs`.
+ */
+export const MAX_SESSION_LIFETIME_MS = 180_000;
+
+/**
+ * F-5 as amended: at most this many bytes are retained by the front per direction per session — the source leg's
+ * read buffer plus the writes pending on the destination leg. 256 KiB. Enforced by the relay (`verifier-front.ts`)
+ * and published as `verifierSessions.maxBufferedBytes`.
+ */
+export const MAX_SESSION_RETAINED_BYTES = 256 * 1024;
+
+/** The stage of the requester-executor mode (design 7; `WITNESS_REQUESTER_EXECUTOR` = `0` / `restricted` / `1`). */
+export type RequesterExecutorStage = "off" | "restricted" | "on";
+
+/**
+ * What the pause file says right now (`WITNESS_SESSION_PAUSE_FILE`): `none` = no file; `withdraw` = the description
+ * stops offering the mode, sessions are still admitted; `pause` = as `withdraw`, and new sessions are refused.
+ */
+export type SessionPause = "none" | "withdraw" | "pause";
+
+/**
+ * Reads the pause file. Rules: no path configured, or the file does not exist (`ENOENT`) → `none`; content that is
+ * exactly the eight bytes `withdraw`, or those followed by exactly ONE line feed (what `printf 'withdraw\n'` writes)
+ * → `withdraw`; EVERYTHING else → `pause` (fail closed): `pause`, any other content — leading or trailing spaces, a
+ * carriage return, a second line feed, another case — an empty file, a path that cannot be read. Nothing is trimmed.
+ */
+export function readSessionPause(file: string | undefined): SessionPause {
+  if (file === undefined) return "none";
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code === "ENOENT" ? "none" : "pause";
+  }
+  try {
+    // One byte more than the longest accepted content: anything longer is not it.
+    const buffer = Buffer.alloc(10);
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    const content = buffer.subarray(0, read).toString("latin1");
+    return content === "withdraw" || content === "withdraw\n" ? "withdraw" : "pause";
+  } catch {
+    return "pause";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * The Router profile ids a catalogue marks restricted: the `profileId` of every `inbound` entry of every profile that
+ * carries `restricted: true` (design 14.4). A catalogue of another shape marks nothing.
+ */
+export function restrictedCatalogueProfiles(catalogue: unknown): string[] {
+  const found = new Set<string>();
+  const profiles = typeof catalogue === "object" && catalogue !== null ? (catalogue as { profiles?: unknown }).profiles : undefined;
+  if (!Array.isArray(profiles)) return [];
+  for (const profile of profiles as readonly unknown[]) {
+    const inbound = typeof profile === "object" && profile !== null ? (profile as { inbound?: unknown }).inbound : undefined;
+    if (!Array.isArray(inbound)) continue;
+    for (const entry of inbound as readonly unknown[]) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const { restricted, profileId } = entry as { restricted?: unknown; profileId?: unknown };
+      if (restricted === true && typeof profileId === "string") found.add(profileId);
+    }
+  }
+  return [...found];
+}
+
+/** Whether the catalogue's restricted marks and the configured restricted profiles are the same set (design 7). */
+export function restrictionsAgree(catalogue: unknown, restrictedProfiles: readonly string[]): boolean {
+  const marked = restrictedCatalogueProfiles(catalogue);
+  return marked.length === new Set(restrictedProfiles).size && marked.every((profile) => restrictedProfiles.includes(profile));
+}
+
+/**
+ * One attach request's place in the count of admissions in progress, together with the pause state it was admitted
+ * under. It is taken synchronously when the request's COMPLETE header block has been accepted (the HTTP server's
+ * `upgrade` event) — before any session record or capacity unit exists. A connection whose header block is still
+ * incomplete is not an admission: it has claimed nothing, so if the service restarts under it the requester sees a
+ * failed connection and its view read answers `404 session_not_found` (attempt-neutral); completed under `pause`,
+ * it is refused. The place is kept until the request's authentication has SETTLED, also when the authentication
+ * budget answered first.
+ */
+export interface SessionAdmission {
+  /** The pause state read in the same synchronous step as the count was taken. `pause` = this request is refused. */
+  readonly pause: SessionPause;
+  /** Leaves the count. Idempotent. */
+  end(): void;
+}
+
+/** The drain state an operator reads before a restart (loopback only; counts and fixed codes, nothing of a caller). */
+export interface SessionDrainStatus {
+  readonly pause: SessionPause;
+  /** The stage as configured (the pause file does not change it). */
+  readonly stage: RequesterExecutorStage;
+  /** Attach requests accepted and not yet answered or attached: from the upgrade request through authentication and dial. */
+  readonly admissionsInProgress: number;
+  /** Sessions holding capacity: attached streams, until both legs are closed and the record is terminal. */
+  readonly activeSessions: number;
+  /** `pause` is in force AND no admission is in progress AND no session is active. Only this ends a drain. */
+  readonly drainComplete: boolean;
+  /** Since this process started: sessions ended by reason, attach refusals by code (O-4). */
+  readonly ended: Readonly<Record<string, number>>;
+  readonly refused: Readonly<Record<string, number>>;
+}
+
+/**
  * High-water mark of both legs of a session (readable and writable side each): half of `MAX_SESSION_BUFFERED_BYTES`,
  * so that the streams' own accounting holds 64 KiB per direction (design 4.3). Set on the witness listener's sockets
  * (`http.ts`) and on the dialed Verifier socket.
@@ -125,12 +238,30 @@ export interface GatewayConfig {
   readonly rate?: { readonly postsPerMinute: number; readonly getsPerMinute: number };
   readonly retention?: { readonly bundleDays: number; readonly bundleMaxBytes: number; readonly tombstoneDays: number };
   /**
-   * `WITNESS_REQUESTER_EXECUTOR`: whether NEW Verifier sessions are admitted (design 4.2 step 6). Default off. Existing
-   * session records are served and keep their claim either way. (Task B2 replaces the boolean by the rollout stages.)
+   * `WITNESS_REQUESTER_EXECUTOR`: the stage of the mode for NEW Verifier sessions (design 4.2 step 6, section 7).
+   * Default `off`. `restricted`: only for a payer on `requesterExecutorPayers`. Existing session records are served
+   * and keep their claim at every stage. (`true` / `false` are accepted as `on` / `off`.)
    */
-  readonly requesterExecutor?: boolean;
+  readonly requesterExecutor?: RequesterExecutorStage | boolean;
+  /**
+   * `WITNESS_REQUESTER_EXECUTOR_PAYERS`: the ONE allow-list (EIP-55 addresses) for the restricted mode and for
+   * restricted profiles. Published as `restricted.payers` whenever a restriction applies. Default: empty.
+   */
+  readonly requesterExecutorPayers?: readonly string[];
+  /**
+   * `WITNESS_RESTRICTED_PROFILES`: Router profile ids whose NEW sessions and NEW executions need a payer on the
+   * allow-list, whatever the stage (design 14.4). Published as `restricted.profiles`. Default: none.
+   */
+  readonly restrictedProfiles?: readonly string[];
   /** `WITNESS_VERIFIER_SESSIONS`: concurrent Verifier sessions in total (design 4.2 step 11b). Default 2. */
   readonly verifierSessions?: number;
+  /**
+   * `WITNESS_SESSION_MAX_BYTES`: a deployment's own cap of the bytes forwarded per direction, 1 to the protocol's
+   * 8 MiB (`MAX_SESSION_BYTES_EACH_WAY`); never higher. Default: the protocol's.
+   */
+  readonly sessionMaxBytesEachWay?: number;
+  /** `WITNESS_SESSION_PAUSE_FILE`: the pause file of session admission (see `readSessionPause`). Default: none. */
+  readonly sessionPauseFile?: string;
 }
 
 export interface GatewayDeps {
@@ -160,6 +291,11 @@ export interface GatewayDeps {
   readonly dialVerifier?: (address: string) => Promise<net.Socket>;
   /** Test seam: the authentication budget in ms. Default and published value: `VERIFIER_SESSION_LIMITS.authenticationBudgetMs`. */
   readonly sessionAuthBudgetMs?: number;
+  /**
+   * Test seam: the idle timeout of a session in ms. Default and published value: `SESSION_IDLE_MS` (30 s; F-6 allows
+   * no lower value in a deployment, so this is not configuration).
+   */
+  readonly sessionIdleMs?: number;
 }
 
 export interface Answer {
@@ -189,6 +325,12 @@ export interface AttachSessionInput {
    * from here. Absent (a direct caller): from the call. A value in the future is ignored.
    */
   readonly receivedAt?: number;
+  /**
+   * This request's place among the admissions in progress, taken by the front with `beginSessionAdmission()` in the
+   * same synchronous step in which the upgrade request was accepted. Absent (a direct caller): taken at the call.
+   * `attachSession` ends it when it settles.
+   */
+  readonly admission?: SessionAdmission;
 }
 
 export type AttachSessionResult =
@@ -197,8 +339,17 @@ export type AttachSessionResult =
       readonly nonce: string;
       /** The one connection to the purchase's Verifier. Nothing was written to it or read from it. */
       readonly verifier: net.Socket;
-      /** The forwarding deadline, ms since epoch. */
+      /** The forwarding deadline, ms since epoch: the purchase's `sessionBy`. */
       readonly sessionBy: number;
+      /**
+       * The longest the relay forwards from the moment it starts, ms (the published `verifierSessions.maxLifetimeMs`);
+       * the session ends `deadline` at `sessionBy` or after this duration, whichever comes first.
+       */
+      readonly maxLifetimeMs: number;
+      /** The idle timeout the relay enforces, ms (the published `verifierSessions.idleMs`). */
+      readonly idleMs: number;
+      /** The bytes the relay forwards per direction, at most (the published `verifierSessions.maxBytesEachWay`). */
+      readonly maxBytesEachWay: number;
       /** Returns the capacity units of this attach. Idempotent. */
       releaseCapacity(): void;
       /** Writes the terminal record and returns the capacity units; only the first call has an effect. Never throws. */
@@ -216,6 +367,13 @@ export const ATTACH_DESTROYED: Answer = Object.freeze({ status: SESSION_ERRORS.i
 function sessionRefusal(code: SessionError, extra: { readonly retryAfterMs?: number; readonly view?: VerifierSessionView } = {}): Answer {
   const retryAfterMs = extra.retryAfterMs === undefined ? undefined : Math.min(MAX_RETRY_AFTER_MS, Math.max(1, Math.ceil(extra.retryAfterMs)));
   return { status: SESSION_ERRORS[code], body: { error: code, ...(retryAfterMs === undefined ? {} : { retryAfterMs }), ...(extra.view === undefined ? {} : { view: extra.view }) } };
+}
+
+function stageOf(value: RequesterExecutorStage | boolean | undefined): RequesterExecutorStage {
+  if (value === true || value === "on") return "on";
+  if (value === "restricted") return "restricted";
+  if (value === false || value === undefined || value === "off") return "off";
+  throw new Error("the requester-executor stage must be off, restricted or on");
 }
 
 function bump(counts: Map<string, number>, key: string, by: 1 | -1): void {
@@ -301,6 +459,17 @@ export const DISCLOSURES = Object.freeze({
   commonOperator: "The witness gateway and the witness Router are run by the same operator (SubEtha).",
 });
 
+/**
+ * The disclosures of the requester-executor mode (requester-executor design 8.3, verbatim). Published in the
+ * description's `disclosures` at every stage, `off` included: a session admitted before a switch-off is still
+ * running under them.
+ */
+export const SESSION_DISCLOSURES = Object.freeze({
+  requesterExecutor:
+    "In requester-executor mode the requester runs the TLS client and the proof on its own machine, and the executor on the witness host is not used. The witness relays the session between the requester and its Verifier. The execution protocol does not disclose the response body to the Verifier or the front. The request, including the payment header the witness Router issued, the status line and the receipt header are visible to the witness, and the request remains on the witness host. The requester later supplies response data to its worker; the witness operator learns that data if it operates that worker or the Provider.",
+  sessionOnce: "A purchase's Verifier accepts one session. A dropped or interrupted session is not repeated; the call is then not verified and nothing is refunded.",
+});
+
 
 /**
  * Whether a slot caller's token hashes to the configured sha256 (hex). The two 32-byte digests are compared in
@@ -338,19 +507,40 @@ export class WitnessGateway {
   readonly #pending = { total: 0, byAddress: new Map<string, number>(), byPrincipal: new Map<string, number>() };
   /** Session capacity units taken at step 11b and not yet returned. */
   readonly #sessionUnits = { total: 0, byAddress: new Map<string, number>(), byPayer: new Map<string, number>() };
-  #requesterExecutor: boolean;
+  readonly #stopHooks: (() => void | Promise<void>)[] = [];
+  #stage: RequesterExecutorStage;
+  /** The one allow-list and the restricted profiles, as configured (the enforced and the published ones). */
+  readonly #payers: readonly string[];
+  readonly #restrictedProfiles: readonly string[];
+  /** Attach requests accepted and not yet answered or attached (the drain's "admissions in progress"). */
+  #admissionsInProgress = 0;
+  /** Since start: sessions ended by reason, attach refusals by code (O-4; fixed codes only). */
+  readonly #endedCounts = new Map<string, number>();
+  readonly #refusedCounts = new Map<string, number>();
 
   constructor(deps: GatewayDeps) {
     if (!isWitnessOrigin(deps.config.origin)) throw new Error("the witness origin is not a serialized origin");
     if (!isChecksumAddress(deps.config.routerRecipient)) throw new Error("the Router recipient must be an EIP-55 address");
     const verifierSessions = deps.config.verifierSessions;
     if (verifierSessions !== undefined && (!Number.isSafeInteger(verifierSessions) || verifierSessions < 1)) throw new Error("the number of Verifier sessions must be a positive integer");
+    const payers = deps.config.requesterExecutorPayers ?? [];
+    if (!Array.isArray(payers) || payers.length > 64 || !payers.every((payer) => isChecksumAddress(payer)) || new Set(payers).size !== payers.length) throw new Error("the allow-list must be at most 64 distinct EIP-55 addresses");
+    const profiles = deps.config.restrictedProfiles ?? [];
+    if (!Array.isArray(profiles) || profiles.length > 64 || !profiles.every((profile) => typeof profile === "string" && ID.test(profile)) || new Set(profiles).size !== profiles.length) throw new Error("the restricted profiles must be at most 64 distinct profile ids");
+    const maxBytes = deps.config.sessionMaxBytesEachWay;
+    if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_SESSION_BYTES_EACH_WAY)) throw new Error("the session byte cap must be 1 to the protocol's maximum");
+    // Design 7's consistency contract, enforced at start: a profile the catalogue marks restricted must be one the
+    // gateway restricts, and the reverse — otherwise the description would disagree with itself, and a profile
+    // published as restricted would be open to every payer.
+    if (!restrictionsAgree(deps.config.catalogue, profiles)) throw new Error("the catalogue's restricted entries and the restricted profiles are not the same set");
+    this.#payers = Object.freeze([...payers]);
+    this.#restrictedProfiles = Object.freeze([...profiles]);
     this.#deps = deps;
     this.#config = deps.config;
     this.#now = deps.now ?? Date.now;
     this.#log = deps.log ?? (() => undefined);
     this.#sessions = deps.sessions ?? new SessionStore(deps.store.dataDir);
-    this.#requesterExecutor = deps.config.requesterExecutor === true;
+    this.#stage = stageOf(deps.config.requesterExecutor);
     this.#admission = deps.config.enabled;
     const rate = deps.config.rate ?? { postsPerMinute: 30, getsPerMinute: 600 };
     this.#postLimiter = new SlidingLimiter(rate.postsPerMinute, 60_000);
@@ -507,6 +697,19 @@ export class WitnessGateway {
     this.#deps.scheduler.stopAdmission();
     await this.#deps.scheduler.drain();
     this.#deps.store.unlock(this.#deps.owner);
+    // What was started for this gateway and lives as long as it does (the drain-status listener of `main.ts`).
+    for (const hook of this.#stopHooks.splice(0)) {
+      try {
+        await hook();
+      } catch {
+        // A closer that fails must not keep the others, or the caller's shutdown, from running.
+      }
+    }
+  }
+
+  /** Registers something to close when this gateway stops (run once, in order, after the store is unlocked). */
+  onStop(hook: () => void | Promise<void>): void {
+    this.#stopHooks.push(hook);
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -597,6 +800,13 @@ export class WitnessGateway {
       return errorAnswer("payer_mismatch");
     }
     if (signer !== getAddress(facts.payer)) return errorAnswer("payer_mismatch");
+    // 9a. A restricted profile (requester-executor design 14.4): a NEW execution only for a payer on the allow-list,
+    //     answered as when admission is off. An additional condition, on the trusted facts and the payer just
+    //     established; after step 4, so an existing execution is still returned, and never consulted on retrieval.
+    if (this.#restrictedProfiles.includes(facts.profileId) && !this.#payers.includes(signer)) {
+      this.#log("execution_refused_restricted", { key: recordKey(request.paymentId).slice(0, 16) });
+      return errorAnswer("admission_off");
+    }
     // 10. The final order from S's own purchase state, compared by digest; fail closed when unavailable.
     const order = this.#finalOrderOf(facts);
     if (order === undefined) return errorAnswer("final_order_unavailable");
@@ -779,19 +989,95 @@ export class WitnessGateway {
   // The Verifier front: GET /v1/verifier-sessions/{paymentId} (requester-executor design 4.2, 4.3)
   // ---------------------------------------------------------------------------------------------------------------
 
-  /** Whether new Verifier sessions are admitted (design 4.2 step 6): the mode is on, recovery is done, nothing is wrong. */
+  /**
+   * Whether new Verifier sessions can be admitted at all (design 4.2 step 6): the stage is `restricted` or `on`,
+   * recovery is done, nothing is wrong. At `restricted` a session still needs its payer on the allow-list.
+   */
   get requesterExecutorOn(): boolean {
-    return this.#requesterExecutor && this.#ready && this.#fatalReason === undefined && this.#trouble === undefined;
+    return this.#stage !== "off" && this.#ready && this.#fatalReason === undefined && this.#trouble === undefined;
   }
 
-  /** Rollback / operator switch (O-2): new attaches off or on. Attached sessions finish; views and claims are kept. */
-  setRequesterExecutor(on: boolean): void {
-    this.#requesterExecutor = on;
+  /** The stage in force (the pause file does not change it). */
+  get requesterExecutorStage(): RequesterExecutorStage {
+    return this.#stage;
+  }
+
+  /**
+   * The stage, changed in a running process (tests; the deployment's switch is the environment variable and, for a
+   * running service, the pause file). Attached sessions finish; views and claims are kept. `true` / `false` are
+   * `on` / `off`.
+   */
+  setRequesterExecutor(stage: RequesterExecutorStage | boolean): void {
+    this.#stage = stageOf(stage);
   }
 
   /** Attach requests pending authentication and session capacity units held, right now (monitoring and tests). */
   get sessionLoad(): { readonly pending: number; readonly sessions: number } {
     return { pending: this.#pending.total, sessions: this.#sessionUnits.total };
+  }
+
+  /** What the pause file says right now. Read from the file every time: nothing is cached. */
+  get sessionPause(): SessionPause {
+    return readSessionPause(this.#config.sessionPauseFile);
+  }
+
+  /**
+   * Takes one place among the admissions in progress and reads the pause file, in ONE synchronous step. The front
+   * calls it in the same turn in which an upgrade request to the session route is accepted, so a request is either
+   * counted before any later read of the drain state, or sees the pause. The caller must `end()` it (passing it to
+   * `attachSession` does that).
+   */
+  beginSessionAdmission(): SessionAdmission {
+    const pause = this.sessionPause;
+    this.#admissionsInProgress += 1;
+    let open = true;
+    return {
+      pause,
+      end: () => {
+        if (!open) return;
+        open = false;
+        this.#admissionsInProgress -= 1;
+      },
+    };
+  }
+
+  /**
+   * The drain state (design 11, O-2; `live/DEPLOY.md` "Before restarting the live service"). A session is counted
+   * without a gap: it holds a capacity unit (taken at step 11b) before its admission ends, and until its record is
+   * terminal. For an operator on the host only: it is served on the loopback status listener (`main.ts`), never on a
+   * public route.
+   */
+  sessionDrainStatus(): SessionDrainStatus {
+    const pause = this.sessionPause;
+    const admissionsInProgress = this.#admissionsInProgress;
+    const activeSessions = this.#sessionUnits.total;
+    return {
+      pause,
+      stage: this.#stage,
+      admissionsInProgress,
+      activeSessions,
+      drainComplete: pause === "pause" && admissionsInProgress === 0 && activeSessions === 0,
+      ended: Object.fromEntries(this.#endedCounts),
+      refused: Object.fromEntries(this.#refusedCounts),
+    };
+  }
+
+  /** The limits of the Verifier front as enforced: the one source of `describe()` and of every check below. */
+  #sessionLimits() {
+    const limits = VERIFIER_SESSION_LIMITS;
+    return {
+      path: `${SESSION_PATH_PREFIX}{paymentId}`,
+      upgrade: SESSION_UPGRADE_TOKEN,
+      maxLifetimeMs: MAX_SESSION_LIFETIME_MS,
+      idleMs: this.#deps.sessionIdleMs ?? SESSION_IDLE_MS,
+      maxBytesEachWay: this.#config.sessionMaxBytesEachWay ?? MAX_SESSION_BYTES_EACH_WAY,
+      maxBufferedBytes: MAX_SESSION_RETAINED_BYTES,
+      signatureMaxAheadMs: MAX_SESSION_SIGNATURE_AHEAD_MS,
+      concurrent: { total: this.#config.verifierSessions ?? limits.sessionsDefault, perAddress: limits.sessionsPerAddress, perPayer: limits.sessionsPerPayer },
+      pending: { total: limits.pendingTotal, perAddress: limits.pendingPerAddress, perPrincipal: limits.pendingPerPrincipal },
+      authenticationBudgetMs: this.#deps.sessionAuthBudgetMs ?? limits.authenticationBudgetMs,
+      attachesPerMinute: { perAddress: limits.attachesPerMinutePerAddress, perPrincipal: limits.attachesPerMinutePerPrincipal },
+    };
   }
 
   #sessionView(record: SessionRecord): VerifierSessionView {
@@ -860,6 +1146,25 @@ export class WitnessGateway {
    * the fixed answer. Nothing is durable before step 12a; nothing connects before the claim is durable and re-checked.
    */
   async attachSession(input: AttachSessionInput): Promise<AttachSessionResult> {
+    // The pause file is checked at every admission, at its very start. An admission that began before `pause` was
+    // written is in progress and completes; one that begins under `pause` is refused as when the mode is off —
+    // before anything is looked up, so the answer says nothing about the purchase.
+    const admission = input.admission ?? this.beginSessionAdmission();
+    const outstanding: { work?: Promise<unknown> } = {};
+    try {
+      if (admission.pause === "pause") return this.#refuseSession("mode_off");
+      return await this.#admitSession(input, outstanding);
+    } finally {
+      // The admission is in progress until its authentication has settled — not merely until it was answered: when
+      // the budget answers first, the facts read (and whatever follows it) is still in flight, and the drain state
+      // must not say otherwise. A session that was attached holds its capacity unit by now: there is never a gap.
+      const end = (): void => admission.end();
+      if (outstanding.work === undefined) end();
+      else void outstanding.work.then(end, end);
+    }
+  }
+
+  async #admitSession(input: AttachSessionInput, outstanding: { work?: Promise<unknown> }): Promise<AttachSessionResult> {
     const limits = VERIFIER_SESSION_LIMITS;
     const caller = callerOf(input.headers, true) as Caller | undefined;
     if (caller === undefined) return this.#refuseSession("unauthorized");
@@ -921,6 +1226,7 @@ export class WitnessGateway {
       returnPending,
     };
     const work = this.#authenticateSession(attempt);
+    outstanding.work = work;
     // After the budget has answered, whatever the late authentication resolves or rejects to is discarded.
     work.catch(() => undefined);
     try {
@@ -940,6 +1246,7 @@ export class WitnessGateway {
 
   #refuseSession(code: SessionError, extra: { readonly retryAfterMs?: number; readonly view?: VerifierSessionView } = {}): { readonly ok: false; readonly answer: Answer } {
     this.#log("session_refused", { code });
+    this.#refusedCounts.set(code, (this.#refusedCounts.get(code) ?? 0) + 1);
     return { ok: false, answer: sessionRefusal(code, extra) };
   }
 
@@ -992,7 +1299,8 @@ export class WitnessGateway {
     if (facts === "refused") return this.#refuseSession("final_order_unavailable");
     // 5. The payer's signature not expired, at most 120 s ahead.
     if (!sessionSignatureFresh(request.expiresAtMs, this.#now())) return this.#refuseSession("signature_expired");
-    // 6. The mode. (Task B2: stages; restricted membership is checked after step 9, on the trusted payer.)
+    // 6. The mode's stage: `off` refuses here. Restricted membership — an ADDITIONAL condition, never a substitute for
+    //    authentication — is checked after step 9, on the payer established there and on the trusted facts.
     if (!this.requesterExecutorOn) return this.#refuseSession("mode_off");
     // 7. Purchase executable, proxy TLS mode, session deadline far enough.
     if (facts.status !== "awaiting_session" || facts.tlsMode !== "proxy") return this.#refuseSession("purchase_not_executable");
@@ -1011,6 +1319,10 @@ export class WitnessGateway {
     }
     if (attempt.cancelled()) return this.#cancelledSession();
     if (signer !== payer) return this.#refuseSession("payer_mismatch");
+    // 6 (membership). Required when the mode is restricted OR the purchase's profile is a restricted one; then the
+    //    payer must be on the one allow-list, else the same answer as when the mode is off. New sessions only: step
+    //    4 came first, and the view read never consults the list.
+    if ((this.#stage === "restricted" || this.#restrictedProfiles.includes(facts.profileId)) && !this.#payers.includes(payer)) return this.#refuseSession("mode_off");
     // 10. The final order from S's own purchase state, compared by digest; fail closed when unavailable.
     const order = this.#finalOrderOf(facts);
     if (order === undefined) return this.#refuseSession("final_order_unavailable");
@@ -1026,8 +1338,8 @@ export class WitnessGateway {
     // 11b. Capacity, atomically: no await between the check and the increments. Cancellation first.
     if (attempt.cancelled()) return this.#cancelledSession();
     const units = this.#sessionUnits;
-    const total = this.#config.verifierSessions ?? limits.sessionsDefault;
-    if (units.total >= total || (units.byAddress.get(input.ip) ?? 0) >= limits.sessionsPerAddress || (units.byPayer.get(payer) ?? 0) >= limits.sessionsPerPayer) {
+    const concurrent = this.#sessionLimits().concurrent;
+    if (units.total >= concurrent.total || (units.byAddress.get(input.ip) ?? 0) >= concurrent.perAddress || (units.byPayer.get(payer) ?? 0) >= concurrent.perPayer) {
       return this.#refuseSession("no_capacity", { retryAfterMs: 10_000 });
     }
     units.total += 1;
@@ -1095,11 +1407,15 @@ export class WitnessGateway {
       let ended = false;
       const dialed = verifier;
       handedOver = true;
+      const enforced = this.#sessionLimits();
       return {
         ok: true,
         nonce: request.nonce,
         verifier: dialed,
         sessionBy,
+        maxLifetimeMs: enforced.maxLifetimeMs,
+        idleMs: enforced.idleMs,
+        maxBytesEachWay: enforced.maxBytesEachWay,
         releaseCapacity,
         onEnd: (reason, bytes) => {
           if (ended) return;
@@ -1192,6 +1508,7 @@ export class WitnessGateway {
       this.#fatal("store_durability_unknown");
       return false;
     }
+    this.#endedCounts.set(recorded, (this.#endedCounts.get(recorded) ?? 0) + 1);
     this.#log("session_end", { key, state: next.state, reason: recorded, toVerifier: next.bytes?.toVerifier ?? 0, fromVerifier: next.bytes?.fromVerifier ?? 0, durationMs: next.endedAtMs! - record.createdAtMs });
     return true;
   }
@@ -1202,6 +1519,15 @@ export class WitnessGateway {
 
   describe(): Answer {
     const retention = this.#retention();
+    // Requester-executor design 7. The mode is offered only while new sessions can actually be admitted for it: the
+    // stage says so, the gateway is ready and not fatal, and no pause file is in place (`withdraw` and `pause` both
+    // publish the mode as at stage off, so a toolkit that reads this before quoting buys nothing more for it).
+    const offered = this.requesterExecutorOn && this.sessionPause === "none";
+    const restrictedModes = offered && this.#stage === "restricted" ? ["requester-executor"] : [];
+    // The publication contract: one allow-list, published exactly when the mode or at least one profile is
+    // restricted (also at stage off, where a restricted profile is used through witness-executor). What is published
+    // here is what steps 6 and 9a enforce: the same two arrays.
+    const restriction = restrictedModes.length > 0 || this.#restrictedProfiles.length > 0;
     return {
       status: 200,
       body: {
@@ -1223,7 +1549,10 @@ export class WitnessGateway {
           method: "GET",
         },
         retention: { bundleDays: retention.bundleDays, bundleMaxBytes: retention.bundleMaxBytes, recordDays: retention.tombstoneDays, nonTerminalRecordsEvicted: false },
-        disclosures: DISCLOSURES,
+        modes: ["witness-executor", ...(offered && this.#stage === "on" ? ["requester-executor"] : [])],
+        ...(restriction ? { modesRestricted: [...restrictedModes], restricted: { modes: [...restrictedModes], profiles: [...this.#restrictedProfiles], payers: [...this.#payers] } } : {}),
+        verifierSessions: this.#sessionLimits(),
+        disclosures: { ...DISCLOSURES, ...SESSION_DISCLOSURES },
       },
     };
   }

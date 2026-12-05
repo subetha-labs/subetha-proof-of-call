@@ -541,6 +541,16 @@ offering the mode, but sessions of purchases already made are still admitted. `p
 content, fail closed): as `withdraw`, and new sessions are refused. An operator withdraws, waits out the session
 deadlines of purchases already made, then pauses. Callers that never read the description are not covered by
 `withdraw`; the runbook says so.
+**Amended after B2's first review (coordinator):** (a) an admission in progress is counted from the **complete
+header block** of an upgrade request (Node's `upgrade` event), not from its first byte: a request whose head is
+incomplete at a restart has claimed nothing, the requester sees a failed connection and its view read answers
+`404 session_not_found`, so it is attempt-neutral and is not work in flight; (b) the file's content is `withdraw`
+exactly, or `withdraw` followed by one line feed (what `printf 'withdraw\n'` writes); no other whitespace is
+accepted; (c) a paused attach answers `503 mode_off` (the session protocol has no `mode_unavailable` code); (d) the
+drain read is its own loopback listener (`WITNESS_SESSION_STATUS_PORT`, `GET /v1/session-drain`); (e) catalogue
+entries marked `restricted: true` must equal `WITNESS_RESTRICTED_PROFILES` at start, otherwise the gateway refuses
+to start; (f) both disclosure keys of design 8.3 are published at every stage (`tests/witness/gateway.test.ts`'s
+exact-key assertion is updated by B2).
 Tests: withdraw then attach succeeds; pause during authentication and during dial (the admitted attach completes; drain-complete is false until
 it ends); pause surviving a restart; resume by removing the file.
 Assume: A1; B1 merged. Tests: RT-5, RT-13 (witness part: the 0.1.2 description parser still reads it), RT-26,
@@ -1014,7 +1024,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | A2 | `task/requester-executor` | (this commit) | 1 | APPROVE | See "Wave 1 carry-overs" below |
 | B4 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | The runbook depends on B2's pause file (specified, pending). Caddy syntax not run through a real Caddy (B3). Full suite: one known load-dependent timeout in `tests/hire-page/delegated-hire.test.ts`, passes alone |
 | B1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "Wave 2 carry-overs" below |
-| B2 | | | | | |
+| B2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "Wave 2 carry-overs", B2 part. Full suite on the integrated tree: 1371 passed, 1 skipped, 1 failed (the known load-dependent timeout in `tests/hire-page/delegated-hire.test.ts`; 39 of 39 alone) |
 | B4 | | | | | |
 | C1 | | | | | |
 | C2 | | | | | |
@@ -1093,4 +1103,24 @@ these win, because they describe the committed code.
   long session and the host.
 - **For E1/E3:** `tests/witness/front-harness.ts` exports `FrontHarness`, `VerifierDouble`, `rawRequest`,
   `startDaemon` (a real gateway process with pause points).
+
+From B2 (reviews `specs/reviews/requester-executor-b2-review{1,2}.md`):
+
+- **As built** (see the amended B2 brief): stages by `WITNESS_REQUESTER_EXECUTOR` (`0` / `restricted` / `1`); the
+  pause file `WITNESS_SESSION_PAUSE_FILE` (`withdraw`, or `withdraw` plus one line feed; anything else pauses); a
+  paused attach answers `503 mode_off`; the drain read is `GET /v1/session-drain` on `127.0.0.1:
+  WITNESS_SESSION_STATUS_PORT` and only `drainComplete: true` ends a drain; an admission is counted from the complete
+  header block until its authentication has settled; idle 30 s (not configurable), lifetime 180 s, optional lower
+  byte cap `WITNESS_SESSION_MAX_BYTES`; both disclosure keys at every stage; `modesRestricted` present exactly when
+  `restricted` is; list formats in the header of `witness/src/main.ts`.
+- **A start failure, not a malformed description:** catalogue entries marked `restricted: true` must equal
+  `WITNESS_RESTRICTED_PROFILES` as sets, or the gateway does not start. **E1/E3:** a harness config with
+  `restrictedProfiles` needs a catalogue marking exactly those ids.
+- **Runbook follow-up (coordinator, before F1):** `live/DEPLOY.md` and the env example must name
+  `WITNESS_SESSION_STATUS_PORT` and the drain read, `WITNESS_SESSION_MAX_BYTES`, the `503 mode_off` answer while
+  paused, the start failure above, and the accepted file contents.
+- **C3:** the description parser must accept `modes` always present and `modesRestricted` only with `restricted`.
+- **For E1:** `tests/witness/front-harness.ts` has `idleMs`, `pauseFile`, `writePause(content)`, `removePause()`;
+  observable state: `gateway.sessionDrainStatus()`, `sessionPause`, `requesterExecutorStage`.
+- **Not shown by B2:** Linux; Caddy; a session longer than Node's 30 s request timeout.
 

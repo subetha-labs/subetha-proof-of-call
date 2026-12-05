@@ -13,7 +13,7 @@
  * No key material is in the repository: payers are generated per run.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, Server } from "node:http";
 import net, { type AddressInfo } from "node:net";
 import path from "node:path";
@@ -261,6 +261,21 @@ export class FrontHarness extends Harness {
   readonly factsWait = new Map<string, Promise<void>>();
   /** The authentication budget of the next gateway built (default: the gateway's own 15 s). */
   authBudgetMs: number | undefined;
+  /** The idle timeout of the next gateway built (default: the gateway's own 30 s). */
+  idleMs: number | undefined;
+  /** The pause file of this harness's gateways (`config.sessionPauseFile` must name it for it to be read). */
+  get pauseFile(): string {
+    return path.join(this.root, "session-pause");
+  }
+  /** Puts `content` in place as the runbook says: a complete temporary file renamed onto the path. */
+  writePause(content: string): void {
+    const temp = `${this.pauseFile}.tmp`;
+    writeFileSync(temp, content);
+    renameSync(temp, this.pauseFile);
+  }
+  removePause(): void {
+    rmSync(this.pauseFile, { force: true });
+  }
   /** Results of successful `attach` calls, ended on cleanup. */
   readonly attached: Extract<AttachSessionResult, { ok: true }>[] = [];
   readonly servers: Server[] = [];
@@ -270,7 +285,7 @@ export class FrontHarness extends Harness {
 
   constructor() {
     super();
-    this.config = { requesterExecutor: true };
+    this.config = { requesterExecutor: "on" };
   }
 
   /** A new gateway instance on the same directories (a process restart), with a new scheduler and the front's seams. */
@@ -308,6 +323,7 @@ export class FrontHarness extends Harness {
       log: (event, fields) => this.logs.push(JSON.stringify({ event, ...(fields ?? {}) })),
       ...(this.defaultDial ? {} : { dialVerifier: (address: string) => this.#dial(address) }),
       ...(this.authBudgetMs === undefined ? {} : { sessionAuthBudgetMs: this.authBudgetMs }),
+      ...(this.idleMs === undefined ? {} : { sessionIdleMs: this.idleMs }),
     });
     this.gateway = gateway;
     return gateway;

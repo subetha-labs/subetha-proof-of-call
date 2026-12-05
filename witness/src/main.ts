@@ -13,16 +13,89 @@
  *   WITNESS_SLOT_PRINCIPALS         JSON {principalId: sha256(token)} allowed to reserve slots (optional)
  *   WITNESS_CATALOGUE_FILE          the versioned catalogue of enabled zkTLS profiles (JSON)
  *   WITNESS_EXECUTOR_VERSION        reported executor version
- *   WITNESS_REQUESTER_EXECUTOR=1|0  whether new Verifier sessions are admitted (requester-executor mode; default 0)
- *   WITNESS_VERIFIER_SESSIONS       concurrent Verifier sessions in total (default 2 = the Router's session places)
  *   SUBETHA_ZKTLS_DELIVERY_BIN / SUBETHA_ZKTLS_SRS_DAT   the lab binary and the SRS file
+ *
+ * Requester-executor mode: Verifier sessions (specs/requester-executor-design.md 4, 7, 11). All of these are read at
+ * start, except the CONTENT of the pause file, which is read at every admission.
+ *
+ *   WITNESS_REQUESTER_EXECUTOR      the stage: `0` (default, also when unset) = off, a new attach answers 503 mode_off;
+ *                                   `restricted` = a session only for a payer on the allow-list below (everyone else
+ *                                   503 mode_off), the mode published under `modesRestricted`; `1` = generally
+ *                                   available, published under `modes`. Any other value refuses to start. The view
+ *                                   read and existing records are served at every stage.
+ *   WITNESS_REQUESTER_EXECUTOR_PAYERS   the ONE allow-list, for the restricted mode and for restricted profiles.
+ *                                   FORMAT: EIP-55 addresses (mixed-case checksum, `0x` + 40 hex) separated by commas;
+ *                                   spaces around an entry are ignored; no quotes, no JSON; at most 64, no
+ *                                   duplicates. Unset or empty = nobody. An entry that is not a valid EIP-55 address
+ *                                   (an all-lower-case address included) refuses to start. PUBLISHED as
+ *                                   `restricted.payers` by GET /v1/witness whenever a restriction applies.
+ *   WITNESS_RESTRICTED_PROFILES     Router profile ids whose NEW sessions and NEW executions need a payer on that
+ *                                   list, whatever the stage (a refused execution answers 503 admission_off).
+ *                                   FORMAT: profile ids (1 to 64 of A-Z a-z 0-9 . _ -) separated by commas; spaces
+ *                                   around an entry are ignored; at most 64, no duplicates. Unset or empty = none.
+ *                                   Published as `restricted.profiles`.
+ *   WITNESS_VERIFIER_SESSIONS       concurrent Verifier sessions in total, 1..16 (default 2 = the Router's places)
+ *   WITNESS_SESSION_MAX_BYTES       optional: a lower cap of the bytes forwarded per direction per session, 1 to
+ *                                   8388608 (the protocol's 8 MiB, the default); a higher value refuses to start.
+ *                                   The idle timeout (30 s) and the buffering bound (256 KiB) are not configurable.
+ *   WITNESS_SESSION_PAUSE_FILE      optional: the path of the PAUSE FILE of session admission. The gateway reads the
+ *                                   file at the start of every attach and for every GET /v1/witness; nothing is
+ *                                   cached, so it needs no restart, survives restarts, and its effect ends only when
+ *                                   the file is removed.
+ *                                     no file                  normal operation.
+ *                                     content `withdraw`       exactly these eight bytes, or followed by exactly ONE
+ *                                                              line feed (`printf 'withdraw\n'`): GET /v1/witness
+ *                                                              stops offering the mode (published as at stage 0);
+ *                                                              sessions are still admitted as the stage says.
+ *                                     anything else            = `pause` (fail closed): the content `pause`, any other
+ *                                                              content (nothing is trimmed: a leading or trailing
+ *                                                              space, a carriage return or a second line feed after
+ *                                                              `withdraw` is `pause`), an empty file, a path that
+ *                                                              exists but cannot be read. As `withdraw`, AND a new
+ *                                                              attach is refused 503 mode_off before anything is
+ *                                                              looked up.
+ *                                   In both states the view read, every attached stream and every attach whose
+ *                                   COMPLETE header block was accepted before the file changed continue. Write the
+ *                                   file by renaming a complete temporary file onto the path (an empty file is
+ *                                   `pause`).
+ *                                   What counts as an admission in progress: a request from its complete header block
+ *                                   until its authentication has settled (also after the 15 s budget answered it) and
+ *                                   its dial is over. A connection whose header block is still incomplete is NOT
+ *                                   counted and does not hold a drain: it has claimed nothing — if the service restarts
+ *                                   under it the requester sees a failed connection and its view read answers
+ *                                   404 session_not_found; if it completes under `pause` it is refused.
+ *   WITNESS_CATALOGUE_FILE and WITNESS_RESTRICTED_PROFILES must agree: the profile ids of the catalogue's `inbound`
+ *                                   entries marked `"restricted": true` must be exactly the ids in
+ *                                   WITNESS_RESTRICTED_PROFILES (as sets). Otherwise the witness refuses to start.
+ *   WITNESS_SESSION_STATUS_PORT     optional: a port on 127.0.0.1 for the DRAIN-COMPLETE read. Its own listener, bound
+ *                                   to 127.0.0.1 only, never a route of the witness listener (which the reverse proxy
+ *                                   reaches). Read it on the host:
+ *                                     curl -s http://127.0.0.1:<port>/v1/session-drain
+ *                                   answers JSON, counts and fixed codes only:
+ *                                     { "pause": "none"|"withdraw"|"pause", "stage": "off"|"restricted"|"on",
+ *                                       "admissionsInProgress": n,   attach requests accepted and not yet answered or
+ *                                                                    attached (from the upgrade request through
+ *                                                                    authentication and the dial)
+ *                                       "activeSessions": n,         attached sessions not yet fully closed and recorded
+ *                                       "drainComplete": true|false, pause is `pause` AND both counts are 0
+ *                                       "ended": {reason: n}, "refused": {code: n} }   since this process started
+ *                                   Only `"drainComplete": true` ends a drain. A request with another Host, with a
+ *                                   forwarding header, or for another path is answered 404. If the port is set and
+ *                                   cannot be opened, the witness does not start (and gives its owner lock back). The
+ *                                   listener is closed when the gateway stops.
  */
 import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+
+import { isChecksumAddress } from "../../packages/protocol/src/witness.js";
+import { MAX_SESSION_BYTES_EACH_WAY } from "../../packages/protocol/src/verifier-session.js";
 
 import { envValue } from "../../packages/runtime/src/lab.js";
 import { cgroupContainment, currentBootId, pidAlive, type ContainmentCheck } from "./containment.js";
 import { ExecutorRunner } from "./executor.js";
-import { WitnessGateway } from "./gateway.js";
+import path from "node:path";
+
+import { restrictionsAgree, WitnessGateway, type RequesterExecutorStage } from "./gateway.js";
 import { httpRouterFacts, type WitnessRouterFacts } from "./router-facts.js";
 import { FifoScheduler } from "./scheduler.js";
 import { ExecutionStore } from "./store.js";
@@ -32,6 +105,76 @@ export type Env = Readonly<Record<string, string | undefined>>;
 export interface BuiltWitness {
   readonly gateway: WitnessGateway;
   readonly scheduler: FifoScheduler;
+  /** `WITNESS_SESSION_STATUS_PORT`: the loopback port of the drain-complete read; `startShared` opens it. */
+  readonly sessionStatusPort?: number;
+}
+
+export const SESSION_DRAIN_PATH = "/v1/session-drain";
+const FORWARDING_HEADERS: readonly string[] = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "via"];
+
+/**
+ * The drain-complete read (design 11, O-2). Rule: `GET /v1/session-drain`, from a loopback peer, with the Host of
+ * this very listener (`127.0.0.1:<port>` or `localhost:<port>`) and without any forwarding header — so a reverse
+ * proxy pointed at it by mistake serves nothing; anything else is 404. The answer is `gateway.sessionDrainStatus()`:
+ * counts and fixed codes, no id, address or header of any caller.
+ */
+export function sessionStatusHandler(gateway: WitnessGateway, port: () => number): (req: IncomingMessage, res: ServerResponse) => void {
+  const send = (res: ServerResponse, status: number, body: unknown): void => {
+    const bytes = Buffer.from(JSON.stringify(body));
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": String(bytes.length), "cache-control": "no-store" });
+    res.end(bytes);
+  };
+  return (req, res) => {
+    const peer = req.socket.remoteAddress ?? "";
+    const loopbackPeer = peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1";
+    const host = typeof req.headers.host === "string" ? req.headers.host : "";
+    const ownHost = host === `127.0.0.1:${port()}` || host === `localhost:${port()}`;
+    const forwarded = FORWARDING_HEADERS.some((name) => req.headers[name] !== undefined);
+    if (!loopbackPeer || !ownHost || forwarded || req.method !== "GET" || req.url !== SESSION_DRAIN_PATH) {
+      send(res, 404, { error: "not_found" });
+      return;
+    }
+    try {
+      send(res, 200, gateway.sessionDrainStatus());
+    } catch {
+      send(res, 500, { error: "internal" });
+    }
+  };
+}
+
+/** Opens the drain-complete listener on 127.0.0.1 (never another address). Port 0 picks a free port (tests). */
+export function startSessionStatusServer(gateway: WitnessGateway, port: number): Promise<Server> {
+  let bound = port;
+  const server = createServer(sessionStatusHandler(gateway, () => bound));
+  server.requestTimeout = 5_000;
+  server.headersTimeout = 5_000;
+  server.maxHeadersCount = 32;
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      const address = server.address();
+      if (typeof address === "object" && address !== null) bound = address.port;
+      // The listener does not keep the process alive on its own.
+      server.unref();
+      resolve(server);
+    });
+  });
+}
+
+/** Closes the drain-status listener and every connection on it; resolves when the port is free. */
+export function closeSessionStatusServer(server: Server): Promise<void> {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+}
+
+/** A comma-separated list: entries trimmed, empty entries dropped (so an empty value is an empty list). */
+function listOf(text: string | undefined): string[] {
+  return (text ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
 }
 
 /**
@@ -44,7 +187,25 @@ export interface BuiltWitness {
 export async function startShared(built: BuiltWitness): Promise<{ readonly ok: true; readonly recovered: Readonly<Record<string, number>> } | { readonly ok: false; readonly reason: string }> {
   try {
     const started = await built.gateway.start();
-    if (!started.ok) built.scheduler.fence();
+    if (!started.ok) {
+      built.scheduler.fence();
+      return started;
+    }
+    if (built.sessionStatusPort !== undefined) {
+      // Configured and not available: an operator could not verify a drain. Refuse rather than run without it.
+      let server: Server;
+      try {
+        server = await startSessionStatusServer(built.gateway, built.sessionStatusPort);
+      } catch {
+        // Startup rollback: what `start()` took (the owner lock) is given back; nothing of this instance stays.
+        built.scheduler.fence();
+        await built.gateway.stop().catch(() => undefined);
+        return { ok: false, reason: "session_status_listener_failed" };
+      }
+      // The listener lives exactly as long as its gateway: `gateway.stop()` closes it, so the port is free again and
+      // nothing keeps answering for a gateway that has stopped.
+      built.gateway.onStop(() => closeSessionStatusServer(server));
+    }
     return started;
   } catch {
     built.scheduler.fence();
@@ -62,7 +223,27 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
   const capacity = Number(envValue(env, "WITNESS_CAPACITY") ?? "2");
   if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 8) throw new Error("witness: WITNESS_CAPACITY must be 1..8");
   const requesterExecutorText = envValue(env, "WITNESS_REQUESTER_EXECUTOR") ?? "0";
-  if (requesterExecutorText !== "0" && requesterExecutorText !== "1") throw new Error("witness: WITNESS_REQUESTER_EXECUTOR must be 0 or 1");
+  const stages: Readonly<Record<string, RequesterExecutorStage>> = { "0": "off", restricted: "restricted", "1": "on" };
+  const requesterExecutor = Object.hasOwn(stages, requesterExecutorText) ? stages[requesterExecutorText] : undefined;
+  if (requesterExecutor === undefined) throw new Error("witness: WITNESS_REQUESTER_EXECUTOR must be 0, restricted or 1");
+  const requesterExecutorPayers = listOf(envValue(env, "WITNESS_REQUESTER_EXECUTOR_PAYERS"));
+  if (requesterExecutorPayers.length > 64 || !requesterExecutorPayers.every((payer) => isChecksumAddress(payer)) || new Set(requesterExecutorPayers).size !== requesterExecutorPayers.length) {
+    throw new Error("witness: WITNESS_REQUESTER_EXECUTOR_PAYERS must be at most 64 distinct EIP-55 addresses separated by commas");
+  }
+  const restrictedProfiles = listOf(envValue(env, "WITNESS_RESTRICTED_PROFILES"));
+  if (restrictedProfiles.length > 64 || !restrictedProfiles.every((profile) => /^[A-Za-z0-9._-]{1,64}$/.test(profile)) || new Set(restrictedProfiles).size !== restrictedProfiles.length) {
+    throw new Error("witness: WITNESS_RESTRICTED_PROFILES must be at most 64 distinct profile ids separated by commas");
+  }
+  const maxBytesText = envValue(env, "WITNESS_SESSION_MAX_BYTES");
+  const sessionMaxBytesEachWay = maxBytesText === undefined ? undefined : Number(maxBytesText);
+  if (sessionMaxBytesEachWay !== undefined && (!/^[0-9]{1,7}$/.test(maxBytesText!) || sessionMaxBytesEachWay < 1 || sessionMaxBytesEachWay > MAX_SESSION_BYTES_EACH_WAY)) {
+    throw new Error("witness: WITNESS_SESSION_MAX_BYTES must be 1..8388608");
+  }
+  const sessionPauseFile = envValue(env, "WITNESS_SESSION_PAUSE_FILE");
+  if (sessionPauseFile !== undefined && !path.isAbsolute(sessionPauseFile)) throw new Error("witness: WITNESS_SESSION_PAUSE_FILE must be an absolute path");
+  const statusPortText = envValue(env, "WITNESS_SESSION_STATUS_PORT");
+  const sessionStatusPort = statusPortText === undefined ? undefined : Number(statusPortText);
+  if (sessionStatusPort !== undefined && (!/^[0-9]{1,5}$/.test(statusPortText!) || sessionStatusPort < 1 || sessionStatusPort > 65535)) throw new Error("witness: WITNESS_SESSION_STATUS_PORT must be a port number");
   const verifierSessionsText = envValue(env, "WITNESS_VERIFIER_SESSIONS") ?? "2";
   const verifierSessions = Number(verifierSessionsText);
   if (!/^[0-9]{1,2}$/.test(verifierSessionsText) || !Number.isSafeInteger(verifierSessions) || verifierSessions < 1 || verifierSessions > 16) throw new Error("witness: WITNESS_VERIFIER_SESSIONS must be 1..16");
@@ -75,6 +256,9 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
   }
   const catalogueFile = envValue(env, "WITNESS_CATALOGUE_FILE");
   const catalogue = catalogueFile === undefined ? { version: "none", profiles: [] } : (JSON.parse(readFileSync(catalogueFile, "utf8")) as unknown);
+  if (!restrictionsAgree(catalogue, restrictedProfiles)) {
+    throw new Error("witness: WITNESS_RESTRICTED_PROFILES must name exactly the profile ids of the catalogue's inbound entries marked restricted");
+  }
 
   const scheduler = seams.scheduler ?? new FifoScheduler({ capacity });
   const store = new ExecutionStore(need("WITNESS_DATA_DIR"));
@@ -96,8 +280,12 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
       capacity,
       catalogue,
       slotPrincipals,
-      requesterExecutor: requesterExecutorText === "1",
+      requesterExecutor,
+      requesterExecutorPayers,
+      restrictedProfiles,
       verifierSessions,
+      ...(sessionMaxBytesEachWay === undefined ? {} : { sessionMaxBytesEachWay }),
+      ...(sessionPauseFile === undefined ? {} : { sessionPauseFile }),
     },
     store,
     facts,
@@ -110,5 +298,5 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
     // Fatal: exit so systemd kills the whole control group and restarts the unit into recovery (4.6, 5.3).
     onFatal: seams.onFatal ?? (() => setImmediate(() => process.exit(70))),
   });
-  return { gateway, scheduler };
+  return { gateway, scheduler, ...(sessionStatusPort === undefined ? {} : { sessionStatusPort }) };
 }
