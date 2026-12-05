@@ -1,6 +1,18 @@
 # デモ動画の録画の手順書
 
-**これから撮るのは第 5 稿。** 台本は [../VIDEO-SCRIPT-v5.draft.md](../VIDEO-SCRIPT-v5.draft.md)、読み上げる原稿（日本語の訳つき）は [NARRATION-v5.md](NARRATION-v5.md)、リハーサルの記録は [REHEARSAL.md](REHEARSAL.md)。録画は 2026-12-06 14:00〜18:00（JST）。台本はまだ下書きで、承認とリハーサルの前には録らない。
+**これから撮るのは第 6 稿。** 台本は [../VIDEO-SCRIPT-v6.draft.md](../VIDEO-SCRIPT-v6.draft.md)、読み上げる原稿（日本語の訳つき）は [NARRATION-v6.md](NARRATION-v6.md)、リハーサルの記録は [REHEARSAL.md](REHEARSAL.md)。録画は 2026-12-06 14:00〜18:00（JST）。台本はまだ下書きで、承認とリハーサルの前には録らない。
+
+**第 6 稿は、第 5 稿と同じ録画（同じ画面、同じプロンプト、同じコマンド）を使う。** 変わったのは、話の順番と読む文、それにカード 2 枚（F1 が新しく、F2 が差し替え）。だから、下の「第 5 稿 1〜8」という見出しの手順は、そのまま第 6 稿の手順として使う。場面の番号だけが次のように変わった。
+
+| 第 6 稿の場面 | 画 | 第 5 稿では |
+|---|---|---|
+| S1（困りごと） | カード F1（新しい） | 無かった |
+| S2（なぜ分からないか） | 録画 H1（worker の答えと、その写し） | S1 |
+| S3（Proof of Call がすること） | カード F2（差し替え。約束の 1 行） | S2 |
+| E1（Agent が worker を見つけて雇う） | 録画 M 前半（名前の解決 → 予算 → 雇う） | E1 と E2（1 つにまとめた） |
+| D1・D2・E3・E4・S9・S10・S11 | 第 5 稿と同じ画 | 同じ番号 |
+
+読む文は全場面で変わっている（事実は同じ）。声は必ず NARRATION-v6.md から読む。第 5 稿の台本と原稿は、比べるために残してある。
 
 以前の台本（2 つの端末の実演、第 3 稿）の手順は、この文書の後半に「以前の台本の手順」として残してある。第 5 稿では使わない。
 
@@ -10,7 +22,7 @@ ETHGlobal Tokyo の提出動画と同じ作り方にする。
 
 1. **画面**を無音で録る（実時間。第 5 稿は 7 本: 公開ページ 4 本、この Mac の 2 つの端末 1 本、端末の 1 行が 2 本）。
 2. **声**を別に録る（本人の声。場面の間に 2 秒あける）。
-3. `build.py` で **1 本にまとめる**（カード 3 枚 + 画面 + 声 + 英語字幕）。
+3. `build.py` で **1 本にまとめる**（カード 4 枚 + 画面 + 声 + 英語字幕）。
 
 声と画面を別に録るので、打ちながら話す必要はない。待ち時間は切ってよく、終わった画面を止めておくのもよい。**速度は変えない。合成音声は使わない。**
 
@@ -25,13 +37,13 @@ ETHGlobal Tokyo の提出動画と同じ作り方にする。
 
 ## 第 5 稿: 全体
 
-場面は 11。画面の録画は次の 7 本と、カード 3 枚（F2・F9・F10。描き出し済みで `cards/` にある）。
+場面は 11。画面の録画は次の 7 本と、カード 4 枚（F1・F2・F9・F10。描き出し済みで `cards/` にある）。下の表の場面の番号は第 6 稿のもの。
 
 | 録画 | 場面 | 何を映すか | 場所 | 支払い |
 |---|---|---|---|---|
-| H1 | S1 | 記録済みの hire。雇われた worker のカードと、呼び出さない worker のカード（同じ答え、6 件中 6 件と 6 件中 0 件） | `https://demo.subethalabs.com/hire/155cf60c4d34e70a4af7dfa7` | なし |
-| M（前半） | E1・E2・D1・D2 | 左に Claude Code、右に `poc serve`。名前の解決 → 「予算と条件」（mandate）→ 雇う → Claude Code を閉じる → 右の端末だけが動き続ける | この Mac | **あり**（下の範囲） |
-| M（後半） | E3 | Claude Code を開き直す → 結果 → 監査 | この Mac | なし |
+| H1 | S2 | 記録済みの hire。雇われた worker の答えのカードと、その写しのカード（同じ文面、有料の呼び出しなし。6 件中 6 件と 6 件中 0 件） | `https://demo.subethalabs.com/hire/155cf60c4d34e70a4af7dfa7` | なし |
+| M（前半） | E1・D1・D2 | 左に Claude Code、右に `poc serve`。名前の解決 → 予算と、許可する API → 雇う → Claude Code を閉じる → 右の端末だけが動き続ける | この Mac | **あり**（下の範囲） |
+| M（後半） | E3 と、E4 の 1 文目 | Claude Code を開き直す → 結果（署名の確認の行を含む）→ 監査 | この Mac | なし |
 | N1 | E4 | 終わった hire のページの「Check the signatures yourself」（署名を確かめる行と、ENS を読む 1 行） | `https://demo.subethalabs.com/hire/39ca7ae45f03e9a002da51f1` | なし |
 | N2 | E4 | 端末で `cast wallet verify` を 1 行（署名を、記録されたアドレスと照らし合わせる） | この Mac | なし |
 | P | S11 | `/hire` で名前を入力して Resolve（**Hire は押さない**） | `https://demo.subethalabs.com/hire` | なし |
@@ -40,7 +52,7 @@ ETHGlobal Tokyo の提出動画と同じ作り方にする。
 
 録画 M は、台本の撮影表の clip C（Claude Code、前半と後半）と clip D（`poc serve` の端末）を、1 本の画面収録で撮ったもの。
 
-言葉の対応（原稿の訳と同じ）: requester = 依頼元、sub-worker = 下の worker、mandate = 「予算と条件」、hire = 雇う。
+言葉の対応（原稿の訳と同じ）: requester = 依頼元、sub-worker = 下の worker、hire = 雇う、witness = 立会人。第 6 稿の声では mandate という語を使わない（「予算」と「許可した API」と言う）。画面には道具の名前 `create_mandate` が出るが、それでよい。
 
 ### 支払いの範囲（支払いのあるテイクの前に、毎回 REHEARSAL.md に書く）
 
@@ -167,7 +179,7 @@ Use the subetha-requester tools. Call resolve_worker with name "research.subetha
 
 リハーサルと本番の間、テイクとテイクの間は **3 分あける**（立会人の Router は、同じ呼び出し元からの見積もりを 1 分に 3 回まで、zkTLS のセッションを同時に 2 つまでしか受けない。公開の `/hire` と共用）。
 
-## 第 5 稿 3. 録画 M: この Mac の 2 つの端末（E1・E2・D1・D2・E3）
+## 第 5 稿 3. 録画 M: この Mac の 2 つの端末（第 6 稿の E1・D1・D2・E3）
 
 1 本の録画（画面全体）で、前半と後半を続けて撮る。全体で 2〜3 分。待ちは編集で切る（速度は変えない）。
 
@@ -227,10 +239,11 @@ Use the subetha-requester tools. Call resolve_worker with name "research.subetha
 8. 次のプロンプトを貼り付けて送る。
 
    ```text
-   I am back. For the task you started: call task_status with waitSeconds 50 until its state is done or failed. Then call get_result and audit_task. Report in at most eight short lines, from the requester's record only:
+   I am back. For the task you started: call task_status with waitSeconds 50 until its state is done or failed. Then call get_result and audit_task. Report in at most ten short lines, from the requester's record only:
    - the state and how it ended;
    - the whole hire, read from delegated.tree and delegated.children (the top-level "spent" and "summary" count only the hired worker's own calls): how many calls were reserved, how many are verified, which worker made each (by ENS name), and what was used against each budget in test USDC;
-   - how many quotes were submitted and how many matched;
+   - how many quotes were submitted and how many matched, with the quoted values;
+   - for the worker and for the sub-worker: whether the acceptance and the answer signatures are valid;
    - the number of disagreements from audit_task.
    Then one sentence on what this record does not establish. Do not print the worker's answer in full, any file path, or reportFileAbsolute.
    ```
@@ -269,7 +282,7 @@ Agent がつまずいても、`poc serve` が動いていれば、左の端末�
 
 これらの行は `~/poc-video/data` と打つので、打った行そのものにはホームのパスは出ない（`~` のまま表示される）。この 4 行はまだ一度も実行していない（リハーサル 1 では使わなかった）。次のリハーサルで確かめる。
 
-この予備の画で撮った場合、E1・E2 の「私の Agent が…」という行は画面と合わなくなる。そのテイクは使わず、Agent でやり直すのが原則。予備の画を使うのは、E3 の一部（監査の 1 行）を差し替えるときだけにする。
+この予備の画で撮った場合、E1 の「私の Agent が…」という行は画面と合わなくなる。そのテイクは使わず、Agent でやり直すのが原則。予備の画を使うのは、E3 の一部（監査の 1 行）を差し替えるときだけにする。
 
 `hire` が `failed` で終わったとき、`over_ceiling`・`rate_limited`・`private_capacity` が出たとき: 画面をそのまま残して Claude に見せる。上限や設定をその場で変えない。3 分待ってから次のテイク。支払い済みの呼び出しは戻らない。
 
@@ -309,11 +322,15 @@ npm install -g @subetha/proof-of-call
 
 ブラウザは 1920×1080、タブは 1 つ、ブックマークバーなし。どれも支払いは起きない。
 
-### 録画 H1: 同じ答えの 2 枚（S1、約 20 秒）
+### 録画 H1: worker の答えと、その写し（第 6 稿の S2、約 20 秒）
+
+第 6 稿では、この画は 2 番目の場面で、「worker の答えと、有料の呼び出しが裏に無いその写し」として出る。**右（下）のカードは、2 つ目の worker が仕事をしたものではない。** このデモのサービスが、雇われた worker の答えをそのまま写して、呼び出しの記録なしで確かめたもの。原稿もそう言っている（「two workers」とは言わない）。
+
+組み立てのときに、説明を 2 つ載せる。画面の上に `Same words. Only one has a paid call behind it.`、写しのカードの上に `A copy made by this demo: same words, no paid call`。そのため、**ページの一番上の 80 px ほどには大事な文字を置かない**（少し下げた位置から撮る）。
 
 1. `https://demo.subethalabs.com/hire/155cf60c4d34e70a4af7dfa7` を開く。
 2. 雇われた worker のカード（答えと、引用 6 件中 6 件が一致）を 6 秒。
-3. ゆっくり下へ。呼び出さない worker のカード（同じ答え、6 件中 0 件、支払いなし）を 8 秒映して止める。
+3. ゆっくり下へ。写しのカード（同じ文面、6 件中 0 件、支払いなし）を 8 秒映して止める。**カードに付いているページ自身の説明（`Local labelled no-call worker (no ENS name, no signature, run by this service): it hands in the hired worker's answer and claims word for word, without asking for any paid call.`）が読める大きさで入るようにする。**
 4. **その下の「disclosures」の節まで下げない**（動画で言わない言葉の否定形が並んでいる）。入ってしまったら、組み立てで切る。
 
 ### 録画 N1: 署名の確認の欄（E4、約 10 秒）
@@ -351,32 +368,35 @@ npm install -g @subetha/proof-of-call
 
 ## 第 5 稿 7. 声の録音と組み立て
 
-声の録り方は、後半の「旧 3. 声の録音」と同じ（場面の間は 2 秒黙る。場面の中では 1 秒以上黙らない。言い間違えたら 2 秒黙って、その場面の最初から）。読むのは [NARRATION-v5.md](NARRATION-v5.md) の英語の行。
+声の録り方は、後半の「旧 3. 声の録音」と同じ（場面の間は 2 秒黙る。場面の中では 1 秒以上黙らない。言い間違えたら 2 秒黙って、その場面の最初から）。読むのは [NARRATION-v6.md](NARRATION-v6.md) の英語の行。
 
-- E3 の「one paid call」「Every quoted value matches」「zero disagreements」は、リハーサル 1 で確かめた値。**使うテイクの画面と違ったら、読む前に原稿を直す**（Claude に伝える）。「Every quoted value matches」は引用された値についての文で、答え全体についての文ではない（リハーサル 1 でも、答えの 1 文は確かめられていない、と Agent が報告した）。言い換えて広げない。
-- E4 は「this public signature」と読む。映すのは公開のページの hire で、Mac で行った hire ではない。この場面で言うのは「記録されている署名用のアドレスと照らし合わせる」までで、「ENS 名とのつながりをこのコマンドが証明する」とは言わない。
-- S9 の「in this demo, I run every party」は省かない（立会人、2 つの worker、依頼元のどれも SubEtha が動かしている、という開示）。
-- `poc serve` は「ポック・サーブ」と読む。`research.subetha-agents.eth` は行に書いてあるとおり「research dot subetha-agents dot eth」。
-- 全体で 3 分 45 秒前後が目安。3 分 55 秒を超えそうなら、台本の「cut in this order」の順に減らす。
+- 最初の 3 場面（S1・S2・S3）は、この動画が何の話かを決める。急がず、文と文の間を短く切って読む。S1 の最後の「Did it?」の前に一拍おく。
+- **登場するものの呼び名は 1 つずつ。言い換えない。** my agent（Claude Code）、the requester（依頼元。自分のマシンで動くプログラム）、the worker、the sub-worker（下の worker）、SubEtha's witness（SubEtha の立会人）。原稿に無い言い方（your side、helper、my software など）を足さない。`poc serve`、zkTLS、mandate は読まない（画面には出てよい）。worker の名前（research.subetha-agents.eth）も読まない。
+- S2 は「a worker's answer, and a copy of it」と読む。「two workers」と言い換えない。
+- S3 の「The worker never calls the API itself. It asks.」ははっきり区切って読む。ここで「worker は呼ばない、頼むだけ」が伝わらないと、後の場面が分からなくなる。
+- E3 の「One paid call, requested by the sub-worker」「Both prices in the answer appear in that response」は、リハーサル 1 で確かめた値。**使うテイクの画面と違ったら、読む前に原稿を直す**（Claude に伝える）。特に「Both prices」は、worker の答えに入った値の数と種類で変わる。これは「答えにある 2 つの価格が応答の中にある」という文で、答え全体が正しいという文ではない。言い換えて広げない。監査の結果（食い違い 0 件）は読まないが、**Agent のまとめの中に映ったままにする**（その行が見える位置で止める）。
+- E4 の 2 文目（You can check a public signature with one command）で映すのは公開のページの hire で、Mac で行った hire ではない。
+- S9 の「it sees the request and the response in plain text」「in this demo, I run every party」「It does not judge whether the answer is right」は省かない。
+- 原稿は 408 語で、全体で約 3 分 49 秒が目安。余裕は少ない。3 分 55 秒を超えそうなら、台本の「Cut order if the read runs long」の順に減らす。S2・S3 と、S9 の上の 3 つの文は削らない。
 
 録画は `demo/video/takes/screen/` に `h1.mov`・`mac.mov`・`n1.mov`・`n2.mov`・`p.mov`・`f.mov`・`t.mov` の名前で置く。声を切り分け、`timeline.json` を書いて、まとめる。**どちらのコマンドにも原稿のファイル名を付ける。**
 
 ```sh
-VIDEO_NARRATION=NARRATION-v5.md uv run --no-project --with pillow python demo/video/build.py split demo/video/takes/<声のファイル>
+VIDEO_NARRATION=NARRATION-v6.md uv run --no-project --with pillow python demo/video/build.py split demo/video/takes/<声のファイル>
 ```
 
 ```sh
-VIDEO_NARRATION=NARRATION-v5.md uv run --no-project --with pillow python demo/video/build.py build
+VIDEO_NARRATION=NARRATION-v6.md uv run --no-project --with pillow python demo/video/build.py build
 ```
 
 `demo/video/takes/timeline.json` の形（秒数は録画を見て決める。Claude に頼める）:
 
 ```json
 {"scenes": [
-  {"id": "S1", "clip": "screen/h1.mov", "in": 0, "out": 0},
-  {"id": "S2", "card": "F2"},
+  {"id": "S1", "card": "F1"},
+  {"id": "S2", "clip": "screen/h1.mov", "in": 0, "out": 0},
+  {"id": "S3", "card": "F2"},
   {"id": "E1", "clip": "screen/mac.mov", "in": 0, "out": 0},
-  {"id": "E2", "clip": "screen/mac.mov", "in": 0, "out": 0},
   {"id": "D1", "clip": "screen/mac.mov", "in": 0, "out": 0},
   {"id": "D2", "clip": "screen/mac.mov", "in": 0, "out": 0},
   {"id": "E3", "clip": "screen/mac.mov", "in": 0, "out": 0},
@@ -387,17 +407,18 @@ VIDEO_NARRATION=NARRATION-v5.md uv run --no-project --with pillow python demo/vi
 ]}
 ```
 
-`build.py` は 1 場面に 1 つの画しか置けない。E4（N1 → N2）と S11（P → F → T）は 2〜3 本をつなぐので、先に 1 本にまとめたファイルを作ってから指定する（Claude に頼める。速度は変えない）。
+`build.py` は 1 場面に 1 つの画しか置けない。E4（M 後半のまとめの、署名の行が見えている止め画 → N1 → N2）と S11（P → F → T）は 2〜3 本をつなぐので、先に 1 本にまとめたファイルを作ってから指定する（Claude に頼める。速度は変えない）。S2 の H1 に 1 行の説明を載せるのも、同じくこの前に行う（`build.py` には説明を載せる機能が無い）。
 
-カードを直したときの描き出し（3 枚だけ）:
+カードを直したときの描き出し（4 枚だけ）:
 
 ```sh
-uv run --no-project --with playwright python demo/video/render-cards.py F2 F9 F10
+uv run --no-project --with playwright python demo/video/render-cards.py F1 F2 F9 F10
 ```
 
 ## 第 5 稿 8. 録画ごとの確認
 
-- [ ] **H1**: 2 枚のカードの答えが同じ文面だと読める。6 件中 6 件と 6 件中 0 件が映っている。disclosures の節が入っていない。
+- [ ] **カード**: F1（困りごと）・F2（約束の 1 行）・F9・F10 が `cards/` にあり、文面が台本の「On-screen text」と合っている。
+- [ ] **H1**: 上の 80 px ほどに大事な文字が無い（説明の 1 行を載せる場所）。2 枚のカードの答えが同じ文面だと読める。写しのカードの、ページ自身の説明（Local labelled no-call worker …）が読める。6 件中 6 件と 6 件中 0 件が映っている。disclosures の節が入っていない。
 - [ ] **M 前半**: 支払いの範囲を先に書いた。`resolve_worker` の 4 行、mandate の 1 行（API 1 つ、2 回、0.03）、task id が映っている。`hire_worker` の後すぐに Claude Code を閉じ、その後も右の端末に行が出続けている。
 - [ ] **M 前半（右の端末）**: 最初の行（ソケットのパス）が映っていない。`bound`・`disclosure` の 5 行（0.1.2 の文面）・`call 1 execution started`・`call 1 VERIFIED`・`ended (answered)` が、流れて消えずに読める。
 - [ ] **M 後半**: `claude --continue` で同じ会話に戻った。まとめに、呼び出しの数・誰が呼んだか・検証の結果・引用の一致・監査の食い違いの数がある。絶対パスが無い。道具の結果を展開していない。
@@ -407,10 +428,10 @@ uv run --no-project --with playwright python demo/video/render-cards.py F2 F9 F1
 - [ ] **P**: 名前を打つところと Resolve の結果が映っている。Hire を押していない。
 - [ ] **F**: VERIFIED のバッジ、全体の 1 行、予算の木が映っている。disclosures の節が入っていない。
 - [ ] **T**: `npm install -g @subetha/proof-of-call` が読める。パスが出ていない。
-- [ ] **数字**: 原稿で言う数字（呼び出し 1 回、引用がすべて一致、食い違い 0）が、使うテイクの画面と合っている。違うなら原稿を直す。
+- [ ] **数字**: 原稿で言う数字（呼び出し 1 回、答えの 2 つの価格がどちらも応答にある）が、使うテイクの画面と合っている。違うなら原稿を直す。監査の食い違い 0 は読まないが、画面に映っている。
 - [ ] **全部**: 鍵・トークン・環境変数・`/Users/`・通知・ほかのタブが映っていない。
 
-提出の前の確認は、後半の「旧 6. 提出の前の確認」のうち、長さ・解像度・字幕・映してはいけないもの・`docs/SUBMISSION.md` との一致の項目を使う。初見の人への確認（後半の「録画の前に: 初見の人への確認」）は第 5 稿でも行う。見せるのは S1 の画面と、録画 F の VERIFIED のバッジ。
+提出の前の確認は、後半の「旧 6. 提出の前の確認」のうち、長さ・解像度・字幕・映してはいけないもの・`docs/SUBMISSION.md` との一致の項目を使う。初見の人への確認（後半の「録画の前に: 初見の人への確認」）は第 6 稿でも行う。2 つ聞く。(1) 最初の 3 場面（カード F1、録画 H1、カード F2）を**音なしで**見せて、「これは何のための道具ですか」と聞く。「雇った Agent が本当に有料 API を呼んだかを、自分の記録で確かめるもの」という趣旨なら合格。(2) 録画 F の VERIFIED のバッジを見せて、「この印は何を保証していますか」と聞く（合否の基準は後半の節と同じ）。
 
 ---
 

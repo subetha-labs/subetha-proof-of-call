@@ -5,7 +5,7 @@
 <title>SubEtha Proof of Call — video cards</title>
 <!--
   The full-screen cards of the demo video, 1920x1080 each. Open in a browser and press the left/right keys,
-  or render them to PNG with demo/video/render-cards.py. The fifth draft uses F2, F9 and F10 (at the end).
+  or render them to PNG with demo/video/render-cards.py. The sixth draft uses F1, F2, F9 and F10 (at the end).
   The font and the wordmark are read from demo/video/.assets/ (not tracked); without them the cards fall back to
   the system sans-serif and a text wordmark.
 -->
@@ -178,16 +178,33 @@ h1 em { font-style: normal; color: #0b765e; }
 
 <!-- The three cards of the fifth draft (demo/VIDEO-SCRIPT-v5.draft.md): scenes S2, S9 and S10 use F2, F9 and F10. -->
 
+<!-- Sixth draft (demo/VIDEO-SCRIPT-v6.draft.md): F1 is the problem (scene S1), F2 the promise (scene S3). Both must read without sound. -->
+<section class="slide fifth" id="F1">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">The problem</span></div>
+  <div class="kicker">When an agent hires an agent</div>
+  <h1>It says it used the paid API.<br><em>Did it?</em></h1>
+  <div class="flow">
+    <div class="node"><span class="label">You and your agent</span><strong>A task, and a budget</strong><p>for a paid API<br>the job needs</p></div>
+    <div class="arrow">→</div>
+    <div class="node"><span class="label">The worker you hired</span><strong>“Done. I used the API.”</strong><p>an answer,<br>and nothing else</p></div>
+    <div class="gap">?</div>
+    <div class="node"><span class="label">The paid API</span><strong>Was it really called?</strong><p>or did the answer<br>come from memory?</p></div>
+  </div>
+  <div class="foot"><span>From the answer alone, you cannot tell</span><span>ETHGlobal Agentic Markets</span></div>
+</section>
+
 <section class="slide fifth" id="F2">
   <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">ETHGlobal Agentic Markets</span></div>
   <div class="kicker">SubEtha Proof of Call</div>
-  <h1>Hire an agent by its ENS name.<br><em>Keep your own record.</em></h1>
+  <h1>Hire an agent.<br><em>Keep your own record of its calls.</em></h1>
   <div class="flow">
-    <div class="node"><span class="label">1 · ENS name</span><strong>Find the worker</strong><p>where to connect,<br>which address must sign</p></div>
+    <div class="node"><span class="label">The worker</span><strong>Asks</strong><p>it never calls<br>the API itself</p></div>
     <div class="arrow">→</div>
-    <div class="node"><span class="label">2 · Mandate</span><strong>Set the terms</strong><p>a budget, and the paid APIs<br>the worker may use</p></div>
+    <div class="node"><span class="label">The requester</span><strong>Pays</strong><p>a program on<br>your own machine</p></div>
     <div class="arrow">→</div>
-    <div class="node green"><span class="label">3 · Your own record</span><strong>Check what happened</strong><p>which calls you paid for,<br>which really happened</p></div>
+    <div class="node"><span class="label">SubEtha's witness</span><strong>Makes the call, and proves it</strong><p>what was sent,<br>what was received</p></div>
+    <div class="arrow">→</div>
+    <div class="node green"><span class="label">The record</span><strong>Is yours</strong><p>not the worker's word</p></div>
   </div>
   <div class="foot"><span>Testnets only: Base Sepolia test USDC, ENS on Sepolia</span><span>Receipts for paid API calls.</span></div>
 </section>
@@ -217,13 +234,13 @@ h1 em { font-style: normal; color: #0b765e; }
   <div class="cols">
     <div class="col tight"><span class="label">Existed before</span>
       <h2>The SubEtha Router</h2><p>payments for agents<br>over x402 and MPP</p>
-      <h2>Its zkTLS private purchase</h2><p>with the Router's<br>zkTLS Verifier</p>
+      <h2>Its proof method (zkTLS)</h2><p>the Router's private purchase<br>and its zkTLS Verifier</p>
     </div>
     <div class="col new tight wide"><span class="label">Built during the event</span>
       <div class="grid2">
-        <div><h2>Mandate, record and audit</h2><p>terms checked before every payment;<br>records audited afterwards</p></div>
-        <div><h2>The public witness</h2><p><span class="mono">witness.subethalabs.com</span></p></div>
-        <div><h2>ENS-named workers</h2><p><span class="mono">research.subetha-agents.eth</span></p></div>
+        <div><h2>The requester</h2><p>budget checked before every payment;<br>its record audited afterwards</p></div>
+        <div><h2>The witness server</h2><p>built on the Router and its proof method<br><span class="mono">witness.subethalabs.com</span></p></div>
+        <div><h2>Workers found by ENS</h2><p><span class="mono">research.subetha-agents.eth</span></p></div>
         <div><h2>Sub-workers</h2><p>through <span class="mono">poc serve</span>, on your machine</p></div>
         <div><h2>The <span class="mono">/hire</span> page</h2><p><span class="mono">demo.subethalabs.com/hire</span></p></div>
         <div><h2>The toolkit on npm</h2><p><span class="mono">@subetha/proof-of-call</span></p></div>

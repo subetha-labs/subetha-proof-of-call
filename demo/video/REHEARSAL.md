@@ -176,6 +176,37 @@ If the hired worker also makes a call of its own (2 paid calls, 0.022 test USDC)
 calls, one by the sub-worker" and the take is still inside the scope. If the worker does not ask for a sub-worker
 at all, D2 and E3 do not hold: stop and report; do not record.
 
+## Sixth draft: what the rehearsal results cover
+
+The sixth draft ([../VIDEO-SCRIPT-v6.draft.md](../VIDEO-SCRIPT-v6.draft.md), lines in
+[NARRATION-v6.md](NARRATION-v6.md)) uses the same clips, prompts and commands as the fifth. Only the order of the
+story and the spoken lines changed, so "Fifth draft rehearsal 1" (at the end of this file) stays valid. No new take
+was run for the sixth draft.
+
+Scene ids: the fifth draft's S1 (the contrast pair) is now S2; its S2 (the product card) is now S3; its E1 and E2
+are one scene, E1; S1 is new (a card). D1, D2, E3, E4, S9, S10, S11 keep their ids.
+
+| Sixth-draft line | Scene | What rehearsal 1 showed | Status |
+|---|---|---|---|
+| "sets a budget, allows one paid API for ETH prices, and hires the worker" | E1 | mandate "eth-snapshot only, up to 0.012 test USDC per call, 0.03 test USDC in total, 2 calls"; `hire_worker` accepted, task id shown | holds (the amounts are on screen, not spoken) |
+| "The name says where to connect, and which key must sign the answer" | E1 | `resolve_worker`: endpoint and signing address `0x3b20…9Bb3` at one block; acceptance and answer validly signed | holds |
+| "The job keeps going, because the requester is still running on my Mac … it signs my payments" | D1 | 32 s of the hire ran after Claude Code had exited; the call was paid with the laptop's test key | holds |
+| "asks for a second worker, a simple script, by its ENS name, to fetch the prices … gives the sub-worker part of the budget, and pays for its call" | D2 | `hire seq 1: child c-… bound`, `ended (answered)`; 0.011 used of the sub-worker's 0.012, inside the hire's 0.03 | holds |
+| "One paid call, requested by the sub-worker" | E3 | 1 call reserved in the whole hire, as call 1 of the sub-worker's task; none by `research` | holds |
+| "The witness proved it, and the requester checked the proof" | E3 | `call 1 VERIFIED` in the requester program's log; the agent reports the call verified | holds |
+| "Both prices in the answer appear in that response" | E3 | 2 values submitted, 2 matched: mark price 1396.6 and previous day price 1599.3; one sentence of the answer (the worker's own conclusion) not checked | holds for this rehearsal; **slot: "both" and "prices" depend on the worker's answer in the take and are compared with it** |
+| (on screen only, no longer spoken) the audit | E3 | `audit_task`: 0 disagreements | holds; the line stays in the agent's summary on screen |
+| "Each worker signs its answer, and the requester checks the signature against the worker's ENS record" | E4 | acceptance and answer validly signed by `research.subetha-agents.eth` (agent's report); the sub-worker's signatures were not listed in the report of rehearsal 1 | holds from the code and the worker's part; **have the agent show the sub-worker's signature checks in the next rehearsal** |
+| `cast wallet verify` output | E4 | not run | still the one open slot |
+
+The lines above are those of the third revision of the sixth draft (one name per actor; no "zkTLS", "quote",
+"audit" or "disagreements" in speech). S2 no longer speaks of two workers: the public page's second card is a copy of
+the hired worker's answer made by the service, with no paid call behind it; no rehearsal is involved in that scene.
+
+Not covered by any rehearsal, as before: the interactive Claude Code screen, clips N2 and T, the `jq` fallback
+lines, toolkit 0.1.2. New for the sixth draft and not yet checked: the caption laid over clip H1 in S2, and the
+sound-off reading of S1–S3 by someone who does not know the project.
+
 ## Not rehearsed yet
 
 - Of the fifth draft (see "Fifth draft rehearsal 1" below for what was run): the interactive Claude Code screen,

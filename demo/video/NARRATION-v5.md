@@ -1,3 +1,5 @@
+**Superseded by the sixth draft, [NARRATION-v6.md](NARRATION-v6.md) (2026-12-05). Kept for comparison; do not record from this file.**
+
 # Narration, fifth draft — the lines to read
 
 The lines of [../VIDEO-SCRIPT-v5.draft.md](../VIDEO-SCRIPT-v5.draft.md), one scene per block, each with a Japanese

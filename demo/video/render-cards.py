@@ -1,7 +1,7 @@
 """Render the video cards (demo/video/cards.html) to 1920x1080 PNG files in demo/video/cards/.
 
     uv run --no-project --with playwright python demo/video/render-cards.py
-    uv run --no-project --with playwright python demo/video/render-cards.py F2 F9 F10    # only these cards
+    uv run --no-project --with playwright python demo/video/render-cards.py F1 F2 F9 F10    # only these cards
 
 Before the first run, put the font and the wordmark in demo/video/.assets/ (not tracked):
     dm-sans.ttf                   DM Sans (SIL Open Font License)
@@ -17,8 +17,8 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE / "cards"
 OUT.mkdir(exist_ok=True)
 
-# F2, F9 and F10 are the cards of the fifth draft (demo/VIDEO-SCRIPT-v5.draft.md).
-ALL = ["C1", "C2", "C3", "C4", "C5", "M2", "M3", "M4", "M5", "S10", "F2", "F9", "F10"]
+# F1, F2, F9 and F10 are the cards of the sixth draft (demo/VIDEO-SCRIPT-v6.draft.md).
+ALL = ["C1", "C2", "C3", "C4", "C5", "M2", "M3", "M4", "M5", "S10", "F1", "F2", "F9", "F10"]
 CARDS = sys.argv[1:] or ALL
 unknown = [card for card in CARDS if card not in ALL]
 if unknown:
