@@ -57,6 +57,13 @@ calls verified, 5 of 5 quoted values matched, audit with 0 disagreements, about 
 `/hire`: each paid call verified, 6 of 6 and 3 of 3 quoted values matched, about 35 seconds each; the labelled no-call
 worker handing in the same answer matched 0 of 6 and 0 of 3.
 
+Which worker is an AI agent: `research.subetha-agents.eth` is an LLM agent (Anthropic Claude through the API; on the
+public demo since 2026-12-05 00:42 UTC, and in the plain hires recorded on 2026-12-04). The sub-worker
+`worker-01.subetha-agents.eth` is a deterministic script with no model. In the nested hires recorded before
+2026-12-05 00:42 UTC, `research` also ran a deterministic program (it asks for the sub-hire), so no model was involved
+in them. All of this is the operator's statement: a requester cannot check which program runs behind a worker's
+endpoint, and `/hire` labels it that way on each hire.
+
 Anyone can check a hire without trusting the page: each hire publishes the exact texts the worker signed with the
 signatures (a `cast wallet verify` line recovers the signer), and the ENS records can be read through the Universal
 Resolver with one `cast` line. The page lists the agents found on chain under `subetha-agents.eth` (from the ENSv2
@@ -98,8 +105,10 @@ It does not prove:
   path are trusted; this is not a portable or trustless proof;
 - **who runs the agent**: not a person or organization, not who owns the name, not who ran the TLS session;
 - **that the answer is right**: an unmatched sentence is not checked, and a real value can sit in a false sentence;
-- **independent parties**: SubEtha runs the witness, the names and the demo worker, and on `/hire` the sponsored
+- **independent parties**: SubEtha runs the witness, the names and the demo workers, and on `/hire` the sponsored
   requester;
+- **what runs behind a worker's name**: that a worker is an LLM agent or a script is the operator's statement, not
+  something the requester checks;
 - **refunds or exactly-once**: a paid call can end without a proof and is not refunded; one session per purchase is
   SubEtha's operational promise;
 - **a standard**: the hire protocol (`subetha-hire/1`) is this project's own; ENSIP-26 only says where the agent is.
@@ -195,10 +204,13 @@ must sign the acceptance and the answer; it does not establish the operator's id
   `https://demo.subethalabs.com/hire`, `agent-context` = "SubEtha sub-worker agent. Hired by other agents through
   SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1".
   Links: [ENS app](https://sepolia.app.ens.domains/worker-01.subetha-agents.eth),
-  [address on Etherscan](https://sepolia.etherscan.io/address/0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609). Its
-  transaction hashes are not listed here; the records can be read from chain with the `cast` and viem one-liners
-  that <https://demo.subethalabs.com/hire> prints for each name in its on-chain directory, and both recorded nested
-  hires show the address it resolved to (`evidence/delegated-d-real-20261204T214337Z.md`,
+  [address on Etherscan](https://sepolia.etherscan.io/address/0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609).
+  Transactions: [subname](https://sepolia.etherscan.io/tx/0x63319d61bc3fb9c4c6219d90afa2dce771bed3774588b63556829eddd3f5aee0),
+  [records](https://sepolia.etherscan.io/tx/0x0396ddfac0f0a4c870168db65f5a65eac5a86f8ac195fa92a912a65b226d1b73);
+  the full record, with the resolution check, is in `specs/ens-registration.md` (section
+  "worker-01.subetha-agents.eth (the sub-worker)"). The records can also be read from chain with the `cast` and viem
+  one-liners that <https://demo.subethalabs.com/hire> prints for each name in its on-chain directory, and both
+  recorded nested hires show the address it resolved to (`evidence/delegated-d-real-20261204T214337Z.md`,
   `evidence/witness-hire-nested-20261205T0019Z.md`).
 
 **Records used** (on `research.subetha-agents.eth`):
@@ -247,7 +259,9 @@ Recorded remote hire with the toolkit: `evidence/witness-t7-20261204T174746Z.md`
   in `/llms.txt`). Direct `text()` / `addr()` calls on the ENSv2 `PermissionedResolver` revert: it keys records by
   the DNS-encoded name and answers only through `resolve()` (ENSIP-10).
 - **Signatures can be checked independently**: each hire publishes the exact acceptance and answer texts, the raw
-  signatures and the resolved address, with `cast wallet verify` and viem one-liners.
+  signatures and the resolved address, with `cast wallet verify` and viem one-liners (for each sub-worker of a nested
+  hire too). What stays the requester's word on a public hire page: each call's verified verdict and the quote
+  matches, because the response body and the proof bundle are not published.
 - **Limits**: see [What this does and does not prove](#what-this-does-and-does-not-prove); for ENS in short, the
   signature says only that the key the name resolved to when hired signed, not who owns the name or runs the agent.
 

@@ -3,9 +3,10 @@
  * and `/api` (the same facts as JSON). Both are generated from the configuration, so they never name an API or a
  * limit the service does not have.
  */
-import { FEE_NOTE, RELAYER_NOTE } from "../../agents/requester/src/report.js";
+import { FEE_NOTE, formatUnits6, RELAYER_NOTE } from "../../agents/requester/src/report.js";
 import { NON_CLAIMS } from "../../packages/protocol/src/index.js";
 import { rateLimitsOf, type LiveConfig } from "./config.js";
+import { SEPOLIA_RPC_CHECK } from "./hire-directory.js";
 import { paidRunTakes } from "./model.js";
 
 /** The parties' public addresses of this deployment, as lines of text (only what is known is listed). */
@@ -94,21 +95,36 @@ Nested hires start with: ${nested.rootNames.join(", ")}.
 
 In /api/hire/<id> of a nested hire:
   "mode": "nested"
+  "hire.summary.wholeHire"        READ THIS FIRST for "how many calls were paid and verified": the whole hire
+                                  (reservedCalls, paidCalls, verifiedCalls, committedAtomic, committedTestUsdc),
+                                  the worker's own calls plus its sub-workers'. In a plain hire it is null: the
+                                  summary itself is then the whole hire.
   "hire.calls"                    the hired worker's OWN calls. It may make none: its sub-worker makes them.
-  "hire.summary.tree"             the whole hire: reservedCalls, paidCalls, verifiedCalls, committedAtomic over
-                                  the worker's own calls ("own") plus its sub-workers' ("subWorkers"), from the
-                                  requester's own records. Read this for "how many calls were paid and verified".
+                                  "hire.summary.reservedCalls" / "paidCalls" / "verifiedCalls" count only these,
+                                  so they can be 0 beside a VERIFIED badge.
+  "hire.summary.tree"             the same totals as wholeHire with their parts: the worker's own calls ("own"),
+                                  its sub-workers' ("subWorkers"), and "complete" (whether the requester's
+                                  records were all read and agree). While the hire is still running it carries
+                                  "inProgress": true and its totals are provisional.
   "delegated.tree.nodes[]"        the budget tree: per node (role root or sub_worker) the caps and what was used.
   "delegated.children[]"          each sub-worker: ensName, its ENS snapshot ("worker", "snapshot"), "calls"
                                   (policy / paid / witnessed / verified, as for "hire.calls"), its answer and
-                                  claims (untrusted text), "summary", "budget", "attribution".
+                                  claims (untrusted text), "summary", "budget", "attribution", and
+                                  "worker.operatorNote" when the operator declared what runs behind it.
   "delegated.children[].signedTexts"   the exact texts the sub-worker signed (acceptance, answer), the
                                   signatures and its expected signer: check them as below, with that signer.
+                                  "independentCheck.subWorkers[]" has the cast lines filled in for each
+                                  sub-worker (by its index in delegated.children) and the ENS one-liners for
+                                  its name. For the first sub-worker, after the curl line below:
+    cast wallet verify --address "$(jq -r '.delegated.children[0].signedTexts.signer' hire.json)" "$(jq -r '.delegated.children[0].signedTexts.acceptance.text' hire.json)" "$(jq -r '.delegated.children[0].signedTexts.acceptance.signature' hire.json)"
+    cast wallet verify --address "$(jq -r '.delegated.children[0].signedTexts.signer' hire.json)" "$(jq -r '.delegated.children[0].signedTexts.answer.text' hire.json)" "$(jq -r '.delegated.children[0].signedTexts.answer.signature' hire.json)"
   "delegated.refusedHires[]"      hire requests of the worker that the requester refused, with a reason code.
   "delegated.citedSubWorkerCalls" how many of the worker's claims cite a sub-worker's call, and how many matched.
   "contrast"                      kind "none": a nested hire runs no no-call contrast.
 A sub-worker's signed answer is attribution, not verification: only calls the requester paid for and verified
-itself back a claim. In /api/hires a nested hire has "nested": true and "result.tree" (the whole hire).
+itself back a claim. In /api/hires a nested hire has "nested": true; its "result.reservedCalls", "result.paidCalls"
+and "result.verifiedCalls" count the whole hire (the same figures are under "result.tree"), and "result.own" has
+the hired worker's own calls.
 `;
 }
 
@@ -121,7 +137,7 @@ every paid call executed and witnessed by SubEtha's witness. You need no wallet.
 
   curl -s ${origin}/api/hire
       names (default ${hire.defaultName}), the sponsor allowlist, the paid APIs of the witness catalogue (ids),
-      the fixed caps (at most ${hire.maxApis} APIs, ${hire.maxCalls} paid calls, ${hire.totalMaxAtomic} smallest units of test USDC per hire), and the disclosures
+      the fixed caps (at most ${hire.maxApis} APIs, ${hire.maxCalls} paid calls, ${hire.totalMaxAtomic} smallest units${formatUnits6(hire.totalMaxAtomic) === undefined ? "" : ` = ${formatUnits6(hire.totalMaxAtomic)}`} test USDC per hire), and the disclosures
   curl -s -X POST ${origin}/api/hire/resolve -H 'content-type: application/json' -d '{"name":"${hire.defaultName}"}'
       the ENS records read now at one pinned block (address, agent-context, agent-endpoint[mcp], agent-endpoint[web],
       block number and hash), explorer links, and whether the name is sponsored. Any name can be looked up; the
@@ -139,21 +155,31 @@ every paid call executed and witnessed by SubEtha's witness. You need no wallet.
       handed over: the normal value for a paid call, not an unfinished state; see routerPurchaseOutcomeMeaning).
       "hire.answer": the worker's text (untrusted) and whether its signature is by the address record.
       "hire.claims": each quote matched or not. "hire.spending": from the requester's own ledger.
-      "verification" (finished hires; "result.badge" / "result.allCallsVerified" in /api/hires): "badge" is
-      VERIFIED only when (1) the hire is finished, was not interrupted or refused, and "hire.ended" is "done"
-      (any other ending, such as worker_gone, idle_timeout or mandate_expired, is not enough); (2) the
-      requester's records are complete: the ledger was read and shows the same number of reserved calls as the
-      task verdict, and in a nested hire the delegated verdict and the budget journal were read, no record
-      problem is reported, each sub-worker's count agrees with its own ledger, and the budget journal's
-      figures (calls and amount charged to the root and to each sub-worker) equal the sums of the ledgers; a
-      hire whose requester home is no longer on disk, or is there without its ledger, with a missing or
-      damaged record, or whose per-call records (each reserved call's own verdict and decrypted response, as
-      they are when the view is served) do not give the same reserved and verified counts as the stored
-      verdicts, is not complete; (3) at least one call was
-      reserved; (4) EVERY reserved call (a sub-worker's included) was verified by the requester, and every
-      sub-worker that reserved a call answered and, where an ending is recorded for it, ended "done".
-      Otherwise FINISHED. "verifiedCalls" / "reservedCalls" are the counts themselves; "verification.rule"
-      carries this rule with every finished hire.
+      "hire.summary": the counts of the hired worker's calls (reservedCalls, paidCalls, verifiedCalls) and of
+      its quotes. "hire.summary.wholeHire" is null in a plain hire: the summary itself is then the whole hire.
+      Amounts ending in "Atomic" are in the smallest unit of test USDC (6 decimals); the field beside each,
+      ending in "TestUsdc", is the same amount as a decimal (11000 = "0.011 test USDC").
+      "hire.worker.operatorNote", when present: what the operator says runs behind that name (an LLM agent, a
+      script). It is the operator's statement, fixed when the hire started; the requester cannot check it.
+      "verification" (finished hires; "result.badge" / "result.allCallsVerified" in /api/hires).
+      VERIFIED: the hire ended done, at least one call was reserved, every reserved call of the worker and its
+      sub-workers was verified by the requester, and the requester's records are all present and agree with
+      each other. Otherwise FINISHED. In detail, all four must hold:
+        1. Ending. The hire is finished, was not interrupted or refused, and "hire.ended" is "done". Any other
+           ending (worker_gone, idle_timeout, mandate_expired, ...) is not enough.
+        2. Records. The requester's records are complete. The ledger was read and shows the same number of
+           reserved calls as the task verdict. In a nested hire also: the delegated verdict and the budget
+           journal were read; no record problem is reported; each sub-worker's count agrees with its own
+           ledger; the budget journal's figures (calls and amount charged to the root and to each sub-worker)
+           equal the sums of the ledgers. Not complete: a requester home that is no longer on disk, or is
+           there without its ledger or with a missing or damaged record; per-call records (each reserved
+           call's own verdict and decrypted response, as they are when the view is served) that do not give
+           the same reserved and verified counts as the stored verdicts.
+        3. Calls. At least one call was reserved.
+        4. Verification. EVERY reserved call (a sub-worker's included) was verified by the requester. Every
+           sub-worker that reserved a call answered and, where an ending is recorded for it, ended "done".
+      "verifiedCalls" / "reservedCalls" are the counts themselves and never decide the badge alone.
+      "verification.rule" carries this rule with every finished hire.
       "contrast": the same task given to ${hire.noCallName === undefined ? "a local labelled no-call worker (no ENS name, no signature; it hands in the hired worker's answer and claims without any paid call)" : `the labelled no-call worker ${hire.noCallName}, which answers from memory and never asks for a paid call`}.
   curl -s ${origin}/api/hires
       the latest hires (newest first, at most 10; public fields only) with their pages. Nothing to start: open
@@ -174,15 +200,25 @@ worker signed (acceptance, answer), the raw signatures and the expected signer (
   cast wallet verify --address "$(jq -r '.hire.signedTexts.signer' hire.json)" "$(jq -r '.hire.signedTexts.acceptance.text' hire.json)" "$(jq -r '.hire.signedTexts.acceptance.signature' hire.json)"
   cast wallet verify --address "$(jq -r '.hire.signedTexts.signer' hire.json)" "$(jq -r '.hire.signedTexts.answer.text' hire.json)" "$(jq -r '.hire.signedTexts.answer.signature' hire.json)"
 
-Then read the name's address record yourself, through the ENS Universal Resolver's resolve() (SEPOLIA_RPC = any
-Sepolia JSON-RPC URL; the name ${hire.defaultName} as an example):
+Then read the name's address record yourself, through the ENS Universal Resolver's resolve(). Set SEPOLIA_RPC to
+any Sepolia JSON-RPC URL first (export SEPOLIA_RPC=<url>; the repository README names a public one under "Check it
+yourself"): the first line below stops with a plain message when it is not set. The name ${hire.defaultName} as an
+example:
 
+  ${SEPOLIA_RPC_CHECK}
   ${hire.ensAddressCommand}
 
 or with viem (npm i viem): ${hire.ensViemCommand}
 Calling text() or addr() directly on the name's resolver (an ENSv2 PermissionedResolver) reverts: it keys records
 by the DNS-encoded name and answers only through resolve() (ENSIP-10). Every /api/hire/<id> answer carries these
 commands, filled in, under "independentCheck".
+
+What you can check alone, and what you cannot ("independentCheck.scope"). From a hire's public view an outsider
+can check: the worker's signatures (and each sub-worker's), the ENS records at the pinned block, the two payment
+transactions of each paid call on the explorer, and that the published response hash ("responseSha256") is the same
+every time the hire is read. What stays the requester's word: each call's verified verdict and the quote matches,
+because the response body and the proof bundle are not published. A requester running the toolkit checks those
+itself, and "poc audit" re-checks them from its own files.
 
 What /hire does not say: SubEtha's executor sees the request and response in plaintext; the Verifier sees the full
 GET request (with its payment header) but not the response body; SubEtha operates the requester, the witness and
@@ -433,7 +469,9 @@ export function apiDoc(config: LiveConfig, typicalPaidSeconds?: number, agentTas
                     answerFields: {
                       mode: '"nested"',
                       "hire.calls": "the hired worker's own calls (it may make none: its sub-worker makes them)",
-                      "hire.summary.tree": "the whole hire: reservedCalls, paidCalls, verifiedCalls, committedAtomic over the worker's own calls (own) plus its sub-workers' (subWorkers), from the requester's own records",
+                      "hire.summary.wholeHire": "read this first: the whole hire (reservedCalls, paidCalls, verifiedCalls, committedAtomic, committedTestUsdc), the worker's own calls plus its sub-workers'; null in a plain hire, whose summary is itself the whole hire",
+                      "hire.summary.tree": "the same totals with their parts: the worker's own calls (own), its sub-workers' (subWorkers), complete (whether the requester's records were all read and agree), from the requester's own records; inProgress: true while the hire is still running (totals provisional)",
+                      "independentCheck.subWorkers[]": "the signature checks (cast) and ENS one-liners filled in for each sub-worker, by its index in delegated.children",
                       "delegated.tree": "the budget tree: per node the caps and what was used",
                       "delegated.children[]": "each sub-worker: ensName, ENS snapshot, calls (policy, paid, witnessed, verified), answer and claims (untrusted text), summary, budget, attribution",
                       "delegated.children[].signedTexts": "the exact texts the sub-worker signed, the signatures and its expected signer",

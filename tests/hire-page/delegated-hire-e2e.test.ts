@@ -425,7 +425,8 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     expect(child).toMatchObject({ ended: "done", ledgerReservedCalls: 1 });
     expect(view.verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED", verifiedCalls: 1, reservedCalls: 1, recordsComplete: true });
     expect(recent.result).toMatchObject({ allCallsVerified: true, badge: "VERIFIED" });
-    expect(recent).toMatchObject({ id, nested: true, state: "done", result: { verifiedCalls: 0, paidCalls: 0, tree: { reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, subWorkerVerifiedCalls: 1 } } });
+    // The list's headline counts are the whole hire's; the root's own (it made no call) are under result.own.
+    expect(recent).toMatchObject({ id, nested: true, state: "done", result: { reservedCalls: 1, verifiedCalls: 1, paidCalls: 1, own: { reservedCalls: 0, verifiedCalls: 0, paidCalls: 0 }, tree: { reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, subWorkerVerifiedCalls: 1 } } });
     expect(await (await get("/hire")).text()).toContain("1 verified call(s) (1 by its sub-worker)");
 
     // Settlement: the reservation is released and the lifetime spend is the sum of the sub-worker's ledger (the root

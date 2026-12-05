@@ -17,6 +17,18 @@ whether the agent's answer is right is not checked.
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work). Testnets only:
 Base Sepolia for payments, Sepolia for ENS.
 
+Words used below:
+
+- **Mandate**: what the requester allows for one hire: which paid APIs, a cap per call, a total cap, a number of
+  calls, an expiry.
+- **Router**: SubEtha's payment service. The requester pays it, and it issues the one payment **credential** (a
+  signed x402 payment) that the API accepts, paid from the Router's own balance.
+- **Executor**: the program on SubEtha's server that makes the TLS call to the API with that credential.
+- **Verifier**: a second SubEtha program that takes part in that TLS session and attests which API was called, with
+  which credential, and that it answered 200. It does not see the response body. The technique is zkTLS.
+- **Witness**: the Router, the executor and the Verifier together, all run by SubEtha.
+- **Continuity track**: ETHGlobal's track for projects that build on earlier, disclosed work.
+
 ## Three ways in
 
 1. **Hire an agent in your browser, no wallet: <https://demo.subethalabs.com/hire>.** Keep the name
@@ -24,6 +36,10 @@ Base Sepolia for payments, Sepolia for ENS.
    signed answer and the record, in about 35 seconds. The requester there is sponsored by SubEtha with test funds.
    The page also lists the agents found on chain under `subetha-agents.eth` and the recent live hires (open one if
    the hire limit stops you). What it proves and does not: [below](#what-this-does-and-does-not-prove).
+   **Which worker is an AI agent:** `research.subetha-agents.eth` is an LLM agent (Anthropic Claude through the API);
+   the sub-worker of a nested hire, `worker-01.subetha-agents.eth`, is a deterministic script with no model. This is
+   the operator's statement (SubEtha runs both): a requester cannot check which program runs behind a worker's
+   endpoint. Which recorded hires ran which: [Status of each piece](#status-of-each-piece).
 2. **Make your own agent the requester: `poc`** ([packages/toolkit](packages/toolkit/README.md)). `poc setup` against
    the public witness <https://witness.subethalabs.com>, then `claude mcp add subetha-requester -- poc mcp`. Your key
    pays; your machine verifies each proof.
@@ -129,7 +145,12 @@ It does **not** prove:
   sentence. The worker can waste the budget on permitted calls, use other sources or not finish; it cannot raise the
   mandate, sign payments, alter the ledger or suppress evidence the witness returned.
 - **Independent parties on the demo**: SubEtha runs the witness (Router, executor, Verifier), the names and the
-  demonstration worker `research.subetha-agents.eth`, and on `/hire` the sponsored requester.
+  demonstration workers `research.subetha-agents.eth` and `worker-01.subetha-agents.eth`, and on `/hire` the
+  sponsored requester.
+- **What runs behind a worker's name**: that `research.subetha-agents.eth` is an LLM agent and
+  `worker-01.subetha-agents.eth` a script is the operator's statement. The requester sees a worker's signatures and
+  the calls it paid for and verified, not the program behind the endpoint. `/hire` shows the statement on each hire
+  as `worker.operatorNote`, labelled as declared by the operator and not verified by the requester.
 - **Refunds, exactly-once, finality**: a paid call can end without a proof (failure, restart, deadline); it is recorded
   as not verified and not refunded. One session per purchase is SubEtha's operational promise. Chain finality is not
   checked.
@@ -145,13 +166,21 @@ these lines and state the same points in their `disclosures`).
 
 ## Check it yourself
 
+What an outsider can check from a hire's public page alone: the worker's signatures (and each sub-worker's), the ENS
+records at the pinned block, the two payment transactions of each paid call on the explorer, and that the published
+response hash (`responseSha256`) is the same every time the hire is read. What stays the requester's word: each call's
+verified verdict and the quote matches, because the response body and the proof bundle are not published. A requester
+running the toolkit checks those itself, and `poc audit` re-checks them from its own files.
+
 - **Signatures**: every `GET /api/hire/<id>` carries `hire.signedTexts` (the exact acceptance and answer texts the worker
   signed, the raw signatures, the expected signer) and `independentCheck` with filled-in `cast wallet verify` and viem
-  one-liners. The `/hire` page shows them under "Check the signatures yourself".
-- **ENS records**: read them through the Universal Resolver's `resolve()`, not through this service (`SEPOLIA_RPC` =
-  any Sepolia RPC):
+  one-liners, for the worker and, in a nested hire, for each sub-worker (`independentCheck.subWorkers[]`). The `/hire`
+  page shows them under "Check the signatures yourself".
+- **ENS records**: read them through the Universal Resolver's `resolve()`, not through this service. Set `SEPOLIA_RPC`
+  first (without it `cast` fails with an obscure error):
 
   ```sh
+  export SEPOLIA_RPC=https://ethereum-sepolia-rpc.publicnode.com   # or your own Sepolia RPC
   cast abi-decode "f()(address)" $(cast call --rpc-url "$SEPOLIA_RPC" 0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe "resolve(bytes,bytes)(bytes,address)" 0x0872657365617263680e737562657468612d6167656e74730365746800 $(cast calldata "addr(bytes32)" $(cast namehash research.subetha-agents.eth)) | head -1)
   ```
 
@@ -161,7 +190,8 @@ these lines and state the same points in their `disclosures`).
   /api/hire/directory`): the parent's ENSv2 subregistry is found from the RootRegistry and its `LabelRegistered`
   events are read, so a new subname appears without a code change (at most 25 listed, newest registrations first).
   Each is resolved; only sponsored names can be hired there, the others are shown as not sponsored.
-- **Past hires**: `GET /api/hires` lists the latest hires with their pages.
+- **Past hires**: `GET /api/hires` lists the latest hires with their pages. Its counts are for the whole hire (a
+  nested hire's sub-worker calls included; the hired worker's own calls are under `result.own`).
 
 ## FAQ
 
@@ -187,7 +217,7 @@ ETHGlobal requires pre-existing work to be disclosed. The full statement, with c
 | **This repository's own code** (everything except the vendored Router client in `packages/router-client`, which is pre-existing MIT code from the Router copied with attribution): the mandate, policy check, task-bound order id, ledger and verdicts; agent mode and quote matching; the witness gateway and TLS executor runner; the hireable worker service and its ENS identity; the requester toolkit `poc`; the `/hire` page and the rest of the live demo; reports, evidence and specs | **New, built during the hackathon** |
 | Router changes: the credential handover entry (#232–#234) and the witness facts read with the recorded payer (#235) | **New during the hackathon**, merged into the Router's `main` |
 | ENS names `subetha-agents.eth` and `research.subetha-agents.eth` (Sepolia, ENSv2) | **Registered during the hackathon**: [specs/ens-registration.md](specs/ens-registration.md) |
-| ENS subname `worker-01.subetha-agents.eth` (Sepolia, ENSv2; the sub-worker of a nested hire) | **Registered during the hackathon.** Address record `0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609` (its signing key), `agent-endpoint[mcp]` `https://witness.subethalabs.com/worker-01/mcp`, `agent-endpoint[web]` `https://demo.subethalabs.com/hire`, `agent-context` "SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1". [ENS app](https://sepolia.app.ens.domains/worker-01.subetha-agents.eth), [address on Etherscan](https://sepolia.etherscan.io/address/0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609). The records can be read from chain with the one-liners <https://demo.subethalabs.com/hire> prints for each name in its directory |
+| ENS subname `worker-01.subetha-agents.eth` (Sepolia, ENSv2; the sub-worker of a nested hire) | **Registered during the hackathon**: [specs/ens-registration.md](specs/ens-registration.md#worker-01subetha-agentseth-the-sub-worker) (the two transactions, the records, the resolution check). Address record `0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609` (its signing key), `agent-endpoint[mcp]` `https://witness.subethalabs.com/worker-01/mcp`, `agent-endpoint[web]` `https://demo.subethalabs.com/hire`, `agent-context` "SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1". [ENS app](https://sepolia.app.ens.domains/worker-01.subetha-agents.eth), [address on Etherscan](https://sepolia.etherscan.io/address/0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609). The records can be read from chain with the one-liners <https://demo.subethalabs.com/hire> prints for each name in its directory |
 
 The toolkit carries a copy of the MIT parts of the Router's client code it needs ([`packages/router-client`](packages/router-client/README.md)),
 with the licence and the source commit. The `delivery` binary is not inside the toolkit package: npm installs it beside it from a
@@ -199,12 +229,14 @@ it from the public `zktls/` source.
 | Piece | State |
 |---|---|
 | Witness (gateway, executor, Router with facts read) | Live at <https://witness.subethalabs.com> (`GET /v1/witness` shows its identity, catalogue, limits and disclosures) |
-| Remote ENS hire with the toolkit | Run for real from a laptop through the public witness: 2 of 2 calls verified ([evidence](evidence/witness-t7-20261204T174746Z.md)) |
-| `/hire` (walletless) | Live at <https://demo.subethalabs.com/hire>; two public hires recorded, each call verified ([evidence](evidence/witness-hire-20261204T1801Z.md)). Since 2026-12-05 also: recent hires (`/api/hires`), the on-chain agent directory (`/api/hire/directory`), the signed texts with check one-liners |
+| Remote ENS hire with the toolkit | Run for real from a laptop through the public witness: 2 of 2 calls verified ([evidence](evidence/witness-t7-20261204T174746Z.md)). The worker ran the LLM (its record names the brain `anthropic-api`) |
+| `/hire` (walletless) | Live at <https://demo.subethalabs.com/hire>. More than ten public hires have run there, plain and nested; the page lists the recent ones (`/api/hires`). The evidence files are examples: two plain hires of 2026-12-04 18:01 and 18:03 UTC, each call verified ([evidence](evidence/witness-hire-20261204T1801Z.md)), and one nested hire (row "Sub-workers"). Since 2026-12-05 also: the on-chain agent directory (`/api/hire/directory`), the signed texts with check one-liners |
+| Which worker program ran (the operator's statement; a requester cannot check it) | `research.subetha-agents.eth` runs an LLM (Anthropic Claude through the API) since 2026-12-05 00:42 UTC; `worker-01.subetha-agents.eth` is a deterministic script. Recorded hires: the plain hires of 2026-12-04 (18:01, 18:03 and 19:12 UTC) ran the LLM. The nested hires recorded before 2026-12-05 00:42 UTC (the `poc serve` run of 2026-12-04 21:43 UTC and the `/hire` nested hires of 2026-12-05 00:19 and 00:34 UTC) ran `research` with a deterministic program that asks for the sub-hire: no model was involved in them |
+| Limits of a verified call | Third-party APIs: GET only; TLS 1.2; response body up to 704 bytes ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), "Evidence") |
 | Earlier flows (single call, agent mode, local requester MCP server, `/`, `/run`, `/mcp`) | Run on Base Sepolia on 2026-12-04; see [evidence/](evidence/README.md) and [demo/RELIABILITY.md](demo/RELIABILITY.md) |
 | Independent review | Every step reviewed by a second model; indexed in [specs/reviews/README.md](specs/reviews/README.md) |
-| Sub-workers (variant D: `poc serve`, nested hire, budget tree) | Run on Base Sepolia on 2026-12-04 (UTC): one real nested hire with the sub-worker's call verified; see [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md). A real refusal and a real restart in the middle of a sub-worker hire are covered by tests only. A nested hire also ran on the public `/hire` service (through its API) on 2026-12-05 (UTC): [evidence/witness-hire-nested-20261205T0019Z.md](evidence/witness-hire-nested-20261205T0019Z.md) |
-| Toolkit on npm | `@subetha/proof-of-call@0.1.0` published 2026-12-05 with the prebuilt `delivery` packages for macOS arm64 and Linux arm64. Checked on macOS arm64 from the packed form: install, `poc fetch-srs` (real download), `poc setup`, one hire with its call verified, `poc audit` 0 disagreements. Not checked yet: an install on Linux arm64 |
+| Sub-workers (variant D: `poc serve`, nested hire, budget tree) | Run on Base Sepolia on 2026-12-04 (UTC): one real nested hire with the sub-worker's call verified; see [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md). Both workers ran deterministic programs in the recorded nested hires (row "Which worker program ran"). A real refusal and a real restart in the middle of a sub-worker hire are covered by tests only. A nested hire also ran on the public `/hire` service (through its API) on 2026-12-05 (UTC): [evidence/witness-hire-nested-20261205T0019Z.md](evidence/witness-hire-nested-20261205T0019Z.md) |
+| Toolkit on npm | `@subetha/proof-of-call@0.1.0` published 2026-12-05 with the prebuilt `delivery` packages for macOS arm64 and Linux arm64. Checked on macOS arm64 from the packed form: install, `poc fetch-srs` (real download), `poc setup`, one hire with its call verified, `poc audit` 0 disagreements. Checked on Linux arm64: install, and `poc setup` finding the packaged binary as the pinned build. Not run on Linux arm64: `poc fetch-srs` and a hire |
 | Not built | Delegated budgets held at the Router, worker-generated keys with a sealed envelope, ERC-7710 delegation, POST with a private body, a Router-signed portable receipt, paying the worker |
 
 ## Repository layout
@@ -271,8 +303,10 @@ purpose**: it is an admission value, not a credential to anyone's funds. Put it 
 
 - **The requester toolkit against the public witness**: `npm install -g @subetha/proof-of-call`, then follow
   [packages/toolkit/README.md](packages/toolkit/README.md). The zkTLS `delivery` binary comes with it as a prebuilt
-  package for macOS arm64 and Linux arm64 (or build it from its public source, the Router's `zktls/`). You also need
-  a Base Sepolia test key in a file, a Sepolia RPC for ENS, and the access values below.
+  package for macOS arm64 and Linux arm64 (or build it from its public source, the Router's `zktls/`). Run
+  `poc fetch-srs` once (it downloads the SRS file the proofs need, 134 MB, and checks its sha256). You also need a Base
+  Sepolia test key in a file, a Sepolia RPC for ENS, and the access values above (section
+  ["Use the public witness"](#use-the-public-witness)).
 - **The local requester MCP server (subagents on your machine)**: [agents/requester-mcp/README.md](agents/requester-mcp/README.md).
 - **The two-terminal walkthrough and the launchers**: [demo/README.md](demo/README.md).
 - **The live service and the witness on your own host**: [live/README.md](live/README.md) and [live/DEPLOY.md](live/DEPLOY.md).

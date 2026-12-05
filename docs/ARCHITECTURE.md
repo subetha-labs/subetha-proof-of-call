@@ -3,6 +3,14 @@
 Each item is marked **[exists]** (running code before or outside this repository), **[new]** (built during
 the hackathon) or **[planned]** (described, not built yet). The marks are updated as work lands.
 
+> **Which flow is which.** This file describes two flows; they differ in who runs the TLS call.
+> - **Witness flow** (the main one: the toolkit `poc` and `/hire`): SubEtha's executor runs the call on the witness
+>   host; the worker only names an API. See "Witness topology", "Who sees and holds what" and "Sub-workers".
+> - **Local flow** (the earlier one: the role CLIs, the local requester MCP server, `/run` and `/mcp`): the worker's
+>   own process runs the call, on the same host as the Router. "Agent B" in "Roles", and the hand-off in "Money",
+>   describe it.
+> - "Authority" and "Evidence" hold for both; "Where the call runs" lists every entry point with its flow.
+
 ## Witness topology (the main flow since 2026-12-04) **[new]**
 
 The zkTLS Verifier listens on loopback, so a verifiable call must run on the Verifier's host. The witness design turns

@@ -30,7 +30,8 @@ import { WorkerService } from "../../agents/worker-service/src/service.js";
 import { TaskStore } from "../../agents/worker-service/src/store.js";
 import { llmsTxt } from "../../live/src/guide.js";
 import { outputGuard } from "../../live/src/guard.js";
-import { DEFAULT_INSTRUCTION, HireDesk, hireConfigOf, hireNoscript, signedPaymentOf, signedTextsOf, untrustedText, type HireConfig, type HireDeskDeps, type HireGate, type HireProvider } from "../../live/src/hire.js";
+import { SEPOLIA_RPC_CHECK } from "../../live/src/hire-directory.js";
+import { DEFAULT_INSTRUCTION, HireDesk, hireConfigOf, hireNoscript, OPERATOR_NOTE_LABEL, OUTSIDER_CHECK_SCOPE, signedPaymentOf, signedTextsOf, untrustedText, type HireConfig, type HireDeskDeps, type HireGate, type HireProvider } from "../../live/src/hire.js";
 import { initializeBudget } from "../../live/src/limits.js";
 import { createLiveServer } from "../../live/src/server.js";
 import { LiveService } from "../../live/src/service.js";
@@ -685,6 +686,86 @@ describe("/hire configuration, guides and rendering", () => {
     expect(() => hireConfigOf({ ...env, HIRE_MAX_CALLS: "9" }, { publicOrigin: "https://demo.example.org", trust: "mozilla" })).toThrow(/HIRE_MAX_CALLS/);
   });
 
+  it("HIRE_WORKER_NOTES: name=text pairs; a bad name, a bad text, a repeated name or a missing '=' is a ConfigError naming the variable", () => {
+    const env = { HIRE_ENABLED: "1", HIRE_DEFAULT_NAME: NAME, WITNESS_ORIGIN: "https://witness.example.org" };
+    const opts = { publicOrigin: "https://demo.example.org", trust: "mozilla" as const };
+    expect(hireConfigOf(env, opts)!.workerNotes).toBeUndefined();
+    expect(hireConfigOf({ ...env, HIRE_WORKER_NOTES: `${NAME}=LLM agent (Anthropic Claude via API); worker-01.subetha-agents.eth = deterministic script, no model ;` }, opts)!.workerNotes).toEqual({
+      [NAME]: "LLM agent (Anthropic Claude via API)",
+      "worker-01.subetha-agents.eth": "deterministic script, no model",
+    });
+    for (const bad of [`${NAME}`, `=text`, `Research.Subetha-Agents.eth=text`, `not a name=text`, `${NAME}=`, `${NAME}=${"x".repeat(121)}`, `${NAME}=café`, `${NAME}=a;${NAME}=b`, `${NAME}=two\tcolumns`]) {
+      expect(() => hireConfigOf({ ...env, HIRE_WORKER_NOTES: bad }, opts), bad).toThrow(/HIRE_WORKER_NOTES/);
+    }
+    // The error names the variable, never its value.
+    try {
+      hireConfigOf({ ...env, HIRE_WORKER_NOTES: `${NAME}=café-secret` }, opts);
+    } catch (error) {
+      expect(String(error)).not.toContain("secret");
+    }
+  });
+
+  it("the operator's note is shown beside the worker's records with its fixed label, only for an operated name, and stays as it was when the hire started; a plain hire's summary is the whole hire; amounts are also given in test USDC", async () => {
+    const worker = hostWorker("a", NAME, "scripted");
+    snapshots.set(NAME, snapshotOf(NAME, worker));
+    const NOTE = "LLM agent (Anthropic Claude via API)";
+    desk = newDesk({ workerNotes: { [NAME]: NOTE, [STRANGER]: "never shown: not operated" } });
+    await boot(desk);
+    // Before any hire: the declared notes of operated names only, with the label, and the caps in test USDC too.
+    const info = (await (await get("/api/hire")).json()) as any;
+    expect(info.operatorNotes).toEqual({ label: OPERATOR_NOTE_LABEL, notes: [{ name: NAME, text: NOTE }] });
+    expect(info.caps).toMatchObject({ perCallMaxAtomic: "20000", perCallMaxTestUsdc: "0.02 test USDC", totalMaxAtomic: "40000", totalMaxTestUsdc: "0.04 test USDC" });
+    expect(info.disclosures.workerKind).toContain("operator's statement");
+    expect(OPERATOR_NOTE_LABEL).toContain("Not verified by the requester");
+
+    const { id } = (await (await post("/api/hire", { name: NAME, apis: ["eth-price"] })).json()) as { id: string };
+    await desk.idle();
+    const done = (await (await get(`/api/hire/${id}`)).json()) as any;
+    expect(done.hire.worker.operatorNote).toEqual({ text: NOTE, declaredBy: "operator", verifiedByRequester: false, label: OPERATOR_NOTE_LABEL });
+    // A plain hire: no tree; its summary is the whole hire, and says so with an explicit null.
+    expect(done.hire.summary).toMatchObject({ reservedCalls: 1, paidCalls: 1, verifiedCalls: 1, wholeHire: null });
+    expect(done.hire.summary).not.toHaveProperty("tree");
+    expect(done.verification).toMatchObject({ allCallsVerified: true, badge: "VERIFIED" });
+    // Amounts: the smallest-unit figure stays, the same amount in test USDC stands beside it.
+    expect(done.caps).toEqual({ maxCalls: 2, perCallMaxAtomic: "20000", perCallMaxTestUsdc: "0.02 test USDC", totalMaxAtomic: "40000", totalMaxTestUsdc: "0.04 test USDC" });
+    expect(done.hire.calls[0].policy).toMatchObject({ totalAtomic: "11000", totalTestUsdc: "0.011 test USDC", upstreamAtomic: "10000", upstreamTestUsdc: "0.01 test USDC", routerFeeAtomic: "1000", routerFeeTestUsdc: "0.001 test USDC" });
+    expect(done.hire.spending).toMatchObject({ committedAtomic: "11000", committedTestUsdc: "0.011 test USDC" });
+    // The list counts the whole hire; a plain hire has no `own` part.
+    const listed = ((await (await get("/api/hires")).json()) as any).hires[0];
+    expect(listed.result).toMatchObject({ reservedCalls: 1, verifiedCalls: 1, paidCalls: 1, badge: "VERIFIED" });
+    expect(listed.result).not.toHaveProperty("own");
+    // What an outsider can check and what stays the requester's word; the ENS line starts with the SEPOLIA_RPC check.
+    expect(done.independentCheck.scope).toBe(OUTSIDER_CHECK_SCOPE);
+    expect(done.independentCheck.scope).toContain("What stays the requester's word");
+    expect(done.independentCheck.ens.rpcCheck).toBe(SEPOLIA_RPC_CHECK);
+    expect(SEPOLIA_RPC_CHECK.startsWith(': "${SEPOLIA_RPC:?')).toBe(true);
+    expect(done.independentCheck).not.toHaveProperty("subWorkers");
+    // This service prints no RPC URL of its own (the one it uses is a guarded secret).
+    expect(JSON.stringify(done)).not.toContain("publicnode");
+
+    // Without JavaScript: the note with its label, the amounts in both forms, the commands and the scope sentence.
+    const html = await (await get(`/hire/${id}`)).text();
+    expect(html).toContain(`What runs this worker (the operator&#39;s statement):</strong> ${NOTE} <em>Declared by the operator (SubEtha), as configured when this hire started. Not verified by the requester`);
+    expect(html).toContain("11000 smallest units (0.011 test USDC)");
+    expect(html).toContain("Check the signatures yourself (cast and jq):</strong> <pre>curl -s https://demo.example.org/api/hire/");
+    expect(html).toContain("<pre>: &quot;${SEPOLIA_RPC:?set SEPOLIA_RPC to a Sepolia JSON-RPC URL first");
+    expect(html).toContain("What you can check from this page:</strong> What an outsider can check from this page alone");
+    // The page has the paragraph the script fills with the declared notes, and the script writes it as text.
+    expect(html).toContain('<span id="worker-kinds">');
+    const script = readFileSync(path.join(publicDir, "hire.js"), "utf8");
+    expect(script).toContain('$("worker-kinds").textContent');
+    expect(script).toContain("resolution.operatorNote");
+
+    // The note is the hire's own (its job note): a service restarted with another note, or none, does not relabel it.
+    clock.ms += 60_000;
+    for (const later of [newDesk({ workerNotes: { [NAME]: "something else" } }), newDesk()]) {
+      expect((later.view(id) as any).hire.worker.operatorNote.text).toBe(NOTE);
+    }
+    // A name that is not operated by SubEtha gets no note, whatever the configuration says.
+    const second = newDesk({ operatedNames: [], workerNotes: { [NAME]: NOTE } });
+    expect(((await second.info()) as any).operatorNotes.notes).toEqual([]);
+  });
+
   it("the guides tell an assistant how to drive /hire with curl when it is on", async () => {
     const worker = hostWorker("a", NAME, "scripted");
     snapshots.set(NAME, snapshotOf(NAME, worker));
@@ -806,6 +887,15 @@ describe("/hire after the blind judge test: recent hires, watch links, signed te
     expect(text).toContain(`cast wallet verify --address "$(jq -r '.hire.signedTexts.signer' hire.json)"`);
     expect(text).toContain("0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe");
     expect(text).toContain("reverts");
+    // The ENS one-liner is preceded by the line that stops with a plain message when SEPOLIA_RPC is not set.
+    expect(text).toContain(`  ${SEPOLIA_RPC_CHECK}\n  cast abi-decode "f()(address)"`);
+    // The badge rule: a short lead sentence, then numbered points; and what an outsider can and cannot check.
+    expect(text).toContain("VERIFIED: the hire ended done, at least one call was reserved, every reserved call of the worker and its");
+    expect(text).toContain("1. Ending.");
+    expect(text).toContain("4. Verification.");
+    expect(text).toContain("What stays the requester's word");
+    expect(text).toContain('"hire.summary.wholeHire" is null in a plain hire');
+    expect(text).toContain("40000 smallest units = 0.04 test USDC per hire");
     // No directory configured: not mentioned.
     expect(text).not.toContain("/api/hire/directory");
     expect(await (await get("/api/hire/directory")).json()).toMatchObject({ enabled: false });
