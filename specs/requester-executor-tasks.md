@@ -1012,6 +1012,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | Phase 3 (tasks) | `task/requester-executor` | `d51699b` | 4 | APPROVE | Names-only renames in the design (and the USDC pin's `network` generalised to `string`, a type generalisation, not a rename) |
 | A1 | `task/requester-executor` | (this commit) | 1 | APPROVE | See "Wave 1 carry-overs" below |
 | A2 | `task/requester-executor` | (this commit) | 1 | APPROVE | See "Wave 1 carry-overs" below |
+| B4 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | The runbook depends on B2's pause file (specified, pending). Caddy syntax not run through a real Caddy (B3). Full suite: one known load-dependent timeout in `tests/hire-page/delegated-hire.test.ts`, passes alone |
 | B1 | | | | | |
 | B2 | | | | | |
 | B4 | | | | | |

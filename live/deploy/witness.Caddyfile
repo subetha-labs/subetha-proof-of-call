@@ -1,12 +1,14 @@
 # Site block for the witness origin (witness design 12, D1-A steps 2a and 4), to be added to /etc/caddy/Caddyfile on
 # the demo host NEXT TO the existing demo.subethalabs.com block (which does not change). DNS: witness.subethalabs.com
-# A 54.209.82.135, DNS only (Caddy obtains the certificate itself, as for the demo).
+# A <the demo host's public address>, DNS only (Caddy obtains the certificate itself, as for the demo).
 #
-# Two lines are also added to the GLOBAL log filter that is already there (the owner key is a bearer capability; the
-# principal is published but is not needed in logs), next to the existing `request>headers>Authorization delete`:
+# Three lines are also added to the GLOBAL log filter that is already there (the owner key is a bearer capability; the
+# principal is published but is not needed in logs; the session request carries the payer's signature over one
+# purchase, requester-executor design 11), next to the existing `request>headers>Authorization delete`:
 #
 #     request>headers>X-Router-Owner-Key delete
 #     request>headers>X-Router-Principal delete
+#     request>headers>X-Subetha-Session-Request delete
 #
 # The global `servers` options already on the host (read_header 10s, read_body 10s, idle 60s, max_header_size 16KB)
 # apply to this site too. Like the demo block, there is no rate limiter in Caddy's standard build: per-principal and
@@ -22,6 +24,12 @@
 #     POST /v1/execution-slots
 #     POST /v1/executions
 #     GET  /v1/executions/{paymentId}
+#     GET  /v1/verifier-sessions/{paymentId}   (requester-executor design 3.2, 11) one path, two uses, told apart by
+#          the gateway, not here: with `Connection: Upgrade` and `Upgrade: subetha-verifier-stream/1` it is the attach
+#          (answered `101`, then an opaque byte stream to that purchase's Verifier); without them it is the
+#          authenticated read of the session's state. This route STAYS during a rollback of the mode
+#          (WITNESS_REQUESTER_EXECUTOR=0 refuses new attaches in the gateway and keeps the read); removing it is an
+#          emergency measure that gives up the read.
 #   witness Router    (127.0.0.1:8510, its MAIN listener; the routes a requester uses, design 12 step 2a)
 #     POST /v1/private/quotes
 #     POST /v1/private/purchases
@@ -41,6 +49,17 @@
 # segments, percent-encoding, a query string, a doubled slash) matches nothing and gets the catch-all 404. Caddy's
 # `path` matcher is NOT used: it is case-insensitive and normalizes. Ids are as the Router accepts them
 # ([A-Za-z0-9._-]{1,64}) but never start with a dot. Body limits are in KiB, at least each service's own limit.
+#
+# The Verifier-session stream (requester-executor design 4.1, 11). The attach is an HTTP/1.1 Upgrade with a token of
+# its own, NOT a WebSocket. After the gateway's `101` the connection is a plain byte stream in both directions that
+# lives up to the purchase's session deadline (up to about 180 s) with idle gaps. What this needs from Caddy, and is NOT yet
+# shown on the host's version (v2.11.9; task B3 of specs/requester-executor-tasks.md, then again on the host in F1):
+#   - the non-WebSocket Upgrade is passed to the gateway and the first bytes are flushed at once;
+#   - the global `read_header` / `read_body` timeouts (10 s) do not cut the upgraded stream;
+#   - no `stream_timeout` shorter than 180 s applies to this block (none is set here; do not add one);
+#   - a configuration reload does not cut attached streams. Until B3 has shown that (with `stream_close_delay` or
+#     otherwise), a reload is treated like a restart of the live service (live/DEPLOY.md, "Requester-executor rollout").
+# If B3 fails, the wire format changes to the WebSocket fallback and this block is revised by a new task.
 
 witness.subethalabs.com {
 	# --- the origin itself: a fixed pointer, answered here ----------------------------------------------------------
@@ -80,6 +99,26 @@ witness.subethalabs.com {
 		}
 		reverse_proxy 127.0.0.1:8610 {
 			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	# --- witness gateway: Verifier sessions (attach by Upgrade, and the state read) -----------------------------------
+	@gateway_session {
+		method GET
+		vars_regexp {http.request.orig_uri} ^/v1/verifier-sessions/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
+	}
+	handle @gateway_session {
+		# Neither use has a body (the session request travels in a header, at most 1,024 characters).
+		request_body {
+			max_size 1KiB
+		}
+		reverse_proxy 127.0.0.1:8610 {
+			# As for the other gateway routes: the per-address attach limits read the last entry.
+			header_up X-Forwarded-For {remote_host}
+			# Responses from the gateway (the state read, refusals) are flushed to the client at once, as on the host's
+			# other reverse_proxy blocks. This says nothing about the upgraded stream: how Caddy carries that is
+			# what task B3 establishes.
+			flush_interval -1
 		}
 	}
 
