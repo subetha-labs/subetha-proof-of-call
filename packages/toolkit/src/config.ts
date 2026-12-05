@@ -36,6 +36,12 @@ export interface PocConfig {
   readonly routerAccessFile: string;
   readonly deliveryBin: string;
   readonly deliverySha256: string;
+  /**
+   * Where the binary came from: `package` (the prebuilt one of the platform's npm package, always held to the pinned
+   * sha256) or `own` (a build the user named). A configuration written before this field existed has none and is
+   * read as `own`.
+   */
+  readonly deliverySource?: "package" | "own";
   readonly srsFile: string;
   /** The witness identity trusted at setup; `poc mcp` refuses a witness that describes itself otherwise. */
   readonly witness: WitnessIdentity;
@@ -100,6 +106,7 @@ export function parseConfig(value: unknown): PocConfig | undefined {
     isAbsolutePath(value["routerAccessFile"]) &&
     isAbsolutePath(value["deliveryBin"]) &&
     isHex64(value["deliverySha256"]) &&
+    (value["deliverySource"] === undefined || value["deliverySource"] === "package" || value["deliverySource"] === "own") &&
     isAbsolutePath(value["srsFile"]) &&
     isChecksumAddress(witness["routerRecipient"]) &&
     typeof witness["executorVersion"] === "string" &&

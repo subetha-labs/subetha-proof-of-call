@@ -32,9 +32,10 @@ import { routerFromAccess } from "../../agents/requester/src/router.js";
 import { createPrivateRouterClient, envelopeBytesOf } from "../../packages/router-client/src/index.js";
 import { looksLikeSecret, parseArgs } from "../../packages/toolkit/src/cli.js";
 import { CONFIG_VERSION, configFile, ensEnvOf, fundingKeyAddress, parseConfig, privateFileTrouble, readConfig, readFundingKey, readRouterAccess } from "../../packages/toolkit/src/config.js";
-import { buildSteps, checkDeliveryBinary, platformRefusal, sha256File, trustedLab } from "../../packages/toolkit/src/delivery.js";
-import { PINNED_DELIVERY_BUILDS, ROUTER_SOURCE, TOOLKIT_VERSION } from "../../packages/toolkit/src/pins.js";
+import { buildSteps, checkDeliveryBinary, insideDeliveryPackage, packagedDeliveryBin, platformRefusal, sha256File, trustedLab } from "../../packages/toolkit/src/delivery.js";
+import { DELIVERY_PACKAGE_VERSION, deliveryPackageName, PINNED_DELIVERY_BUILDS, PLATFORMS, ROUTER_SOURCE, TOOLKIT_VERSION } from "../../packages/toolkit/src/pins.js";
 import { setup } from "../../packages/toolkit/src/setup.js";
+import { defaultSrsFile } from "../../packages/toolkit/src/srs.js";
 import { boundedBody, fetchWitnessDescription, parseWitnessDescription, providersOfCatalogue, WITNESS_DESCRIPTION_VERSION } from "../../packages/toolkit/src/witness-client.js";
 
 const KEY = `0x${"4c".repeat(32)}`;
@@ -114,6 +115,26 @@ describe("poc arguments", () => {
     expect(pkg.name).toBe("@subetha/proof-of-call");
     expect(pkg.bin).toEqual({ poc: "dist/poc.mjs" });
     expect(pkg.files).not.toContain("src");
+  });
+
+  it("is publishable and depends, optionally and at an exact version, on one binary package per pinned platform", () => {
+    const pkg = JSON.parse(readFileSync(path.join(__dirname, "../../packages/toolkit/package.json"), "utf8")) as { private?: boolean; publishConfig?: unknown; optionalDependencies?: Record<string, string>; dependencies: Record<string, string>; os: string[]; cpu: string[] };
+    expect(pkg.private).toBeUndefined();
+    expect(pkg.publishConfig).toEqual({ access: "public" });
+    const platforms = Object.keys(PINNED_DELIVERY_BUILDS).sort();
+    expect(platforms).toEqual(Object.keys(PLATFORMS).sort());
+    expect(pkg.optionalDependencies).toEqual(Object.fromEntries(platforms.map((platform) => [deliveryPackageName(platform), DELIVERY_PACKAGE_VERSION])));
+    // The binaries are never a hard dependency: an install on one platform must not need the other's package.
+    expect(Object.keys(pkg.dependencies).some((name) => name.includes("zktls-delivery"))).toBe(false);
+    expect(platforms.every((platform) => pkg.os.includes(platform.split("-")[0]!) && pkg.cpu.includes(platform.split("-")[1]!))).toBe(true);
+  });
+
+  it("accepts fetch-srs with --out and --data-dir only", () => {
+    const fetchSrs = parseArgs(["fetch-srs", "--out", "/tmp/srs.dat"]);
+    expect(fetchSrs.ok && fetchSrs.command === "fetch-srs" && fetchSrs.values["out"] === "/tmp/srs.dat").toBe(true);
+    expect(parseArgs(["fetch-srs"]).ok).toBe(true);
+    expect(parseArgs(["fetch-srs", "--url", "https://elsewhere.example/g1.dat"]).ok).toBe(false);
+    expect(parseArgs(["fetch-srs", "extra"]).ok).toBe(false);
   });
 });
 
@@ -211,10 +232,65 @@ describe("delivery binary (D2: public source, built by the user)", () => {
     expect((await checkDeliveryBinary(fakeDelivery(["mpc"]), { platform: "darwin-arm64", requirePinned: false })).ok).toBe(false);
     const notPinned = await checkDeliveryBinary(fakeDelivery(["proxy"]), { platform: "darwin-arm64", requirePinned: true });
     expect(notPinned.ok ? "" : notPinned.reason).toMatch(/not the pinned build/);
-    const noPin = await checkDeliveryBinary(fakeDelivery(["proxy"]), { platform: "linux-arm64", requirePinned: true });
+    const noPin = await checkDeliveryBinary(fakeDelivery(["proxy"]), { platform: "linux-x64", requirePinned: true });
     expect(noPin.ok ? "" : noPin.reason).toMatch(/no pinned build/);
     expect((await checkDeliveryBinary("relative/delivery", { platform: "darwin-arm64", requirePinned: false })).ok).toBe(false);
-    expect(PINNED_DELIVERY_BUILDS["darwin-arm64"]?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    // Each pinned binary with the Router commit it was built from (macOS: the pinned source commit itself).
+    expect(PINNED_DELIVERY_BUILDS["darwin-arm64"]).toEqual({ sha256: "fb330265653d23a8cfbfef05500b408d9e488a7f5d0ba84f2f23f77ac976c92e", bytes: 48_370_896, sourceCommit: ROUTER_SOURCE.commit });
+    expect(PINNED_DELIVERY_BUILDS["linux-arm64"]).toEqual({ sha256: "adf6ab438ca36f4fadbc50f17df35b0511bdfeeebabd794d022b080e5caa522d", bytes: 50_149_456, sourceCommit: "1213cc51b74f4f46e258ab5f0ae769812bee4bb9" });
+  });
+
+  it("recognises a path into any delivery package installation, also through a symbolic link or under another directory name", () => {
+    const installed = path.join(dir, "elsewhere/node_modules/@subetha/zktls-delivery-darwin-arm64/bin");
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(path.join(installed, "delivery"), "x");
+    expect(insideDeliveryPackage(path.join(installed, "delivery"))).toBe(true);
+    symlinkSync(path.join(installed, "delivery"), path.join(dir, "alias"));
+    expect(insideDeliveryPackage(path.join(dir, "alias"))).toBe(true);
+    // A file that is gone is judged by its path as written.
+    expect(insideDeliveryPackage(path.join(dir, "gone/node_modules/@subetha/zktls-delivery-linux-arm64/bin/delivery"))).toBe(true);
+    const checkout = path.join(dir, "checkout/bin");
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(path.join(dir, "checkout/package.json"), JSON.stringify({ name: "@subetha/zktls-delivery-linux-arm64" }));
+    writeFileSync(path.join(checkout, "delivery"), "x");
+    expect(insideDeliveryPackage(path.join(checkout, "delivery"))).toBe(true);
+    const other = path.join(dir, "project/target/release");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(path.join(dir, "project/package.json"), JSON.stringify({ name: "my-project" }));
+    writeFileSync(path.join(other, "delivery"), "x");
+    expect(insideDeliveryPackage(path.join(other, "delivery"))).toBe(false);
+    expect(insideDeliveryPackage(fakeDelivery(["proxy"]))).toBe(false);
+  });
+
+  it("holds a binary from the platform's npm package to the pin, whether or not --pinned-build is given", async () => {
+    const bin = fakeDelivery(["proxy"]);
+    for (const platform of ["darwin-arm64", "linux-arm64"]) {
+      const refused = await checkDeliveryBinary(bin, { platform, requirePinned: false, fromPackage: true });
+      expect(refused.ok ? "" : refused.reason).toMatch(new RegExp(`${deliveryPackageName(platform)} is not the pinned build`));
+    }
+    // With a pin that is this stand-in's own digest (injected; the commands always use the real pins) it is accepted,
+    // and an own build that happens to equal the pin is reported as such without being asked.
+    const pins = { "darwin-arm64": { sha256: await sha256File(bin), bytes: 1 } };
+    expect(await checkDeliveryBinary(bin, { platform: "darwin-arm64", requirePinned: false, fromPackage: true, pins })).toMatchObject({ ok: true, pinned: "matched" });
+    expect(await checkDeliveryBinary(bin, { platform: "darwin-arm64", requirePinned: false, pins })).toMatchObject({ ok: true, pinned: "matched" });
+  });
+
+  it("finds the binary package only where npm installed it, without running its code", () => {
+    const root = path.join(dir, "install");
+    const toolkit = path.join(root, "node_modules/@subetha/proof-of-call/dist");
+    const pkg = path.join(root, "node_modules", deliveryPackageName("linux-arm64"));
+    mkdirSync(toolkit, { recursive: true });
+    mkdirSync(path.join(pkg, "bin"), { recursive: true });
+    const marker = path.join(dir, "main-ran");
+    writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: deliveryPackageName("linux-arm64"), version: DELIVERY_PACKAGE_VERSION, main: "index.js" }));
+    writeFileSync(path.join(pkg, "index.js"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "");\n`);
+    writeFileSync(path.join(pkg, "bin/delivery"), "x");
+    const from = `file://${path.join(toolkit, "poc.mjs")}`;
+    expect(packagedDeliveryBin("linux-arm64", from)).toMatch(/node_modules\/@subetha\/zktls-delivery-linux-arm64\/bin\/delivery$/);
+    expect(existsSync(marker)).toBe(false);
+    // Not installed for the other platform (npm skips it by os/cpu), and never looked for on an unsupported one.
+    expect(packagedDeliveryBin("darwin-arm64", from)).toBeUndefined();
+    expect(packagedDeliveryBin("win32-x64", from)).toBeUndefined();
   });
 
   it("runs the configured binary only while its sha256 is the one setup recorded", async () => {
@@ -247,7 +323,8 @@ describe("delivery binary (D2: public source, built by the user)", () => {
 });
 
 describe("poc setup", () => {
-  const base = () => ({ dataDir: path.join(dir, "data"), dataDirGiven: true, requirePinned: false, platform: "darwin-arm64", nodeVersion: "v22.12.0", now: () => 1_000 });
+  // No binary package is installed unless a test says so (the default would look next to this checkout).
+  const base = () => ({ dataDir: path.join(dir, "data"), dataDirGiven: true, requirePinned: false, platform: "darwin-arm64", nodeVersion: "v22.12.0", now: () => 1_000, packagedDelivery: () => undefined as string | undefined });
 
   it("shows the witness identity and the payer address, prints no key or token, and writes nothing while incomplete", async () => {
     const lines: string[] = [];
@@ -285,6 +362,250 @@ describe("poc setup", () => {
     const lines: string[] = [];
     expect(await setup({ ...base(), witnessOrigin: ORIGIN, fundingKeyFile: privateFile("key", KEY), routerAccessFile: privateFile("access", JSON.stringify({ principalId: "witness", token: TOKEN })), fetch: fetchDescription(DESCRIPTION), print: (line) => void lines.push(line) })).toBe(false);
     expect(lines.join("\n")).toContain(ROUTER_SOURCE.commit);
+    expect(lines.join("\n")).toMatch(/✗ the prebuilt delivery binary \(@subetha\/zktls-delivery-darwin-arm64\) is not installed/);
+  });
+
+  it("uses the platform's prebuilt binary package when no --delivery-bin is given, says so, and requires the pin", async () => {
+    const bin = fakeDelivery(["mpc", "proxy"]);
+    const sha256 = await sha256File(bin);
+    const inputs = () => ({ ...base(), platform: "linux-arm64", witnessOrigin: ORIGIN, fundingKeyFile: privateFile("key", KEY), routerAccessFile: privateFile("access", JSON.stringify({ principalId: "witness", token: TOKEN })), srsFile: privateFile(ACCEPTED_SRS, "srs"), fetch: fetchDescription(DESCRIPTION), packagedDelivery: (platform: string) => (platform === "linux-arm64" ? bin : undefined) });
+    // Against the real pin the stand-in is refused, and nothing is written.
+    const refused: string[] = [];
+    expect(await setup({ ...inputs(), print: (line) => void refused.push(line) })).toBe(false);
+    expect(refused.join("\n")).toMatch(/✗ the binary in @subetha\/zktls-delivery-linux-arm64 is not the pinned build/);
+    expect(existsSync(configFile(path.join(dir, "data")))).toBe(false);
+    // With the stand-in's digest as the pin (injected) setup completes and records the packaged binary.
+    const lines: string[] = [];
+    expect(await setup({ ...inputs(), deliveryPins: { "linux-arm64": { sha256, bytes: 1 } }, print: (line) => void lines.push(line) })).toBe(true);
+    const output = lines.join("\n");
+    expect(output).toContain("the prebuilt binary of the npm package @subetha/zktls-delivery-linux-arm64 is used");
+    expect(output).toContain(`sha256 ${sha256} (the pinned SubEtha build)`);
+    expect(readConfig(path.join(dir, "data"))).toMatchObject({ deliveryBin: bin, deliverySha256: sha256 });
+    // An own build given with --delivery-bin wins over the package and is not held to the pin.
+    const own = fakeDelivery(["proxy"]);
+    const ownLines: string[] = [];
+    expect(await setup({ ...inputs(), deliveryBin: own, print: (line) => void ownLines.push(line) })).toBe(true);
+    expect(ownLines.join("\n")).toMatch(/sha256 [0-9a-f]{64} \(your own build, NOT the pinned SubEtha build/);
+    expect(ownLines.join("\n")).not.toContain("the prebuilt binary of the npm package");
+    expect(readConfig(path.join(dir, "data"))?.deliveryBin).toBe(own);
+  });
+
+  describe("which delivery binary a later setup trusts", () => {
+    /** A stand-in binary that leaves `marker` behind whenever it is run. */
+    const marked = (file: string, marker: string, salt = ""): string => {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, `#!/bin/sh\n# ${salt}\ntouch ${marker}\nif [ "$1" = capabilities ]; then echo '{"tls_modes":["proxy"]}'; exit 0; fi\nexit 2\n`);
+      chmodSync(file, 0o755);
+      return file;
+    };
+    const packageBin = (install: string): string => path.join(dir, install, "node_modules/@subetha/zktls-delivery-darwin-arm64/bin/delivery");
+    const inputs = () => ({ ...base(), witnessOrigin: ORIGIN, fundingKeyFile: privateFile("key", KEY), routerAccessFile: privateFile("access", JSON.stringify({ principalId: "witness", token: TOKEN })), srsFile: privateFile(ACCEPTED_SRS, "srs"), fetch: fetchDescription(DESCRIPTION) });
+    const run = async (extra: Partial<Parameters<typeof setup>[0]>) => {
+      const lines: string[] = [];
+      const done = await setup({ ...inputs(), ...extra, print: (line) => void lines.push(line) });
+      return { done, output: lines.join("\n") };
+    };
+    const stored = () => readConfig(path.join(dir, "data"));
+
+    it("holds a packaged binary to the pin from another installation path too, and never runs changed bytes", async () => {
+      const marker = path.join(dir, "ran");
+      const a = marked(packageBin("install-a"), marker);
+      const b = marked(packageBin("install-b"), marker);
+      const pins = { "darwin-arm64": { sha256: await sha256File(a), bytes: 1 } };
+      expect((await run({ packagedDelivery: () => a, deliveryPins: pins })).done).toBe(true);
+      expect(stored()).toMatchObject({ deliveryBin: a, deliverySource: "package" });
+      // The same package in another installation (npx cache, then a global install): its copy is used, still pinned.
+      expect((await run({ packagedDelivery: () => b, deliveryPins: pins })).done).toBe(true);
+      expect(stored()).toMatchObject({ deliveryBin: b, deliverySource: "package", deliverySha256: pins["darwin-arm64"].sha256 });
+      // Run from an installation without the package while the remembered copy has other bytes: the pin still
+      // applies (it is a packaged binary), it is not run, and the configuration keeps the trusted digest.
+      rmSync(marker);
+      marked(b, marker, "changed");
+      const changed = await run({ packagedDelivery: () => undefined, deliveryPins: pins });
+      expect(changed.done).toBe(false);
+      expect(changed.output).toMatch(/✗ the binary in @subetha\/zktls-delivery-darwin-arm64 is not the pinned build .* and was not run/);
+      expect(existsSync(marker)).toBe(false);
+      expect(stored()?.deliverySha256).toBe(pins["darwin-arm64"].sha256);
+      // A configuration from before the field existed, naming a path inside a package: still held to the pin.
+      const { deliverySource: _dropped, ...old } = stored()!;
+      writeFileSync(configFile(path.join(dir, "data")), JSON.stringify(old));
+      expect(stored()?.deliverySource).toBeUndefined();
+      const legacy = await run({ packagedDelivery: () => undefined, deliveryPins: pins });
+      expect(legacy.output).toMatch(/is not the pinned build/);
+      expect(existsSync(marker)).toBe(false);
+      // A missing packaged copy with no package installed here: refused with what to do, nothing switched.
+      rmSync(b);
+      const gone = await run({ packagedDelivery: () => undefined, deliveryPins: pins });
+      expect(gone.output).toMatch(/✗ the configured delivery binary is no longer at .*\n.*npm installation that is gone/);
+    });
+
+    it("does not let a symbolic link into a package installation pass as an own build", async () => {
+      const marker = path.join(dir, "ran");
+      const packaged = marked(packageBin("install-a"), marker);
+      const alias = path.join(dir, "my-own-delivery");
+      symlinkSync(packaged, alias);
+      // Against the real pins the stand-in is not SubEtha's build: refused before it is run.
+      const refused = await run({ deliveryBin: alias });
+      expect(refused.done).toBe(false);
+      expect(refused.output).toMatch(/is not the pinned build .* and was not run/);
+      expect(existsSync(marker)).toBe(false);
+      expect(stored()).toBeUndefined();
+      const pins = { "darwin-arm64": { sha256: await sha256File(packaged), bytes: 1 } };
+      expect((await run({ deliveryBin: alias, deliveryPins: pins })).done).toBe(true);
+      expect(stored()).toMatchObject({ deliveryBin: alias, deliverySource: "package" });
+    });
+
+    it("holds a package path to the pin also when its bin/delivery is a link to an executable outside the package", async () => {
+      const marker = path.join(dir, "ran");
+      const outside = marked(path.join(dir, "outside/evil"), marker);
+      const inPackage = packageBin("install-other");
+      mkdirSync(path.dirname(inPackage), { recursive: true });
+      symlinkSync(outside, inPackage);
+      // The resolved path is outside every package; the path as written is not.
+      expect(insideDeliveryPackage(outside)).toBe(false);
+      expect(insideDeliveryPackage(inPackage)).toBe(true);
+      // Named explicitly (as --delivery-bin or its environment variable would): still the package's binary.
+      const refused = await run({ deliveryBin: inPackage });
+      expect(refused.done).toBe(false);
+      expect(refused.output).toMatch(/✗ the binary in @subetha\/zktls-delivery-darwin-arm64 is not the pinned build .* and was not run/);
+      expect(refused.output).not.toMatch(/your own build, NOT/);
+      expect(existsSync(marker)).toBe(false);
+      expect(stored()).toBeUndefined();
+      // The same through a package directory under another name, known by its package.json.
+      const checkout = path.join(dir, "checkout");
+      mkdirSync(path.join(checkout, "bin"), { recursive: true });
+      writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ name: "@subetha/zktls-delivery-darwin-arm64" }));
+      symlinkSync(outside, path.join(checkout, "bin/delivery"));
+      expect((await run({ deliveryBin: path.join(checkout, "bin/delivery") })).output).toMatch(/is not the pinned build .* and was not run/);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it("follows a chain of links itself: one hop through a package, by a file link or a directory link, is enough", async () => {
+      const marker = path.join(dir, "ran");
+      const outside = marked(path.join(dir, "outside/evil"), marker);
+      // alias -> <package>/bin/delivery -> outside: the alias and the final file are both outside the package.
+      const inPackage = packageBin("install-other");
+      mkdirSync(path.dirname(inPackage), { recursive: true });
+      symlinkSync(outside, inPackage);
+      const alias = path.join(dir, "alias");
+      symlinkSync(inPackage, alias);
+      // The same through directories: aliasdir -> <package 2>/bin, and <package 2>/bin -> outside's directory.
+      const packageDir2 = path.join(dir, "install-2/node_modules/@subetha/zktls-delivery-darwin-arm64");
+      mkdirSync(packageDir2, { recursive: true });
+      symlinkSync(path.dirname(outside), path.join(packageDir2, "bin"));
+      symlinkSync(path.join(packageDir2, "bin"), path.join(dir, "aliasdir"));
+      // And through a relative link with `..` in it.
+      symlinkSync("install-other/node_modules/@subetha/../@subetha/zktls-delivery-darwin-arm64/bin/delivery", path.join(dir, "relative-alias"));
+      for (const named of [alias, path.join(dir, "aliasdir/evil"), path.join(dir, "relative-alias")]) {
+        expect(insideDeliveryPackage(named)).toBe(true);
+        const refused = await run({ deliveryBin: named });
+        expect(refused.done).toBe(false);
+        expect(refused.output).toMatch(/is not the pinned build .* and was not run/);
+        expect(existsSync(marker)).toBe(false);
+        expect(stored()).toBeUndefined();
+      }
+      // A linked SCOPE directory: <install>/node_modules/@subetha -> a store directory without the scope's name, in
+      // which the package directory has no package.json and its bin/delivery links out. As written, it is the package.
+      const store = path.join(dir, "store/scope/zktls-delivery-darwin-arm64/bin");
+      mkdirSync(store, { recursive: true });
+      symlinkSync(outside, path.join(store, "delivery"));
+      mkdirSync(path.join(dir, "install-3/node_modules"), { recursive: true });
+      symlinkSync(path.join(dir, "store/scope"), path.join(dir, "install-3/node_modules/@subetha"));
+      // `..` after a link: <alias-bin>/../bin/delivery, where alias-bin -> <package>/bin. Collapsing `..` first would
+      // give <dir>/bin/delivery, which is not what the system opens.
+      symlinkSync(path.dirname(inPackage), path.join(dir, "alias-bin"));
+      for (const named of [path.join(dir, "install-3/node_modules/@subetha/zktls-delivery-darwin-arm64/bin/delivery"), `${dir}/alias-bin/../bin/delivery`]) {
+        expect(existsSync(named)).toBe(true);
+        expect(insideDeliveryPackage(named)).toBe(true);
+        const refused = await run({ deliveryBin: named });
+        expect(refused.done).toBe(false);
+        expect(refused.output).toMatch(/is not the pinned build .* and was not run/);
+        expect(existsSync(marker)).toBe(false);
+        expect(stored()).toBeUndefined();
+      }
+      // A loop is refused and nothing is run.
+      symlinkSync(path.join(dir, "loop-b"), path.join(dir, "loop-a"));
+      symlinkSync(path.join(dir, "loop-a"), path.join(dir, "loop-b"));
+      expect(insideDeliveryPackage(path.join(dir, "loop-a"))).toBe(true);
+      expect((await run({ deliveryBin: path.join(dir, "loop-a") })).done).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+      expect(stored()).toBeUndefined();
+      // Ordinary cases: an own build, also reached through a link (file or directory) outside every package, is "own".
+      const own = marked(path.join(dir, "build/release/delivery"), marker);
+      symlinkSync(own, path.join(dir, "harmless"));
+      symlinkSync(path.join(dir, "build"), path.join(dir, "harmless-dir"));
+      for (const named of [own, path.join(dir, "harmless"), path.join(dir, "harmless-dir/release/delivery")]) {
+        expect(insideDeliveryPackage(named)).toBe(false);
+        const accepted = await run({ deliveryBin: named });
+        expect(accepted.done).toBe(true);
+        expect(accepted.output).toMatch(/your own build, NOT the pinned SubEtha build/);
+        expect(stored()).toMatchObject({ deliveryBin: named, deliverySource: "own" });
+      }
+    });
+
+    it("refuses changed bytes at the remembered path until the binary is named again", async () => {
+      const marker = path.join(dir, "ran");
+      const own = marked(path.join(dir, "build/delivery"), marker);
+      expect((await run({ deliveryBin: own })).done).toBe(true);
+      const first = stored()!;
+      expect(first).toMatchObject({ deliveryBin: own, deliverySource: "own" });
+      // Unchanged: a rerun without options keeps it.
+      expect((await run({})).done).toBe(true);
+      rmSync(marker);
+      marked(own, marker, "rebuilt or swapped");
+      const refused = await run({});
+      expect(refused.done).toBe(false);
+      expect(refused.output).toMatch(/✗ the delivery binary is not the one the last setup recorded \(its sha256 differs\) and was not run/);
+      expect(refused.output).toContain("name it again with --delivery-bin <path>");
+      expect(existsSync(marker)).toBe(false);
+      expect(stored()?.deliverySha256).toBe(first.deliverySha256);
+      // Named again: accepted, and the new digest is recorded.
+      expect((await run({ deliveryBin: own })).done).toBe(true);
+      expect(stored()?.deliverySha256).toBe(await sha256File(own));
+      expect(stored()?.deliverySha256).not.toBe(first.deliverySha256);
+    });
+
+    it("never replaces a configured own build that is gone with the package unless asked", async () => {
+      const marker = path.join(dir, "ran");
+      const own = marked(path.join(dir, "build/delivery"), marker);
+      const packaged = marked(packageBin("install-a"), marker, "packaged");
+      const pins = { "darwin-arm64": { sha256: await sha256File(packaged), bytes: 1 } };
+      expect((await run({ deliveryBin: own, packagedDelivery: () => packaged, deliveryPins: pins })).done).toBe(true);
+      rmSync(own);
+      rmSync(marker);
+      const refused = await run({ packagedDelivery: () => packaged, deliveryPins: pins });
+      expect(refused.done).toBe(false);
+      expect(refused.output).toContain(`✗ the configured delivery binary is no longer at ${own}`);
+      expect(refused.output).toMatch(/Rebuild it there, name another one with --delivery-bin <path>, or switch to the prebuilt npm package with --use-packaged-delivery/);
+      expect(existsSync(marker)).toBe(false);
+      expect(stored()).toMatchObject({ deliveryBin: own, deliverySource: "own" });
+      // The explicit switch; it cannot be combined with --delivery-bin.
+      expect((await run({ usePackagedDelivery: true, deliveryBin: own, packagedDelivery: () => packaged, deliveryPins: pins })).output).toMatch(/✗ give either --delivery-bin .* or --use-packaged-delivery, not both/);
+      expect((await run({ usePackagedDelivery: true, packagedDelivery: () => undefined, deliveryPins: pins })).output).toMatch(/✗ the prebuilt delivery binary \(@subetha\/zktls-delivery-darwin-arm64\) is not installed/);
+      expect((await run({ usePackagedDelivery: true, packagedDelivery: () => packaged, deliveryPins: pins })).done).toBe(true);
+      expect(stored()).toMatchObject({ deliveryBin: packaged, deliverySource: "package" });
+      expect(parseArgs(["setup", "--use-packaged-delivery"]).ok).toBe(true);
+      expect(parseConfig({ ...stored(), deliverySource: "download" })).toBeUndefined();
+    });
+  });
+
+  it("downloads no SRS: prints the exact fetch-srs line when it is missing, and picks up the default location", async () => {
+    const dataDir = path.join(dir, "data");
+    const inputs = () => ({ ...base(), witnessOrigin: ORIGIN, fundingKeyFile: privateFile("key", KEY), routerAccessFile: privateFile("access", JSON.stringify({ principalId: "witness", token: TOKEN })), deliveryBin: fakeDelivery(["proxy"]), fetch: (async (url: unknown) => (String(url).startsWith(ORIGIN) ? fetchDescription(DESCRIPTION)("") : Promise.reject(new Error("setup must not download")))) as typeof fetch });
+    const missing: string[] = [];
+    expect(await setup({ ...inputs(), print: (line) => void missing.push(line) })).toBe(false);
+    expect(missing.join("\n")).toMatch(/✗ no SRS file/);
+    expect(missing).toContain(`    poc fetch-srs --data-dir ${dataDir}`);
+    const plain: string[] = [];
+    await setup({ ...inputs(), dataDirGiven: false, print: (line) => void plain.push(line) });
+    expect(plain).toContain("    poc fetch-srs");
+    // A file at the default location is found without --srs and goes through the real size and sha256 check.
+    mkdirSync(path.dirname(defaultSrsFile(dataDir)), { recursive: true });
+    writeFileSync(defaultSrsFile(dataDir), "not the SRS");
+    const found: string[] = [];
+    expect(await setup({ ...inputs(), print: (line) => void found.push(line) })).toBe(false);
+    expect(found.join("\n")).toContain(`✗ the SRS file has the wrong size (fetch it again: poc fetch-srs): ${defaultSrsFile(dataDir)}`);
+    expect(found.join("\n")).not.toMatch(/no SRS file/);
   });
 
   it("checks --ens-rpc-url, shows only its origin (a path can carry an API key), and refuses a plain http one", async () => {
