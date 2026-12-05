@@ -238,9 +238,10 @@ export function relaySession(client: Duplex, verifier: Duplex, options: RelayOpt
  * Watches the client socket between the end of the header block and the `101`: it is read, and nothing read is
  * kept or forwarded. A client that closes (also gracefully: a FIN on an otherwise idle socket) or that sends any byte
  * before it was told the attach succeeded is `gone` from that moment. Bounded: the first early chunk is dropped and
- * the socket is paused again.
+ * the socket is paused again. Exported for the grant stream's front (`grant-front.ts`), which watches its client the
+ * same way.
  */
-function watchClient(socket: Duplex, onGone: (why: "closed" | "early_bytes") => void): { gone(): boolean; release(): void } {
+export function watchClient(socket: Duplex, onGone: (why: "closed" | "early_bytes") => void): { gone(): boolean; release(): void } {
   let gone = false;
   const leave = (why: "closed" | "early_bytes"): void => {
     if (gone) return;
@@ -267,15 +268,19 @@ function watchClient(socket: Duplex, onGone: (why: "closed" | "early_bytes") => 
   };
 }
 
-/** Writes the `101`, and only once it is flushed starts the relay. A client that is gone ends the session unforwarded. */
-function startSession(client: Duplex, session: Extract<AttachSessionResult, { ok: true }>, now: () => number): void {
+/**
+ * Writes the `101`, and only once it is flushed starts the relay. A client that is gone ends the session unforwarded.
+ * `head` builds the `101` header block from the session's nonce: the session route's own by default; the grant
+ * stream's front passes its sibling (`grantSwitchingProtocolsHead`). Exported for `grant-front.ts`.
+ */
+export function startSession(client: Duplex, session: Extract<AttachSessionResult, { ok: true }>, now: () => number, head: (nonce: string) => string = switchingProtocolsHead): void {
   const zero = { toVerifier: 0, fromVerifier: 0 };
   if (client.destroyed || !client.writable) {
     session.onEnd("peer_closed", zero);
     return;
   }
   if (client instanceof net.Socket) client.setNoDelay(true);
-  client.write(switchingProtocolsHead(session.nonce), "latin1", (error) => {
+  client.write(head(session.nonce), "latin1", (error) => {
     if ((error !== undefined && error !== null) || client.destroyed) {
       client.destroy();
       session.onEnd("peer_closed", zero);

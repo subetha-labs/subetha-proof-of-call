@@ -13,8 +13,10 @@
  * No key material is in the repository: payers are generated per run.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import type { IncomingMessage, Server } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
+import { writeHeapSnapshot } from "node:v8";
 import net, { type AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,9 +25,28 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import { canonicalJson, type PurchaseFacts } from "../../packages/protocol/src/witness.js";
 import { encodeSessionRequest, SESSION_PATH_PREFIX, SESSION_REQUEST_VERSION, SESSION_UPGRADE_TOKEN, sessionRequestText, type VerifierSessionRequest } from "../../packages/protocol/src/verifier-session.js";
+import {
+  encodeGranteeRequest,
+  GRANT_PATH,
+  GRANT_UPGRADE_TOKEN,
+  GRANT_VERSION,
+  grantBody,
+  GRANTEE_REQUEST_VERSION,
+  granteeSessionText,
+  grantSessionPath,
+  grantSha256,
+  grantText,
+  grantTextOf,
+  grantViewPath,
+  HEADER_GRANT_SESSION_REQUEST,
+  type ExecutionGrant,
+  type GranteeSessionRequest,
+} from "../../packages/protocol/src/execution-grant.js";
 import { pidAlive } from "../../witness/src/containment.js";
 import { ExecutorRunner } from "../../witness/src/executor.js";
-import { WitnessGateway, type AttachSessionResult } from "../../witness/src/gateway.js";
+import { WitnessGateway, type Answer, type AttachSessionResult } from "../../witness/src/gateway.js";
+import { GRANT_LIMITS_V1, GrantLimits, type GrantLimitValues } from "../../witness/src/grant-limits.js";
+import { GrantStore, type GrantRegistration } from "../../witness/src/grant-store.js";
 import { startWitnessServer } from "../../witness/src/http.js";
 import type { Caller, WitnessRouterFacts } from "../../witness/src/router-facts.js";
 import { FifoScheduler } from "../../witness/src/scheduler.js";
@@ -299,6 +320,7 @@ export class FrontHarness extends Harness {
       owns: (paymentId, caller) => this.facts.owns(paymentId, caller),
       purchase: async (paymentId, caller) => {
         this.factsStarted.push(paymentId);
+        this.factsCallers.push({ paymentId, caller });
         const wait = this.factsWait.get(paymentId);
         if (wait !== undefined) await wait;
         try {
@@ -308,10 +330,14 @@ export class FrontHarness extends Harness {
         }
       },
     };
+    // Worker-executor mode (task WS1): only a harness whose config switches the mode on gets the grant seams; every
+    // other harness builds its gateway exactly as before (the gateway then opens its own default grant store).
+    const grantSeams = this.config.workerExecutor === true ? this.buildGrantSeams() : {};
     gateway = new WitnessGateway({
       config: { origin: ORIGIN, routerRecipient: ROUTER_RECIPIENT, runDir: this.runDir, enabled: true, capacity, catalogue: { version: "test-1", profiles: [] }, ...this.config },
       store: this.store,
       sessions: this.sessions,
+      ...grantSeams,
       facts,
       scheduler: this.scheduler,
       runner: this.runner,
@@ -458,6 +484,141 @@ export class FrontHarness extends Harness {
     return response;
   }
 
+  // -------------------------------------------------------------------------------------------------------------
+  // Worker-executor mode (task WS1): grants, registrations, the grantee's attach. Additions only.
+  // -------------------------------------------------------------------------------------------------------------
+
+  /** Every facts read the gateway made, with the credentials it presented (whose credentials read which purchase). */
+  readonly factsCallers: { readonly paymentId: string; readonly caller: Caller }[] = [];
+  /** The registration store and the limits of the last gateway built with `config.workerExecutor: true`. */
+  grants!: GrantStore;
+  grantLimits!: GrantLimits;
+  /** The limit values of the next gateway built (default: design 5.4's). */
+  grantLimitValues: GrantLimitValues = GRANT_LIMITS_V1;
+
+  /** The grant seams of a gateway with the mode on: its own store on the data directory, limits on the harness clock. */
+  buildGrantSeams(): { readonly grants: GrantStore; readonly grantLimits: GrantLimits; readonly grantCredentialsMax?: number } {
+    this.grants = new GrantStore(this.dataDir);
+    this.grantLimits = new GrantLimits(this.grantLimitValues, () => this.now());
+    return { grants: this.grants, grantLimits: this.grantLimits, ...(this.grantCredentialsMax === undefined ? {} : { grantCredentialsMax: this.grantCredentialsMax }) };
+  }
+  /** A lower bound on the owners' credentials the next gateway keeps in memory (default: the gateway's own 1,024). */
+  grantCredentialsMax: number | undefined;
+
+  /** A grant for `p` to `grantee`, signed by the payer (text 7.5 with this harness's origin unless overridden). */
+  async grant(p: Purchase, grantee: string, options: GrantOptions = {}): Promise<ExecutionGrant> {
+    const fields = {
+      witnessOrigin: options.origin ?? ORIGIN,
+      paymentId: options.paymentId ?? p.paymentId,
+      orderId: options.orderId ?? p.orderId,
+      intentSha256: options.intentSha256 ?? p.intentSha256,
+      finalOrderSha256: options.finalOrderSha256 ?? p.finalOrderSha256,
+      grantee,
+      nonce: options.nonce ?? "a".repeat(32),
+      expiresAtMs: options.expiresAtMs ?? this.now() + 60_000,
+    };
+    const payerSignature = await (options.signer ?? PAYER).signMessage({ message: options.signedText ?? grantText(fields) });
+    return { version: GRANT_VERSION, paymentId: fields.paymentId, orderId: fields.orderId, intentSha256: fields.intentSha256, finalOrderSha256: fields.finalOrderSha256, grantee, nonce: fields.nonce, expiresAtMs: fields.expiresAtMs, payerSignature };
+  }
+
+  /** The digest the witness records for a grant: of the 7.5 text with the witness's own origin. */
+  grantDigest(grant: ExecutionGrant): string {
+    return grantSha256(grantTextOf(grant, ORIGIN));
+  }
+
+  /** `gateway.registerGrant` directly (no HTTP), with the owner's credentials of `p` unless overridden. */
+  register(p: Purchase, grant: ExecutionGrant, options: { readonly credentials?: Partial<Caller>; readonly ip?: string; readonly body?: Uint8Array } = {}): Promise<Answer> {
+    return this.gateway.registerGrant({ body: options.body ?? Buffer.from(grantBody(grant), "utf8"), headers: this.headers(p, options.credentials ?? {}), ip: options.ip ?? "203.0.113.21" });
+  }
+
+  /** `gateway.readGrant` directly. */
+  grantView(p: Purchase, credentials: Partial<Caller> = {}, ip = "203.0.113.22"): Promise<Answer> {
+    return this.gateway.readGrant({ paymentId: p.paymentId, headers: this.headers(p, credentials), ip });
+  }
+
+  /** A grantee session request (text 7.6) for `grantDigest`, signed by `worker`. */
+  async granteeRequest(p: Purchase | string, grantDigest: string, worker: Account, options: GranteeRequestOptions = {}): Promise<GranteeSessionRequest> {
+    const fields = {
+      witnessOrigin: options.origin ?? ORIGIN,
+      paymentId: typeof p === "string" ? p : p.paymentId,
+      grantSha256: grantDigest,
+      nonce: options.nonce ?? "c".repeat(32),
+      expiresAtMs: options.expiresAtMs ?? this.now() + 30_000,
+    };
+    const granteeSignature = await worker.signMessage({ message: options.signedText ?? granteeSessionText(fields) });
+    return { version: GRANTEE_REQUEST_VERSION, paymentId: fields.paymentId, grantSha256: fields.grantSha256, nonce: fields.nonce, expiresAtMs: fields.expiresAtMs, granteeSignature };
+  }
+
+  /** The encoded `x-subetha-grant-session-request` value. */
+  async granteeHeader(p: Purchase | string, grantDigest: string, worker: Account, options: GranteeRequestOptions = {}): Promise<string> {
+    return encodeGranteeRequest(await this.granteeRequest(p, grantDigest, worker, options));
+  }
+
+  /** `gateway.attachGrantee` directly (no HTTP). A successful result is remembered and ended on cleanup. */
+  async attachGrantee(p: Purchase | string, header: string, options: { readonly ip?: string; readonly clientAlive?: () => boolean; readonly cancelled?: () => boolean } = {}): Promise<AttachSessionResult> {
+    const result = await this.gateway.attachGrantee({
+      paymentId: typeof p === "string" ? p : p.paymentId,
+      grantRequestHeader: header,
+      ip: options.ip ?? "203.0.113.31",
+      clientAlive: options.clientAlive ?? (() => true),
+      cancelled: options.cancelled ?? (() => false),
+    });
+    if (result.ok) this.attached.push(result);
+    return result;
+  }
+
+  /** The registration record file of a purchase. */
+  grantRecordFile(p: Purchase | string): string {
+    return path.join(this.grants.grantsDir, `${recordKey(typeof p === "string" ? p : p.paymentId)}.json`);
+  }
+
+  /** One registration over HTTP: the exact body `grantBody(grant)` unless `body` is given. */
+  async httpRegister(port: number, p: Purchase, grant: ExecutionGrant, options: GrantHttpOptions & { readonly body?: string; readonly contentType?: string | null } = {}): Promise<RawResponse | undefined> {
+    const body = Buffer.from(options.body ?? grantBody(grant), "utf8");
+    const headers: (readonly [string, string])[] = [
+      ...(options.credentials === null ? [] : this.credentialHeaders(p, options.credentials ?? {})),
+      ...(options.contentType === null ? [] : ([["content-type", options.contentType ?? "application/json"]] as [string, string][])),
+      ["content-length", String(body.length)],
+      ["x-test-ip", options.ip ?? "198.51.100.210"],
+      ["connection", "close"],
+      ...(options.more ?? []),
+    ];
+    const response = await rawRequest(port, requestText(p.paymentId, headers, { method: "POST", target: GRANT_PATH }), { extra: body });
+    if (response !== undefined) this.clients.push(response.socket);
+    return response;
+  }
+
+  /** One grant view read over HTTP. `credentials: null` sends none. */
+  async httpGrantView(port: number, p: Purchase | string, options: GrantHttpOptions = {}): Promise<RawResponse | undefined> {
+    const paymentId = typeof p === "string" ? p : p.paymentId;
+    const headers: (readonly [string, string])[] = [
+      ...(options.credentials === null || typeof p === "string" ? [] : this.credentialHeaders(p, options.credentials ?? {})),
+      ["x-test-ip", options.ip ?? "198.51.100.211"],
+      ["connection", "close"],
+      ...(options.more ?? []),
+    ];
+    const response = await rawRequest(port, requestText(paymentId, headers, { target: grantViewPath(paymentId) }));
+    if (response !== undefined) this.clients.push(response.socket);
+    return response;
+  }
+
+  /** The header block of a well-formed grantee attach (design 3.4): no Router credential header. */
+  granteeAttachText(p: Purchase | string, header: string, options: { readonly ip?: string; readonly more?: readonly (readonly [string, string])[] } = {}): string {
+    const paymentId = typeof p === "string" ? p : p.paymentId;
+    return requestText(
+      paymentId,
+      [["connection", "Upgrade"], ["upgrade", GRANT_UPGRADE_TOKEN], [HEADER_GRANT_SESSION_REQUEST, header], ...(options.ip === undefined ? [] : ([["x-test-ip", options.ip]] as const)), ...(options.more ?? [])],
+      { target: grantSessionPath(paymentId) },
+    );
+  }
+
+  /** One grantee attach over HTTP. The client socket is remembered and destroyed on cleanup. */
+  async httpGranteeAttach(port: number, p: Purchase | string, header: string, options: { readonly ip?: string; readonly more?: readonly (readonly [string, string])[]; readonly extra?: Buffer } = {}): Promise<RawResponse | undefined> {
+    const response = await rawRequest(port, this.granteeAttachText(p, header, options), options.extra === undefined ? {} : { extra: options.extra });
+    if (response !== undefined) this.clients.push(response.socket);
+    return response;
+  }
+
   /** Ends everything a test left open: client sockets, sessions, listeners, the Verifier double, the scheduler. */
   async cleanup(): Promise<void> {
     for (const socket of this.clients.splice(0)) socket.destroy();
@@ -484,6 +645,48 @@ export async function frontHarness(setup: (h: FrontHarness) => void = () => unde
   return h;
 }
 
+export interface GrantOptions {
+  readonly paymentId?: string;
+  readonly nonce?: string;
+  readonly expiresAtMs?: number;
+  readonly signer?: Account;
+  readonly orderId?: string;
+  readonly intentSha256?: string;
+  readonly finalOrderSha256?: string;
+  /** The witness origin in the signed text (the gateway always rebuilds the text with its own). */
+  readonly origin?: string;
+  /** Signs this text instead of the 7.5 text (another kind of signature). */
+  readonly signedText?: string;
+}
+
+export interface GranteeRequestOptions {
+  readonly nonce?: string;
+  readonly expiresAtMs?: number;
+  readonly origin?: string;
+  /** Signs this text instead of the 7.6 text. */
+  readonly signedText?: string;
+}
+
+export interface GrantHttpOptions {
+  /** Overrides of the owner's credentials; `null` sends no credential header at all. */
+  readonly credentials?: Partial<Caller> | null;
+  readonly ip?: string;
+  readonly more?: readonly (readonly [string, string])[];
+}
+
+/** A started `FrontHarness` with the worker-executor mode on (and the payer's mode on, as every front harness). */
+export async function grantHarness(setup: (h: FrontHarness) => void = () => undefined): Promise<FrontHarness> {
+  return frontHarness((h) => {
+    h.config = { ...h.config, workerExecutor: true };
+    setup(h);
+  });
+}
+
+/** The registration record on disk, parsed as JSON (its exact keys are the test's to assert). */
+export function readGrantRecord(h: FrontHarness, p: Purchase | string): GrantRegistration & Record<string, unknown> {
+  return JSON.parse(readFileSync(h.grantRecordFile(p), "utf8")) as GrantRegistration & Record<string, unknown>;
+}
+
 /** A session request with a key the contract does not have (canonical JSON, encoded as the header value). */
 export function encodeRaw(value: unknown): string {
   return Buffer.from(canonicalJson(value), "utf8").toString("base64url");
@@ -493,7 +696,15 @@ export function encodeRaw(value: unknown): string {
 // Daemon mode: a real gateway process for the kill tests (RT-29)
 // ---------------------------------------------------------------------------------------------------------------
 
-export type PausePoint = "record_tmp_written" | "record_renamed";
+/** `record_synced` (added by task WS1): the record's directory is synced — it is durable — and `write` has not returned. */
+export type PausePoint = "record_tmp_written" | "record_renamed" | "record_synced";
+
+/** The sha256 (hex) of each of an owner's three credential values: all the daemon is told of a "hashed" purchase's owner. */
+export interface OwnerSha256 {
+  readonly principalId: string;
+  readonly token: string;
+  readonly ownerKey: string;
+}
 
 export interface DaemonConfig {
   readonly dataDir: string;
@@ -505,12 +716,33 @@ export interface DaemonConfig {
   readonly purchases: readonly { readonly facts: PurchaseFacts; readonly owner: Caller }[];
   /** Blocks the whole process at this step of the `write`-th session-record publication (1-based). */
   readonly pause?: { readonly point: PausePoint; readonly write: number };
+  // ---- task WS1 (additions; a config without them starts exactly the daemon of B1) ----
+  /** The worker-executor mode on, with a registration store on the data directory. */
+  readonly workerExecutor?: boolean;
+  /** Blocks the whole process at this step of the first registration-record publication. */
+  readonly grantPause?: { readonly point: "record_tmp_written" | "record_renamed" };
+  /**
+   * More purchases, whose owners the daemon knows by the sha256 of their credentials only: the Router double hashes
+   * what a caller presents and compares. No credential value of these owners is in the daemon's configuration or in
+   * its Router double, so a heap snapshot of the daemon shows what the GATEWAY keeps of them.
+   */
+  readonly hashedPurchases?: readonly { readonly facts: PurchaseFacts; readonly ownerSha256: OwnerSha256 }[];
+  /**
+   * Opens the control listener (127.0.0.1, its port in `ready.json` as `controlPort`) and runs the gateway on a clock
+   * the test SETS: `POST /clock?nowMs=<ms since epoch>` freezes the gateway's clock at that instant (until the next
+   * such call; before the first one it is the system clock), `POST /heap?name=<name>` writes
+   * `<stateDir>/<name>.heapsnapshot`, `GET /state` answers the gateway's counts and every facts read as
+   * { paymentId, ownerKeySha256 }.
+   */
+  readonly control?: boolean;
 }
 
 export interface Daemon {
   readonly child: ChildProcess;
   readonly pid: number;
   readonly port: number;
+  /** The control listener's port (`DaemonConfig.control`). */
+  readonly controlPort?: number;
   readonly recovered: Readonly<Record<string, number>>;
   /** Waits until the daemon has reached its pause point. */
   paused(): Promise<void>;
@@ -536,10 +768,10 @@ export async function startDaemon(config: DaemonConfig): Promise<Daemon> {
       resolve();
     }),
   );
-  const readReady = (): { pid: number; port: number; recovered: Record<string, number> } | undefined => {
+  const readReady = (): { pid: number; port: number; controlPort?: number; recovered: Record<string, number> } | undefined => {
     try {
       const text = readFileSync(readyFile, "utf8");
-      return text === "" ? undefined : (JSON.parse(text) as { pid: number; port: number; recovered: Record<string, number> });
+      return text === "" ? undefined : (JSON.parse(text) as { pid: number; port: number; controlPort?: number; recovered: Record<string, number> });
     } catch {
       return undefined;
     }
@@ -559,6 +791,7 @@ export async function startDaemon(config: DaemonConfig): Promise<Daemon> {
     child,
     pid: ready.pid,
     port: ready.port,
+    ...(ready.controlPort === undefined ? {} : { controlPort: ready.controlPort }),
     recovered: ready.recovered,
     paused: () => until(() => existsSync(pausedFile) && readFileSync(pausedFile, "utf8") !== "", 15_000, "the daemon's pause point"),
     kill: async () => {
@@ -571,14 +804,29 @@ export async function startDaemon(config: DaemonConfig): Promise<Daemon> {
 async function daemonMain(configFile: string): Promise<void> {
   const config = JSON.parse(readFileSync(configFile, "utf8")) as DaemonConfig;
   const purchases = new Map(config.purchases.map((entry) => [entry.facts.paymentId, entry]));
+  const hashed = new Map((config.hashedPurchases ?? []).map((entry) => [entry.facts.paymentId, entry]));
+  const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+  /** Every facts read: which purchase, and the sha256 of the owner key presented for it (never the key). */
+  const factsReads: { paymentId: string; ownerKeySha256: string }[] = [];
+  /** The control listener's clock: frozen at the instant last set; the system clock until then. */
+  let frozenMs: number | undefined;
+  const controlledNow = (): number => frozenMs ?? Date.now();
   const lookup = (paymentId: string, caller: Caller): PurchaseFacts | "not_found" => {
+    const byHash = hashed.get(paymentId);
+    if (byHash !== undefined) {
+      const owner = byHash.ownerSha256;
+      return sha(caller.principalId) === owner.principalId && sha(caller.token) === owner.token && sha(caller.ownerKey) === owner.ownerKey ? byHash.facts : "not_found";
+    }
     const entry = purchases.get(paymentId);
     if (entry === undefined || entry.owner.principalId !== caller.principalId || entry.owner.token !== caller.token || entry.owner.ownerKey !== caller.ownerKey) return "not_found";
     return entry.facts;
   };
   const facts: WitnessRouterFacts = {
     owns: async (paymentId, caller) => lookup(paymentId, caller) !== "not_found",
-    purchase: async (paymentId, caller) => lookup(paymentId, caller),
+    purchase: async (paymentId, caller) => {
+      if (config.control === true) factsReads.push({ paymentId, ownerKeySha256: sha(caller.ownerKey) });
+      return lookup(paymentId, caller);
+    },
   };
   const sessions = new SessionStore(config.dataDir);
   let writes = 0;
@@ -598,10 +846,23 @@ async function daemonMain(configFile: string): Promise<void> {
   const scheduler = new FifoScheduler({ capacity: 2 });
   let gateway: WitnessGateway | undefined;
   const runner = new ExecutorRunner({ lab: { file: process.execPath, prefixArgs: [FAKE_DELIVERY], srsFile: config.controlFile }, version: "fake-1", onCleanupFailure: () => gateway?.cleanupFailed(), killGraceMs: 300 });
+  // Task WS1: the registration store (the session store above has created the data directory), with its pause point.
+  const grants = config.workerExecutor === true ? new GrantStore(config.dataDir) : undefined;
+  if (grants !== undefined && config.grantPause !== undefined) {
+    const pauseAt = config.grantPause.point;
+    grants.crashAt = (point) => {
+      if (point !== pauseAt) return;
+      writeFileSync(path.join(config.stateDir, "paused"), `${process.pid}\n`);
+      const cell = new Int32Array(new SharedArrayBuffer(4));
+      for (;;) Atomics.wait(cell, 0, 0);
+    };
+  }
   gateway = new WitnessGateway({
-    config: { origin: ORIGIN, routerRecipient: ROUTER_RECIPIENT, runDir: config.runDir, enabled: true, capacity: 2, catalogue: { version: "test-1", profiles: [] }, requesterExecutor: true },
+    config: { origin: ORIGIN, routerRecipient: ROUTER_RECIPIENT, runDir: config.runDir, enabled: true, capacity: 2, catalogue: { version: "test-1", profiles: [] }, requesterExecutor: true, ...(config.workerExecutor === true ? { workerExecutor: true } : {}) },
     store: new ExecutionStore(config.dataDir),
     sessions,
+    ...(grants === undefined ? {} : { grants }),
+    ...(config.control === true ? { now: controlledNow } : {}),
     facts,
     scheduler,
     runner,
@@ -616,8 +877,63 @@ async function daemonMain(configFile: string): Promise<void> {
     process.stderr.write(`front daemon: start refused: ${result.reason}\n`);
     process.exit(3);
   }
-  const server = await startWitnessServer(gateway, { port: 0, host: "127.0.0.1", allowedHosts: [HOST] });
-  writeFileSync(path.join(config.stateDir, "ready.json"), JSON.stringify({ pid: process.pid, port: (server.address() as AddressInfo).port, recovered: result.recovered }));
+  const server = await startWitnessServer(gateway, { port: 0, host: "127.0.0.1", allowedHosts: [HOST], ...(config.control === true ? { now: controlledNow } : {}) });
+  let controlPort: number | undefined;
+  if (config.control === true) {
+    const started = gateway;
+    const control = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const reply = (status: number, body: unknown): void => {
+        const bytes = Buffer.from(JSON.stringify(body));
+        res.writeHead(status, { "content-type": "application/json", "content-length": String(bytes.length), connection: "close" });
+        res.end(bytes);
+      };
+      try {
+        if (req.method === "POST" && url.pathname === "/clock" && /^[0-9]{10,15}$/.test(url.searchParams.get("nowMs") ?? "")) {
+          frozenMs = Number(url.searchParams.get("nowMs"));
+          reply(200, { nowMs: frozenMs });
+        } else if (req.method === "POST" && url.pathname === "/heap" && /^[a-z0-9-]{1,32}$/.test(url.searchParams.get("name") ?? "")) {
+          const name = `${url.searchParams.get("name")}.heapsnapshot`;
+          // Synchronous, after a full collection: what the file names is what is still reachable in this process.
+          writeHeapSnapshot(path.join(config.stateDir, name));
+          reply(200, { name });
+        } else if (req.method === "GET" && url.pathname === "/state") {
+          reply(200, { grantLoad: started.grantLoad, sessionLoad: started.sessionLoad, factsReads });
+        } else {
+          reply(404, { error: "not_found" });
+        }
+      } catch {
+        reply(500, { error: "internal" });
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      control.once("error", reject);
+      control.listen(0, "127.0.0.1", () => resolve());
+    });
+    controlPort = (control.address() as AddressInfo).port;
+  }
+  writeFileSync(path.join(config.stateDir, "ready.json"), JSON.stringify({ pid: process.pid, port: (server.address() as AddressInfo).port, ...(controlPort === undefined ? {} : { controlPort }), recovered: result.recovered }));
+}
+
+/** One request to a daemon's control listener (`DaemonConfig.control`); resolves to the parsed JSON answer. */
+export function daemonControl(daemon: Daemon, method: "GET" | "POST", target: string): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (daemon.controlPort === undefined) {
+      reject(new Error("the daemon has no control listener"));
+      return;
+    }
+    const request = httpRequest({ host: "127.0.0.1", port: daemon.controlPort, method, path: target, agent: false }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => {
+        if (response.statusCode !== 200) reject(new Error(`daemon control answered ${String(response.statusCode)}`));
+        else resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown);
+      });
+    });
+    // A heap snapshot of a loaded process takes a while: no client-side timeout shorter than the test's own.
+    request.on("error", reject);
+    request.end();
+  });
 }
 
 const daemonConfig = process.env["FRONT_DAEMON_CONFIG"];

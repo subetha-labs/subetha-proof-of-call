@@ -7,6 +7,13 @@
  * the re-check and the dial) and `getSession` (the authenticated view read). The front itself (`verifier-front.ts`)
  * only validates the raw request (3.6), writes the answer and relays bytes.
  *
+ * And the worker-executor mode (specs/worker-executor-design.md 5): `registerGrant` (5.1: the purchase's owner
+ * registers the grant its payer signed), `readGrant` (3.3: the owner's view of the registration and of what took the
+ * purchase's one claim) and `attachGrantee` (5.3 steps G1 to G12: the registered grantee's attach — authenticated
+ * from the local registration store before anything about the purchase is read; then the same claim, the same
+ * session record, the same dial and the same relay as the payer's attach). `grant-front.ts` is its wire side. The
+ * owner's Router credentials used for the grantee's facts read are kept in memory only (`#grantCallers`).
+ *
  * HTTP is a thin layer over this class (`http.ts`). Every answer is a fixed reason code; no caller value, no Router
  * answer and no lab output is ever echoed or logged. The final order and the payment header inside it are held only
  * in memory for the comparisons and in the per-execution directory while the session needs them.
@@ -63,8 +70,25 @@ import {
   type VerifierSessionRequest,
   type VerifierSessionView,
 } from "../../packages/protocol/src/verifier-session.js";
+import {
+  decodeGranteeRequest,
+  GRANT_ERRORS,
+  GRANT_VIEW_VERSION,
+  grantExpiryFresh,
+  granteeSessionText,
+  grantSha256,
+  grantTextOf,
+  parseGrantBody,
+  parseGrantView,
+  type ExecutionGrant,
+  type GranteeSessionRequest,
+  type GrantError,
+  type GrantView,
+} from "../../packages/protocol/src/execution-grant.js";
 import type { ContainmentCheck } from "./containment.js";
 import type { ExecutorRunner } from "./executor.js";
+import { GRANT_LIMITS_V1, GrantLimits, type GrantLimitValues } from "./grant-limits.js";
+import { grantRegistrationOf, GrantStore, type GrantRegistration } from "./grant-store.js";
 import { SlidingLimiter, SlotBook } from "./limits.js";
 import { isLoopbackVerifier, RouterFactsUnavailable, type Caller, type WitnessRouterFacts } from "./router-facts.js";
 import type { FifoScheduler } from "./scheduler.js";
@@ -262,6 +286,13 @@ export interface GatewayConfig {
   readonly sessionMaxBytesEachWay?: number;
   /** `WITNESS_SESSION_PAUSE_FILE`: the pause file of session admission (see `readSessionPause`). Default: none. */
   readonly sessionPauseFile?: string;
+  /**
+   * The worker-executor mode (specs/worker-executor-design.md 5): whether NEW grant registrations and NEW grantee
+   * attaches are admitted. Default `false`: both answer `503 mode_off` (a registration after its owner was
+   * authenticated, a grantee attach after the grantee was). Registrations on record are read at every value. The
+   * stages of design 5.5 (`restricted`, the description) are added on top of this seam by task WS2.
+   */
+  readonly workerExecutor?: boolean;
 }
 
 export interface GatewayDeps {
@@ -296,6 +327,21 @@ export interface GatewayDeps {
    * no lower value in a deployment, so this is not configuration).
    */
   readonly sessionIdleMs?: number;
+  /**
+   * The registration store of the worker-executor mode. Default: `<data>/grants` next to the execution store (the
+   * data directory must exist by then: the execution store creates it). When the default cannot be opened the mode
+   * is off for this process and every grant path answers a store fault; nothing else is affected.
+   */
+  readonly grants?: GrantStore;
+  /** The per-payer and per-grantee-key limits (design 5.4). Default: `GRANT_LIMITS_V1` on the gateway's clock. */
+  readonly grantLimits?: GrantLimits;
+  /**
+   * The caller tried to open the registration store and could not (`main.ts`): the gateway opens none itself, the
+   * mode is off with the reason `grant_store_unavailable`, and everything else runs. Ignored when `grants` is given.
+   */
+  readonly grantStoreUnavailable?: boolean;
+  /** Test seam: a LOWER bound on the owners' credentials kept in memory, 1 to `MAX_GRANT_CREDENTIALS` (the default). */
+  readonly grantCredentialsMax?: number;
 }
 
 export interface Answer {
@@ -367,6 +413,73 @@ export const ATTACH_DESTROYED: Answer = Object.freeze({ status: SESSION_ERRORS.i
 function sessionRefusal(code: SessionError, extra: { readonly retryAfterMs?: number; readonly view?: VerifierSessionView } = {}): Answer {
   const retryAfterMs = extra.retryAfterMs === undefined ? undefined : Math.min(MAX_RETRY_AFTER_MS, Math.max(1, Math.ceil(extra.retryAfterMs)));
   return { status: SESSION_ERRORS[code], body: { error: code, ...(retryAfterMs === undefined ? {} : { retryAfterMs }), ...(extra.view === undefined ? {} : { view: extra.view }) } };
+}
+
+/** What `registerGrant` needs of one `POST /v1/verifier-grants` (worker-executor design 3.3, 5.1). */
+export interface RegisterGrantInput {
+  /** The raw request body: the canonical JSON of the grant, byte for byte (`parseGrantBody`). */
+  readonly body: Uint8Array;
+  /** The owner's Router credentials, exactly as `POST /v1/executions` takes them. */
+  readonly headers: RequestHeaders;
+  readonly ip: string;
+  /** When the request's header block ended, as `performance.now()`: the start of the authentication budget. */
+  readonly receivedAt?: number;
+}
+
+/** What `readGrant` needs of one `GET /v1/verifier-grants/{paymentId}`. */
+export interface ReadGrantInput {
+  readonly paymentId: string;
+  readonly headers: RequestHeaders;
+  readonly ip: string;
+}
+
+/**
+ * What `attachGrantee` needs of one grantee attach (worker-executor design 3.4, 5.3). There is no member for a
+ * Router credential: a grantee holds none, and a request that carries one never reaches the gateway (the front
+ * refuses it, `classifyGrantRequest`).
+ */
+export interface AttachGranteeInput {
+  readonly paymentId: string;
+  /** The raw `x-subetha-grant-session-request` value. */
+  readonly grantRequestHeader: string | undefined;
+  readonly ip: string;
+  /** Whether the client socket is open and writable right now (step G12's re-check). */
+  readonly clientAlive: () => boolean;
+  /** The front's cancellation flag (the client socket closed, or sent a byte early). */
+  readonly cancelled: () => boolean;
+  /** As `AttachSessionInput.receivedAt`. */
+  readonly receivedAt?: number;
+  /** As `AttachSessionInput.admission`: the same count of admissions in progress, the same pause read. */
+  readonly admission?: SessionAdmission;
+}
+
+/**
+ * The owner credentials kept in memory for grantee attaches (worker-executor design 5.2), at most this many
+ * purchases at once. Each entry lives at most `MAX_GRANT_AHEAD_MS`; a creation that would exceed the bound is
+ * refused `429 rate_limited` before anything is charged or published.
+ */
+export const MAX_GRANT_CREDENTIALS = 1024;
+
+/** An error answer of the grant path family: the code with its own status; `retryAfterMs` clamped to the wire's range. */
+function grantRefusal(code: GrantError, extra: { readonly retryAfterMs?: number; readonly view?: GrantView } = {}): Answer {
+  const retryAfterMs = extra.retryAfterMs === undefined ? undefined : Math.min(MAX_RETRY_AFTER_MS, Math.max(1, Math.ceil(extra.retryAfterMs)));
+  return { status: GRANT_ERRORS[code], body: { error: code, ...(retryAfterMs === undefined ? {} : { retryAfterMs }), ...(extra.view === undefined ? {} : { view: extra.view }) } };
+}
+
+/** One registration or grantee attach inside the pre-authentication bounds it shares with payer attaches. */
+interface GrantBounds {
+  /** The budget fired, the client is gone, or the gateway turned fatal. Checked after every awaited step. */
+  readonly cancelled: () => boolean;
+  /** Resolves when the authentication budget has run out. */
+  readonly budget: Promise<"budget">;
+  /** Whether the authentication budget has run out (by the timer or by the elapsed time) and was not stopped. */
+  readonly overBudget: () => boolean;
+  /** Authentication is over: the budget no longer applies. */
+  readonly stopBudget: () => void;
+  /** Returns the pending-authentication unit. Idempotent. */
+  readonly returnPending: () => void;
+  /** Ends the budget timer and returns the pending unit. Idempotent. */
+  readonly done: () => void;
 }
 
 function stageOf(value: RequesterExecutorStage | boolean | undefined): RequesterExecutorStage {
@@ -517,6 +630,29 @@ export class WitnessGateway {
   /** Since start: sessions ended by reason, attach refusals by code (O-4; fixed codes only). */
   readonly #endedCounts = new Map<string, number>();
   readonly #refusedCounts = new Map<string, number>();
+  // ---- the worker-executor mode (worker-executor design 5) ----
+  /** The registration store; `undefined` when the default one could not be opened (every grant path then fails closed). */
+  readonly #grants: GrantStore | undefined;
+  readonly #grantLimits: GrantLimits;
+  readonly #workerExecutor: boolean;
+  /** Set when the registrations on disk could not be taken into account at start: the mode is off for this process. */
+  #grantTrouble: string | undefined;
+  /**
+   * Set synchronously at the very start of `stop()`, before the credentials are cleared, and never unset: from then
+   * on no registration is created, no grantee claim is published and no credential is stored — also not by a request
+   * that was already waiting for the Router when the shutdown began. Reads (the view, an identical replay) go on.
+   */
+  #grantStopping = false;
+  readonly #grantCredentialsMax: number;
+  /**
+   * IN MEMORY ONLY, never written, never logged (design 5.2): the credentials the purchase's owner presented when it
+   * registered the grant, by payment id. An entry is read for one thing — the facts read of THAT purchase at its
+   * grantee's attach — and is removed at the first of: the grant's expiry, a claim of the purchase by any path, a
+   * terminal refusal of its grantee's attach, a fatal stop, `stop()`. A retrieval never adds or renews one.
+   */
+  readonly #grantCallers = new Map<string, { readonly caller: Caller; readonly expiresAtMs: number }>();
+  /** The registrations counted as open by the limits (unclaimed, unexpired), by payment id: who to release at a claim. */
+  readonly #openGrants = new Map<string, { readonly payer: string; readonly grantee: string; readonly expiresAtMs: number }>();
 
   constructor(deps: GatewayDeps) {
     if (!isWitnessOrigin(deps.config.origin)) throw new Error("the witness origin is not a serialized origin");
@@ -546,6 +682,25 @@ export class WitnessGateway {
     this.#postLimiter = new SlidingLimiter(rate.postsPerMinute, 60_000);
     this.#getLimiter = new SlidingLimiter(rate.getsPerMinute, 60_000);
     this.#slots = new SlotBook((ticket) => deps.scheduler.release(ticket));
+    const workerExecutor = deps.config.workerExecutor;
+    if (workerExecutor !== undefined && typeof workerExecutor !== "boolean") throw new Error("the worker-executor switch must be a boolean");
+    this.#workerExecutor = workerExecutor === true;
+    this.#grantLimits = deps.grantLimits ?? new GrantLimits(GRANT_LIMITS_V1, this.#now);
+    const credentialsMax = deps.grantCredentialsMax ?? MAX_GRANT_CREDENTIALS;
+    if (!Number.isSafeInteger(credentialsMax) || credentialsMax < 1 || credentialsMax > MAX_GRANT_CREDENTIALS) throw new Error("the grant credential bound must be 1 to its maximum");
+    this.#grantCredentialsMax = credentialsMax;
+    let grants = deps.grants;
+    if (grants === undefined && deps.grantStoreUnavailable === true) {
+      this.#grantTrouble = "grant_store_unavailable";
+    } else if (grants === undefined) {
+      try {
+        grants = new GrantStore(deps.store.dataDir);
+      } catch {
+        // Never the error itself: it may name a path. The payer path and executions do not depend on this store.
+        this.#grantTrouble = "grant_store_unavailable";
+      }
+    }
+    this.#grants = grants;
   }
 
   get admissionOn(): boolean {
@@ -575,6 +730,8 @@ export class WitnessGateway {
     this.#fatalReason = reason;
     this.#trouble = reason;
     this.#admission = false;
+    // Nothing is admitted from here on: the owners' credentials kept for grantee attaches are of no further use.
+    this.#grantCallers.clear();
     this.#deps.scheduler.fence();
     this.#log("fatal", { reason });
     this.#deps.onFatal?.(reason);
@@ -685,6 +842,7 @@ export class WitnessGateway {
       if (!keepDirs.has(name)) this.#deps.runner.remove(path.join(this.#config.runDir, name));
     }
     this.#recoverSessions(counts, now);
+    this.#recoverGrants(counts, now);
     this.evict();
     this.#ready = true;
     this.#log("started", counts);
@@ -694,6 +852,11 @@ export class WitnessGateway {
   /** Stops new admissions, lets started executions finish, then releases the owner lock. */
   async stop(): Promise<void> {
     this.#admission = false;
+    // Shutdown: grant admission is fenced first — synchronously, so that nothing awaited can publish a registration
+    // or a grantee claim, or store a credential, after this line — and then the in-memory owner credentials of
+    // registered grants go (worker-executor design 5.2).
+    this.#grantStopping = true;
+    this.#grantCallers.clear();
     this.#deps.scheduler.stopAdmission();
     await this.#deps.scheduler.drain();
     this.#deps.store.unlock(this.#deps.owner);
@@ -852,6 +1015,8 @@ export class WitnessGateway {
     }
     this.#held.set(request.paymentId, ticket);
     this.#callers.set(request.paymentId, caller);
+    // The purchase's one claim is taken: a registered grant of it is no longer open (accounting in memory only).
+    this.#grantClaimed(request.paymentId);
     scheduler.enqueue(ticket, () => this.#runExecution(request.paymentId));
     this.#log("admitted", { key: recordKey(request.paymentId).slice(0, 16) });
     return { status: 202, body: this.#view(record) };
@@ -962,6 +1127,7 @@ export class WitnessGateway {
   startMaintenance(retentionEveryMs = 3_600_000): () => void {
     const slots = setInterval(() => {
       this.sweepSlots();
+      this.sweepGrants();
       if (this.#fatalReason !== undefined) return;
       try {
         this.expireAwaiting();
@@ -1376,6 +1542,8 @@ export class WitnessGateway {
         return this.#refuseSession("internal");
       }
       this.#log("session_claimed", { key });
+      // The purchase's one claim is taken: a registered grant of it is no longer open (accounting in memory only).
+      this.#grantClaimed(request.paymentId);
 
       // 12b. After the durable publication, immediately before dialing. A failure keeps the claim and dials nothing.
       const at = this.#now();
@@ -1511,6 +1679,795 @@ export class WitnessGateway {
     this.#endedCounts.set(recorded, (this.#endedCounts.get(recorded) ?? 0) + 1);
     this.#log("session_end", { key, state: next.state, reason: recorded, toVerifier: next.bytes?.toVerifier ?? 0, fromVerifier: next.bytes?.fromVerifier ?? 0, durationMs: next.endedAtMs! - record.createdAtMs });
     return true;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The worker-executor mode (specs/worker-executor-design.md 3.3, 3.4, 5): registration, the grant view, and the
+  // grantee's attach. The payer's attach above is not changed by any of this; the two paths share the per-purchase
+  // mutex, the session store (one record per purchase = one claim), the pre-authentication pools and the session
+  // capacity units.
+  // ---------------------------------------------------------------------------------------------------------------
+
+  /**
+   * Whether NEW registrations and NEW grantee attaches can be admitted at all (design 5.1 step 6, 5.3 step G6): the
+   * switch is on, the registration store is usable, recovery is done, nothing is wrong.
+   */
+  get workerExecutorOn(): boolean {
+    return this.#workerExecutor && !this.#grantStopping && this.#grants !== undefined && this.#grantTrouble === undefined && this.#ready && this.#fatalReason === undefined && this.#trouble === undefined;
+  }
+
+  /**
+   * Why the registration store is not in use by this process (`grant_store_unavailable`: it could not be opened;
+   * `grant_recovery_failed`: what is on disk could not be taken into account), or `undefined`. While it is set the
+   * mode is off and every grant route fails closed; nothing else of the gateway depends on it.
+   */
+  get grantTrouble(): string | undefined {
+    return this.#grantTrouble;
+  }
+
+  /** The per-payer and per-grantee-key limits as enforced (design 5.4): the object every charge below reads. */
+  get grantLimitValues(): GrantLimitValues {
+    return this.#grantLimits.published();
+  }
+
+  /**
+   * What the mode holds right now (monitoring and tests; counts only): purchases whose owner credentials are in
+   * memory, registrations counted as open, grantee sessions holding their key's unit.
+   */
+  get grantLoad(): { readonly credentials: number; readonly openRegistrations: number; readonly granteeSessions: number } {
+    this.sweepGrants();
+    const load = this.#grantLimits.load();
+    return { credentials: this.#grantCallers.size, openRegistrations: load.openRegistrations, granteeSessions: load.granteeSessions };
+  }
+
+  /**
+   * Drops what a grant's expiry ends: the owner's credentials kept for its grantee's attach, and the note of its
+   * open registration (the limits release that by their own clock). Called at the start of every grant request and
+   * by `startMaintenance`, so a credential outlives its grant's expiry by at most the maintenance period.
+   */
+  sweepGrants(): void {
+    const now = this.#now();
+    for (const [paymentId, held] of this.#grantCallers) if (held.expiresAtMs <= now) this.#grantCallers.delete(paymentId);
+    for (const [paymentId, open] of this.#openGrants) if (open.expiresAtMs <= now) this.#openGrants.delete(paymentId);
+  }
+
+  /**
+   * The purchase's one claim was taken — by a payer attach, a grantee attach or `POST /v1/executions`. Its registered
+   * grant, if any, is no longer open (the payer's and the grantee key's open-registration counts go back), and the
+   * owner's credentials kept for a grantee attach are dropped: no later attach can be admitted. Memory only; reads
+   * no store; never throws (the three callers' own behaviour must not depend on it).
+   */
+  #grantClaimed(paymentId: string): void {
+    this.#grantCallers.delete(paymentId);
+    const open = this.#openGrants.get(paymentId);
+    if (open === undefined) return;
+    this.#openGrants.delete(paymentId);
+    try {
+      this.#grantLimits.closeRegistration(open.payer, open.grantee, paymentId);
+    } catch {
+      // Accounting only: an entry the limits could not release is released by its expiry.
+    }
+  }
+
+  /**
+   * Restart recovery of the registration store (design 5.2, 5.5; tasks 10 "From WS0"): temp files removed; what
+   * survived is listed; an unreadable file is kept and counted (its purchase's grant paths fail closed on every
+   * read); every registration that is unclaimed and not lapsed is counted as open again. The owners' credentials do
+   * NOT come back: they were in memory only, so a grantee attach of a registration from before the restart is
+   * answered `503 final_order_unavailable` (design 5.2). If the store cannot be listed, or the limits cannot take
+   * what is on disk (a clock that went back), the mode is off for this process; nothing else is affected.
+   */
+  #recoverGrants(counts: Record<string, number>, now: number): void {
+    counts["grantTemps"] = 0;
+    counts["grantsOpen"] = 0;
+    counts["grantsKept"] = 0;
+    counts["grantsUnreadable"] = 0;
+    const grants = this.#grants;
+    if (grants === undefined) {
+      // In the start log, by its fixed name: the mode is off, the rest of the service runs.
+      this.#grantTrouble ??= "grant_store_unavailable";
+      this.#log("grant_mode_off", { reason: this.#grantTrouble });
+      return;
+    }
+    try {
+      counts["grantTemps"] = grants.removeTemps();
+      const { records, unreadable } = grants.list();
+      counts["grantsUnreadable"] = unreadable.length;
+      if (unreadable.length > 0) this.#log("grant_records_unreadable", { count: unreadable.length });
+      for (const record of records) {
+        let open = record.expiresAtMs > now;
+        if (open) {
+          try {
+            open = this.#deps.store.read(record.paymentId) === undefined && this.#sessions.read(record.paymentId) === undefined;
+          } catch {
+            // A claim record that cannot be read is a claim.
+            open = false;
+          }
+        }
+        if (open && this.#grantLimits.restoreRegistration(record.payer, record.grantee, { paymentId: record.paymentId, expiresAtMs: record.expiresAtMs })) {
+          this.#openGrants.set(record.paymentId, { payer: record.payer, grantee: record.grantee, expiresAtMs: record.expiresAtMs });
+          counts["grantsOpen"]! += 1;
+        } else {
+          counts["grantsKept"]! += 1;
+        }
+      }
+    } catch {
+      this.#grantTrouble = "grant_recovery_failed";
+      this.#log("grant_recovery_failed");
+      this.#log("grant_mode_off", { reason: this.#grantTrouble });
+    }
+  }
+
+  #refuseGrant(code: GrantError, extra: { readonly retryAfterMs?: number; readonly view?: GrantView } = {}): Answer {
+    this.#log("grant_refused", { code });
+    return grantRefusal(code, extra);
+  }
+
+  #refuseGrantee(code: GrantError, extra: { readonly retryAfterMs?: number } = {}): { readonly ok: false; readonly answer: Answer } {
+    this.#log("grant_attach_refused", { code });
+    this.#refusedCounts.set(code, (this.#refusedCounts.get(code) ?? 0) + 1);
+    return { ok: false, answer: grantRefusal(code, extra) };
+  }
+
+  /**
+   * The pre-authentication bounds of design 5.1 step 2 and 5.3 step G2 — the SAME pools as a payer attach's step 2
+   * (design 5.4): the attach rate per address, the rate per claimed principal (a registration has one, a grantee
+   * attach has none), the pending-authentication units, and the authentication budget. Nothing here touches session
+   * capacity, a store or the Router. A refusal has charged the address (and, when it got that far, the principal)
+   * and nothing else.
+   */
+  #grantBounds(ip: string, principalId: string | undefined, receivedAt: number | undefined, clientGone: () => boolean): ({ readonly ok: true } & GrantBounds) | { readonly ok: false; readonly retryAfterMs: number } {
+    const limits = VERIFIER_SESSION_LIMITS;
+    const now = this.#now();
+    const byAddress = this.#attachAddressLimiter.take([`ip:${ip}`], now);
+    if (!byAddress.ok) return { ok: false, retryAfterMs: byAddress.retryAfterMs };
+    if (principalId !== undefined) {
+      const byPrincipal = this.#attachPrincipalLimiter.take([`p:${principalId}`], now);
+      if (!byPrincipal.ok) return { ok: false, retryAfterMs: byPrincipal.retryAfterMs };
+    }
+    const pending = this.#pending;
+    if (pending.total >= limits.pendingTotal || (pending.byAddress.get(ip) ?? 0) >= limits.pendingPerAddress || (principalId !== undefined && (pending.byPrincipal.get(principalId) ?? 0) >= limits.pendingPerPrincipal)) {
+      return { ok: false, retryAfterMs: 1_000 };
+    }
+    pending.total += 1;
+    bump(pending.byAddress, ip, 1);
+    if (principalId !== undefined) bump(pending.byPrincipal, principalId, 1);
+    let pendingHeld = true;
+    const returnPending = (): void => {
+      if (!pendingHeld) return;
+      pendingHeld = false;
+      pending.total -= 1;
+      bump(pending.byAddress, ip, -1);
+      if (principalId !== undefined) bump(pending.byPrincipal, principalId, -1);
+    };
+    // The budget, exactly as a payer attach's: an absolute deadline on the monotonic clock, enforced by the timer and
+    // by the elapsed time at every check.
+    const budgetMs = this.#deps.sessionAuthBudgetMs ?? limits.authenticationBudgetMs;
+    const startedAt = performance.now();
+    const from = receivedAt !== undefined && Number.isFinite(receivedAt) && receivedAt <= startedAt ? receivedAt : startedAt;
+    const budgetDeadline = from + budgetMs;
+    let budgetFired = false;
+    let budgetStopped = false;
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<"budget">((resolve) => {
+      budgetTimer = setTimeout(
+        () => {
+          budgetFired = true;
+          resolve("budget");
+        },
+        Math.max(0, budgetDeadline - startedAt),
+      );
+    });
+    return {
+      ok: true,
+      cancelled: () => budgetFired || (!budgetStopped && performance.now() >= budgetDeadline) || this.#fatalReason !== undefined || clientGone(),
+      budget,
+      overBudget: () => budgetFired || (!budgetStopped && performance.now() >= budgetDeadline),
+      stopBudget: () => {
+        budgetStopped = true;
+        clearTimeout(budgetTimer);
+      },
+      returnPending,
+      done: () => {
+        clearTimeout(budgetTimer);
+        returnPending();
+      },
+    };
+  }
+
+  /**
+   * The grant view of a registration (design 3.3): the registration, and whichever path took the purchase's one
+   * claim, read from the claim's own record — the grant digest and the attaching key of a grantee claim are the
+   * SESSION record's, never copied from the registration. Throws when a claim record cannot be read, when two claims
+   * exist, or when the result is not a view the protocol's own parser accepts (for example a session record older
+   * than the registration, after a clock that went back): the caller answers a fault, never "no claim".
+   */
+  #grantView(registration: GrantRegistration): GrantView {
+    const execution = this.#deps.store.read(registration.paymentId);
+    const session = this.#sessions.read(registration.paymentId);
+    if (execution !== undefined && session !== undefined) throw new Error("two claims");
+    let claim: GrantView["claim"];
+    if (session !== undefined) {
+      const state = {
+        state: session.state,
+        ...(session.attachedAtMs === undefined ? {} : { attachedAtMs: session.attachedAtMs }),
+        ...(session.endedAtMs === undefined ? {} : { endedAtMs: session.endedAtMs }),
+        ...(session.bytes === undefined ? {} : { bytes: { toVerifier: session.bytes.toVerifier, fromVerifier: session.bytes.fromVerifier } }),
+        ...(session.end === undefined ? {} : { end: { reason: session.end.reason } }),
+      };
+      if (session.path === "grantee") {
+        if (session.grantSha256 === undefined || session.attachedBy === undefined) throw new Error("grantee record incomplete");
+        claim = { path: "grantee", grantSha256: session.grantSha256, attachedBy: session.attachedBy, nonce: session.nonce, ...state };
+      } else {
+        claim = { path: "payer", ...state };
+      }
+    } else if (execution !== undefined) {
+      claim = { path: "witness-executor" };
+    }
+    const parsed = parseGrantView({
+      version: GRANT_VIEW_VERSION,
+      paymentId: registration.paymentId,
+      grantSha256: registration.grantSha256,
+      grantee: registration.grantee,
+      expiresAtMs: registration.expiresAtMs,
+      status: claim !== undefined ? "claimed" : registration.expiresAtMs <= this.#now() ? "lapsed" : "registered",
+      registeredAtMs: registration.registeredAtMs,
+      ...(claim === undefined ? {} : { claim }),
+      witness: { origin: this.#config.origin, routerRecipient: this.#config.routerRecipient },
+    });
+    if (!parsed.ok) throw new Error("grant view invalid");
+    return parsed.value;
+  }
+
+  /**
+   * `POST /v1/verifier-grants` (design 3.3, 5.1): the purchase's owner registers the grant it signed. A creation
+   * publishes one registration record and keeps the caller's credentials in memory for the grantee's attach; an
+   * identical replay is a retrieval (the registration on record with its CURRENT status: nothing renewed, nothing
+   * stored, no credential re-supplied). Registration takes no session capacity, no claim and dials nothing.
+   */
+  async registerGrant(input: RegisterGrantInput): Promise<Answer> {
+    this.sweepGrants();
+    // The pause file, read once, when the request arrives (design 5.5); it is applied at step 6 — after ownership
+    // and after the existing-registration check, so a retrieval is never refused by it.
+    const pause = this.sessionPause;
+    // 1. Credential headers, strict body. (On the wire the front has already answered both, in this order.)
+    const caller = callerOf(input.headers, true) as Caller | undefined;
+    if (caller === undefined) return this.#refuseGrant("unauthorized");
+    const parsed = parseGrantBody(input.body);
+    if (!parsed.ok) return this.#refuseGrant("grant_invalid");
+    const grant = parsed.value;
+    // 2. Pre-authentication bounds, in the pools of the session attaches.
+    const bounds = this.#grantBounds(input.ip, caller.principalId, input.receivedAt, () => false);
+    if (!bounds.ok) return this.#refuseGrant("rate_limited", { retryAfterMs: bounds.retryAfterMs });
+    const work = this.#authenticateRegistration(grant, caller, pause, bounds);
+    // After the budget has answered, whatever the late work resolves or rejects to is discarded.
+    work.catch(() => undefined);
+    try {
+      const first = await Promise.race([work, bounds.budget]);
+      if (first !== "budget") return first;
+      this.#log("grant_authentication_budget", { key: recordKey(grant.paymentId).slice(0, 16) });
+      return this.#refuseGrant("final_order_unavailable");
+    } catch {
+      // Never the error itself: it may name a path.
+      this.#log("grant_error", { key: recordKey(grant.paymentId).slice(0, 16) });
+      return this.#refuseGrant("internal");
+    } finally {
+      bounds.done();
+    }
+  }
+
+  /** The answer of a registration found cancelled: it reaches nobody (the budget answered) unless fatal. */
+  #cancelledGrant(): Answer {
+    return this.#refuseGrant(this.#fatalReason !== undefined ? "mode_off" : "final_order_unavailable");
+  }
+
+  /** Step 3, then steps 4 to 12 under the purchase's mutex. */
+  async #authenticateRegistration(grant: ExecutionGrant, caller: Caller, pause: SessionPause, bounds: GrantBounds): Promise<Answer> {
+    if (!this.#ready) return this.#refuseGrant("mode_off");
+    // 3. Ownership through the Router's own purchase-read rule; unknown and unauthorized alike.
+    let facts: PurchaseFacts | "not_found" | "refused";
+    try {
+      facts = await this.#deps.facts.purchase(grant.paymentId, caller);
+    } catch (error) {
+      const code = error instanceof RouterFactsUnavailable ? error.code : "error";
+      this.#log("router_facts_unavailable", { code });
+      // Owned but not executable: step 4 is still evaluated first (a registration on record is still returned).
+      if (!OWNED_REFUSALS.has(code)) return this.#refuseGrant("final_order_unavailable");
+      facts = "refused";
+    }
+    if (bounds.cancelled()) return this.#cancelledGrant();
+    if (facts === "not_found" || (facts !== "refused" && facts.paymentId !== grant.paymentId)) return this.#refuseGrant("purchase_not_found");
+    const owned = facts;
+    return this.#withLock(grant.paymentId, () => this.#registerOwned(grant, caller, owned, pause, bounds));
+  }
+
+  /** Steps 4 to 12 of design 5.1. Runs under the same per-purchase mutex as `#admit` and `#claimSession`. */
+  async #registerOwned(grant: ExecutionGrant, caller: Caller, facts: PurchaseFacts | "refused", pause: SessionPause, bounds: GrantBounds): Promise<Answer> {
+    const { paymentId } = grant;
+    const key = recordKey(paymentId).slice(0, 16);
+    // The wait for the mutex was an awaited step.
+    if (bounds.cancelled()) return this.#cancelledGrant();
+    const grants = this.#grants;
+    if (grants === undefined) return this.#refuseGrant("mode_off");
+    // 4. A registration on record. A store that cannot be read is a fault, never "no registration".
+    let existing: GrantRegistration | undefined;
+    try {
+      existing = grants.read(paymentId);
+    } catch {
+      this.#log("grant_record_unreadable", { key });
+      return this.#refuseGrant("mode_off");
+    }
+    // The digest of the 7.5 text the GATEWAY builds, with its own origin.
+    const digest = grantSha256(grantTextOf(grant, this.#config.origin));
+    if (existing !== undefined) {
+      let view: GrantView;
+      try {
+        view = this.#grantView(existing);
+      } catch {
+        this.#log("grant_view_unavailable", { key });
+        return this.#refuseGrant("internal");
+      }
+      // The same grant: a retrieval, in every later state. Nothing is renewed, charged, stored or re-supplied.
+      if (existing.grantSha256 === digest) return { status: 200, body: view };
+      return this.#refuseGrant("grant_exists", { view });
+    }
+    // 4 (no registration). The purchase's one claim is already taken: nothing can be attached under a new grant.
+    let execution: ExecutionRecord | undefined;
+    let session: SessionRecord | undefined;
+    try {
+      execution = this.#deps.store.read(paymentId);
+      session = this.#sessions.read(paymentId);
+    } catch {
+      this.#log("session_record_unreadable", { key });
+      return this.#refuseGrant("mode_off");
+    }
+    if (execution !== undefined) return this.#refuseGrant("execution_exists");
+    if (session !== undefined) return this.#refuseGrant("session_exists");
+    if (facts === "refused") return this.#refuseGrant("final_order_unavailable");
+    // 5. The grant's expiry: in the future, at most 120 s ahead.
+    const now = this.#now();
+    if (!grantExpiryFresh(grant.expiresAtMs, now)) return this.#refuseGrant("signature_expired");
+    // 6. The mode and the pause file (new registrations only: steps 3 and 4 came first). Membership of a restricted
+    //    profile is checked after step 9, on the payer established there.
+    if (!this.workerExecutorOn || pause === "pause") return this.#refuseGrant("mode_off");
+    // 7. Purchase executable, proxy TLS mode; both deadlines far enough; the grant ends before either.
+    if (facts.status !== "awaiting_session" || facts.tlsMode !== "proxy") return this.#refuseGrant("purchase_not_executable");
+    const { sessionBy, credentialExpiresAt } = facts.deadlines;
+    if (sessionBy - now < MIN_ATTACH_MS || credentialExpiresAt - now < MIN_ATTACH_MS) return this.#refuseGrant("deadline_too_close");
+    if (grant.expiresAtMs > sessionBy || grant.expiresAtMs > credentialExpiresAt) return this.#refuseGrant("deadline_too_close");
+    // 8. Order and intent of this purchase. (The witness line is this origin: the text of step 9 is built with it.)
+    if (grant.orderId !== facts.orderId || grant.intentSha256 !== facts.intentSha256) return this.#refuseGrant("order_mismatch");
+    // 9. The EIP-191 signer of the 7.5 text the GATEWAY builds = the purchase's recorded inbound payer.
+    if (facts.payer === undefined) return this.#refuseGrant("final_order_unavailable");
+    let payer: string;
+    let signer: string;
+    try {
+      payer = getAddress(facts.payer);
+      signer = getAddress(await recoverMessageAddress({ message: grantTextOf(grant, this.#config.origin), signature: grant.payerSignature as `0x${string}` }));
+    } catch {
+      return bounds.cancelled() ? this.#cancelledGrant() : this.#refuseGrant("payer_mismatch");
+    }
+    if (bounds.cancelled()) return this.#cancelledGrant();
+    // The recovery was awaited: a shutdown that began meanwhile ends this creation here.
+    if (this.#grantStopping) return this.#refuseGrant("mode_off");
+    if (signer !== payer) return this.#refuseGrant("payer_mismatch");
+    // 6 (membership). A restricted profile: a NEW registration only for a payer on the one allow-list.
+    if (this.#restrictedProfiles.includes(facts.profileId) && !this.#payers.includes(payer)) return this.#refuseGrant("mode_off");
+    // 10. The final order from S's own purchase state, compared by digest; fail closed when unavailable.
+    const order = this.#finalOrderOf(facts);
+    if (order === undefined) return this.#refuseGrant("final_order_unavailable");
+    if (order.sha256 !== grant.finalOrderSha256) return this.#refuseGrant("final_order_mismatch");
+
+    // 4a, 11 and 12: ONE synchronous step — no await from here to the answer. The clock is read again (step 9
+    // awaited): this value is the one the expiry check of the registration is made with, and the one recorded.
+    const registeredAtMs = this.#now();
+    if (!grantExpiryFresh(grant.expiresAtMs, registeredAtMs)) return this.#refuseGrant("signature_expired");
+    // Immediately before anything is charged, published or kept: not once the gateway is stopping or cancelled.
+    if (this.#grantStopping || !this.workerExecutorOn) return this.#refuseGrant("mode_off");
+    if (bounds.cancelled()) return this.#cancelledGrant();
+    if (this.#grantCallers.size >= this.#grantCredentialsMax) return this.#refuseGrant("rate_limited", { retryAfterMs: 1_000 });
+    let record: GrantRegistration;
+    try {
+      record = grantRegistrationOf(grant, { witnessOrigin: this.#config.origin, payer, registeredAtMs });
+    } catch {
+      return this.#refuseGrant("internal");
+    }
+    // 4a. The payer's and the grantee key's budgets, charged only now: the payer is the one the trusted facts name
+    //     and the grant is authentic, so nobody but a real payer can spend a grantee key's budget.
+    let charge: { ok: true } | { ok: false; retryAfterMs: number };
+    try {
+      charge = this.#grantLimits.chargeRegistration(payer, grant.grantee, { paymentId, expiresAtMs: grant.expiresAtMs });
+    } catch {
+      this.#log("grant_limits_error", { key });
+      return this.#refuseGrant("internal");
+    }
+    if (!charge.ok) return this.#refuseGrant("rate_limited", { retryAfterMs: charge.retryAfterMs });
+    // 11. The registration record: the grant's bound fields, digest, grantee, payer, expiry and `registeredAtMs` —
+    //     never the signature, never a credential.
+    try {
+      grants.register(record);
+    } catch (error) {
+      if (error instanceof PublishUncertain) {
+        // Visible, durability unknown: neither "no registration" nor a usable one. The charge stays. Stop;
+        // recovery reads what survived.
+        this.#fatal("store_durability_unknown");
+        return this.#refuseGrant("mode_off");
+      }
+      // Before the rename: nothing was published. The charge is undone exactly.
+      try {
+        this.#grantLimits.cancelRegistration(payer, grant.grantee, paymentId);
+      } catch {
+        // Accounting only.
+      }
+      this.#log("grant_not_published", { key });
+      return this.#refuseGrant("internal");
+    }
+    // 12. The caller's credentials: in memory only, for this purchase's facts read at its grantee's attach.
+    this.#openGrants.set(paymentId, { payer, grantee: grant.grantee, expiresAtMs: grant.expiresAtMs });
+    this.#grantCallers.set(paymentId, { caller: { principalId: caller.principalId, token: caller.token, ownerKey: caller.ownerKey }, expiresAtMs: grant.expiresAtMs });
+    this.#log("grant_registered", { key });
+    try {
+      return { status: 201, body: this.#grantView(record) };
+    } catch {
+      // The registration stands; the identical request, sent again, is a retrieval.
+      this.#log("grant_view_unavailable", { key });
+      return this.#refuseGrant("internal");
+    }
+  }
+
+  /**
+   * `GET /v1/verifier-grants/{paymentId}` (design 3.3): the owner's read of the registration and of what took the
+   * purchase's claim. `404 grant_not_found` is authoritative: the caller owns the purchase and no registration
+   * exists. While the gateway is fatal or not yet recovered, or when a record exists but cannot be read, the answer
+   * is `500 internal` — never "not found". Served at every stage and under every pause state; stores nothing.
+   */
+  async readGrant(input: ReadGrantInput): Promise<Answer> {
+    this.sweepGrants();
+    const caller = callerOf(input.headers, true) as Caller | undefined;
+    if (caller === undefined) return this.#refuseGrant("unauthorized");
+    if (typeof input.paymentId !== "string" || !ID.test(input.paymentId)) return this.#refuseGrant("grant_invalid");
+    const limited = this.#getLimiter.take([`p:${caller.principalId}`, `ip:${input.ip}`], this.#now());
+    if (!limited.ok) return this.#refuseGrant("rate_limited", { retryAfterMs: limited.retryAfterMs });
+    let owns: boolean;
+    try {
+      owns = await this.#deps.facts.owns(input.paymentId, caller);
+    } catch (error) {
+      this.#log("router_facts_unavailable", { code: error instanceof RouterFactsUnavailable ? error.code : "error" });
+      return this.#refuseGrant("final_order_unavailable");
+    }
+    if (!owns) return this.#refuseGrant("purchase_not_found");
+    if (!this.#ready || this.#fatalReason !== undefined || this.#grants === undefined) return this.#refuseGrant("internal");
+    const key = recordKey(input.paymentId).slice(0, 16);
+    let registration: GrantRegistration | undefined;
+    try {
+      registration = this.#grants.read(input.paymentId);
+    } catch {
+      this.#log("grant_record_unreadable", { key });
+      return this.#refuseGrant("internal");
+    }
+    if (registration === undefined) return this.#refuseGrant("grant_not_found");
+    try {
+      return { status: 200, body: this.#grantView(registration) };
+    } catch {
+      this.#log("grant_view_unavailable", { key });
+      return this.#refuseGrant("internal");
+    }
+  }
+
+  /**
+   * Admission of one grantee attach, design 5.3 steps G1 to G12 in that order (the raw request's validation by 3.4
+   * is the front's; what this method needs from it is checked again). Resolves to the connected Verifier socket, or
+   * to the fixed answer.
+   *
+   * THE GRANTEE IS AUTHENTICATED BEFORE ANYTHING ABOUT THE PURCHASE IS READ OR DISCLOSED: until step G4 has passed,
+   * only the request itself, the clock, the caller's address and the LOCAL registration store are consulted — no
+   * Router read, no session or execution record — and every failure that depends on the purchase or the registration
+   * is the one answer `404 grant_not_registered`. After G4 the answers are codes only, never a view.
+   */
+  async attachGrantee(input: AttachGranteeInput): Promise<AttachSessionResult> {
+    this.sweepGrants();
+    // The same count of admissions in progress and the same pause read as a payer attach, so the drain state counts
+    // grantee work. The pause is APPLIED at step G6, after authentication (design 5.3): before it, nothing but the
+    // answers of 3.4's first class is given.
+    const admission = input.admission ?? this.beginSessionAdmission();
+    const outstanding: { work?: Promise<unknown> } = {};
+    try {
+      return await this.#admitGrantee(input, admission.pause, outstanding);
+    } finally {
+      const end = (): void => admission.end();
+      if (outstanding.work === undefined) end();
+      else void outstanding.work.then(end, end);
+    }
+  }
+
+  async #admitGrantee(input: AttachGranteeInput, pause: SessionPause, outstanding: { work?: Promise<unknown> }): Promise<AttachSessionResult> {
+    // G1. The request (the front has classified the raw request; a direct caller has no way to pass a credential).
+    const decoded = decodeGranteeRequest(input.grantRequestHeader, input.paymentId);
+    if (!decoded.ok) return this.#refuseGrantee("session_request_invalid");
+    const request = decoded.value;
+    // G2. Pre-authentication bounds: the shared pools, charged to the address only.
+    const bounds = this.#grantBounds(input.ip, undefined, input.receivedAt, input.cancelled);
+    if (!bounds.ok) return this.#refuseGrantee("rate_limited", { retryAfterMs: bounds.retryAfterMs });
+    const progress = { authenticated: false };
+    const work = this.#authenticateGrantee(request, input, pause, bounds, progress);
+    outstanding.work = work;
+    work.catch(() => undefined);
+    try {
+      const first = await Promise.race([work, bounds.budget]);
+      if (first !== "budget") return first;
+      this.#log("grant_attach_authentication_budget");
+      // Before authentication only an answer of 3.4's first class may be given.
+      return progress.authenticated ? this.#refuseGrantee("final_order_unavailable") : this.#refuseGrantee("rate_limited", { retryAfterMs: 1_000 });
+    } catch {
+      // Never the error itself. Before authentication: a fault that says nothing about any purchase.
+      this.#log("grant_attach_error");
+      return this.#refuseGrantee(progress.authenticated ? "internal" : "mode_off");
+    } finally {
+      bounds.done();
+    }
+  }
+
+  /** The answer of a grantee attach found cancelled AFTER authentication. It reaches nobody unless fatal. */
+  #cancelledGrantee(): { readonly ok: false; readonly answer: Answer } {
+    return this.#refuseGrantee(this.#fatalReason !== undefined ? "mode_off" : "final_order_unavailable");
+  }
+
+  /** Steps G3, G4 and G4a; then G5 to G12 under the purchase's mutex. */
+  async #authenticateGrantee(request: GranteeSessionRequest, input: AttachGranteeInput, pause: SessionPause, bounds: GrantBounds, progress: { authenticated: boolean }): Promise<AttachSessionResult> {
+    // G3. The request's own expiry against the clock: in the future, at most 120 s ahead.
+    if (!grantExpiryFresh(request.expiresAtMs, this.#now())) return this.#refuseGrantee("signature_expired");
+    // A gateway that cannot look registrations up says so to every caller alike: a fault, never "not registered".
+    const grants = this.#grants;
+    if (!this.#ready || this.#fatalReason !== undefined || grants === undefined) return this.#refuseGrantee("mode_off");
+    // G4. Authentication, from the LOCAL registration store only.
+    let registration: GrantRegistration | undefined;
+    try {
+      registration = grants.read(request.paymentId);
+    } catch {
+      this.#log("grant_record_unreadable", { key: recordKey(request.paymentId).slice(0, 16) });
+      return this.#refuseGrantee("mode_off");
+    }
+    // The registration names this grant, and the request does not outlive it.
+    const named = registration !== undefined && registration.grantSha256 === request.grantSha256 && request.expiresAtMs <= registration.expiresAtMs;
+    // The recovery runs in EVERY case, over the 7.6 text the GATEWAY builds with its own origin (without a
+    // registration that is the request's own text), so the work done does not tell the cases apart.
+    let signer: string | undefined;
+    try {
+      const text = granteeSessionText({ witnessOrigin: this.#config.origin, paymentId: request.paymentId, grantSha256: request.grantSha256, nonce: request.nonce, expiresAtMs: request.expiresAtMs });
+      signer = getAddress(await recoverMessageAddress({ message: text, signature: request.granteeSignature as `0x${string}` }));
+    } catch {
+      signer = undefined;
+    }
+    // The budget ran out before authentication was decided: one answer of 3.4's first class for EVERY caller,
+    // whatever the store and the recovery said (decided here as well as by the timer, so that it does not depend on
+    // which of the two is noticed first).
+    if (bounds.overBudget()) return this.#refuseGrantee("rate_limited", { retryAfterMs: 1_000 });
+    // ONE answer for: no registration (an unknown purchase included), another digest, a request that outlives the
+    // grant, a signer that is not the registered grantee.
+    if (registration === undefined || !named || signer === undefined || signer !== registration.grantee) return this.#refuseGrantee("grant_not_registered");
+    // From here the caller is the registered grantee of this grant. Answers are codes only.
+    progress.authenticated = true;
+    if (bounds.cancelled()) return this.#cancelledGrantee();
+    // G4a. The grantee key's attach rate, charged now that the key is authenticated.
+    let charge: { ok: true } | { ok: false; retryAfterMs: number };
+    try {
+      charge = this.#grantLimits.chargeAttach(registration.grantee);
+    } catch {
+      return this.#refuseGrantee("internal");
+    }
+    if (!charge.ok) return this.#refuseGrantee("rate_limited", { retryAfterMs: charge.retryAfterMs });
+    const authenticated = registration;
+    const attachedBy = signer;
+    return this.#withLock(request.paymentId, () => this.#claimGrantee(request, authenticated, attachedBy, input, pause, bounds));
+  }
+
+  /**
+   * Steps G5 to G12. Runs under the same per-purchase mutex as `#admit`, `#claimSession` and `#registerOwned`. From
+   * G10 on it is `#claimSession`'s steps 11 to 12c with the grantee's values: the same record store, the same units,
+   * the same order — the durable claim, the re-check, the dial, the durable `attached` record, and only then the
+   * result the front answers `101` for. S starts no executor and no prover here [WO-1].
+   */
+  async #claimGrantee(request: GranteeSessionRequest, registration: GrantRegistration, attachedBy: string, input: AttachGranteeInput, pause: SessionPause, bounds: GrantBounds): Promise<AttachSessionResult> {
+    const { paymentId } = request;
+    const key = recordKey(paymentId).slice(0, 16);
+    // A refusal after which no attach under this grant can be admitted: the owner's credentials are dropped.
+    const terminal = (code: GrantError): { readonly ok: false; readonly answer: Answer } => {
+      this.#grantCallers.delete(paymentId);
+      return this.#refuseGrantee(code);
+    };
+    // The wait for the mutex was an awaited step.
+    if (bounds.cancelled()) return this.#cancelledGrantee();
+    // G5. One claim per purchase: an execution or a session holds it. A record that cannot be read is a claim too.
+    let execution: ExecutionRecord | undefined;
+    let session: SessionRecord | undefined;
+    try {
+      execution = this.#deps.store.read(paymentId);
+      session = this.#sessions.read(paymentId);
+    } catch {
+      this.#log("session_record_unreadable", { key });
+      return this.#refuseGrantee("mode_off");
+    }
+    if (execution !== undefined) return terminal("execution_exists");
+    if (session !== undefined) return terminal("session_exists");
+    // G6. The grant not expired; the mode and the pause file; the gateway ready.
+    if (registration.expiresAtMs <= this.#now()) return terminal("claim_lapsed");
+    if (!this.workerExecutorOn || pause === "pause") return this.#refuseGrantee("mode_off");
+    // G7. The facts read, with the owner's credentials kept in memory since registration — for THIS purchase only.
+    //     Never from registration time: status, deadlines, the Verifier address and the order are read now.
+    const held = this.#grantCallers.get(paymentId);
+    if (held === undefined || held.expiresAtMs <= this.#now()) return this.#refuseGrantee("final_order_unavailable");
+    let facts: PurchaseFacts | "not_found";
+    try {
+      facts = await this.#deps.facts.purchase(paymentId, held.caller);
+    } catch (error) {
+      this.#log("router_facts_unavailable", { code: error instanceof RouterFactsUnavailable ? error.code : "error" });
+      return bounds.cancelled() ? this.#cancelledGrantee() : this.#refuseGrantee("final_order_unavailable");
+    }
+    if (bounds.cancelled()) return this.#cancelledGrantee();
+    // The facts read was awaited: a shutdown that began meanwhile ends this admission here, before any claim.
+    if (this.#grantStopping) return this.#refuseGrantee("mode_off");
+    // The credentials no longer read this purchase: nothing can be attached with them.
+    if (facts === "not_found" || facts.paymentId !== paymentId) return terminal("final_order_unavailable");
+    // G8. The facts against the registration, and the purchase's state. The payer is the facts' payer.
+    if (facts.payer === undefined) return terminal("final_order_unavailable");
+    let payer: string;
+    try {
+      payer = getAddress(facts.payer);
+    } catch {
+      return terminal("final_order_unavailable");
+    }
+    if (payer !== registration.payer) return terminal("final_order_unavailable");
+    // Restricted membership: an ADDITIONAL condition, on the trusted facts, for new work only.
+    if (this.#restrictedProfiles.includes(facts.profileId) && !this.#payers.includes(payer)) return this.#refuseGrantee("mode_off");
+    if (facts.status !== "awaiting_session" || facts.tlsMode !== "proxy") return terminal("purchase_not_executable");
+    const { sessionBy, credentialExpiresAt } = facts.deadlines;
+    if (sessionBy - this.#now() < MIN_ATTACH_MS || credentialExpiresAt - this.#now() < MIN_ATTACH_MS) return terminal("deadline_too_close");
+    if (registration.orderId !== facts.orderId || registration.intentSha256 !== facts.intentSha256) return terminal("order_mismatch");
+    // G9. The registration's final-order digest equals the digest S derives NOW; fail closed when unavailable.
+    const order = this.#finalOrderOf(facts);
+    if (order === undefined) return this.#refuseGrantee("final_order_unavailable");
+    if (order.sha256 !== registration.finalOrderSha256) return terminal("final_order_mismatch");
+    // G10 (RE 11). The dial target: only the facts' address, and only a loopback one. The request has no field for it.
+    const verifierAddress = facts.verifierAddress;
+    if (!isLoopbackVerifier(verifierAddress)) return this.#refuseGrantee("final_order_unavailable");
+    // G10 (RE 11a). Deadlines again: authentication awaited the Router.
+    const marginsHold = (at: number): boolean => sessionBy - at >= MIN_DIAL_MS && credentialExpiresAt - at >= MIN_DIAL_MS;
+    if (!marginsHold(this.#now())) return terminal("deadline_too_close");
+
+    // G10 (RE 11b). Capacity, atomically: no await between the checks and the increments. One unit each of the
+    // total, the attaching address, the PAYER and the GRANTEE KEY. Cancellation first.
+    if (bounds.cancelled()) return this.#cancelledGrantee();
+    // Immediately before capacity is taken and the claim is published (no await from here to that publication).
+    if (this.#grantStopping) return this.#refuseGrantee("mode_off");
+    const units = this.#sessionUnits;
+    const concurrent = this.#sessionLimits().concurrent;
+    if (units.total >= concurrent.total || (units.byAddress.get(input.ip) ?? 0) >= concurrent.perAddress || (units.byPayer.get(payer) ?? 0) >= concurrent.perPayer) {
+      return this.#refuseGrantee("no_capacity", { retryAfterMs: 10_000 });
+    }
+    let keyTaken: boolean;
+    try {
+      keyTaken = this.#grantLimits.takeGranteeSession(attachedBy);
+    } catch {
+      return this.#refuseGrantee("internal");
+    }
+    if (!keyTaken) return this.#refuseGrantee("no_capacity", { retryAfterMs: 10_000 });
+    units.total += 1;
+    bump(units.byAddress, input.ip, 1);
+    bump(units.byPayer, payer, 1);
+    let capacityHeld = true;
+    const releaseCapacity = (): void => {
+      if (!capacityHeld) return;
+      capacityHeld = false;
+      units.total -= 1;
+      bump(units.byAddress, input.ip, -1);
+      bump(units.byPayer, payer, -1);
+      try {
+        this.#grantLimits.releaseGranteeSession(attachedBy);
+      } catch {
+        // Accounting only: the shared units above are back whatever this did.
+      }
+    };
+    // Authentication is over: the budget no longer applies (the dial has its own timeout).
+    bounds.stopBudget();
+
+    let verifier: net.Socket | undefined;
+    let handedOver = false;
+    try {
+      // G11. The claim: the SAME session record as a payer attach, with the three grantee members — the grant digest
+      // the admitted request named and the key whose signature was verified for it. Cancellation first; then the
+      // pending unit goes back and the record is published.
+      if (bounds.cancelled()) return this.#cancelledGrantee();
+      bounds.returnPending();
+      const claimed: SessionRecord = {
+        version: SESSION_RECORD_VERSION,
+        paymentId,
+        nonce: request.nonce,
+        finalOrderSha256: registration.finalOrderSha256,
+        state: "attaching",
+        // Never before the registration it was admitted under (the grant view orders its times from there).
+        createdAtMs: Math.max(this.#now(), registration.registeredAtMs),
+        path: "grantee",
+        attachedBy,
+        grantSha256: request.grantSha256,
+      };
+      try {
+        this.#sessions.write(claimed);
+      } catch (error) {
+        if (error instanceof PublishUncertain) {
+          // Visible, durability unknown: neither "no claim" nor a usable one. Stop; recovery reads what survived.
+          this.#fatal("store_durability_unknown");
+          return { ok: false, answer: ATTACH_DESTROYED };
+        }
+        // Before the rename: nothing was published and the temp file is gone. Not fatal; no claim exists.
+        this.#log("session_claim_not_published", { key });
+        return this.#refuseGrantee("internal");
+      }
+      this.#log("grant_session_claimed", { key });
+      // The claim is taken: the registration is no longer open, and the owner's credentials are not needed again
+      // (step G12 reads no facts a second time).
+      this.#grantClaimed(paymentId);
+
+      // G12 (RE 12b). After the durable publication, immediately before dialing: the client still there, the margins
+      // on the facts already read against the current clock. A failure keeps the claim and dials nothing.
+      const at = this.#now();
+      if (request.expiresAtMs <= at || registration.expiresAtMs <= at || !marginsHold(at) || !input.clientAlive() || bounds.cancelled()) {
+        if (!this.#endSession(claimed, "lapsed_before_dial")) return { ok: false, answer: ATTACH_DESTROYED };
+        return this.#refuseGrantee("claim_lapsed");
+      }
+
+      // G12 (RE 12c). The one connection to the Verifier.
+      try {
+        verifier = await this.#dialVerifier(verifierAddress);
+      } catch {
+        if (!this.#endSession(claimed, "verifier_unreachable")) return { ok: false, answer: ATTACH_DESTROYED };
+        return this.#refuseGrantee("verifier_unreachable");
+      }
+      // Until the front takes it over, an error on this socket must not be an unhandled event.
+      verifier.on("error", () => undefined);
+      // A fatal stop while dialing: the accept is consumed, the record stays `attaching` for recovery.
+      if (this.#fatalReason !== undefined) return { ok: false, answer: ATTACH_DESTROYED };
+      // The durable `attached` record, BEFORE the result the front writes the `101` for (B1's order).
+      const attached: SessionRecord = { ...claimed, state: "attached", attachedAtMs: Math.max(this.#now(), claimed.createdAtMs) };
+      try {
+        this.#sessions.write(attached);
+      } catch {
+        // Either state may be what survives. Fatal; both sockets go, no 101.
+        this.#fatal("store_durability_unknown");
+        return { ok: false, answer: ATTACH_DESTROYED };
+      }
+      this.#log("grant_session_attached", { key });
+      let ended = false;
+      const dialed = verifier;
+      handedOver = true;
+      const enforced = this.#sessionLimits();
+      return {
+        ok: true,
+        nonce: request.nonce,
+        verifier: dialed,
+        sessionBy,
+        maxLifetimeMs: enforced.maxLifetimeMs,
+        idleMs: enforced.idleMs,
+        maxBytesEachWay: enforced.maxBytesEachWay,
+        releaseCapacity,
+        onEnd: (reason, bytes) => {
+          if (ended) return;
+          ended = true;
+          try {
+            dialed.destroy();
+            this.#endSession(attached, reason, bytes);
+          } finally {
+            releaseCapacity();
+          }
+        },
+      };
+    } finally {
+      // Every exit that does not hand the session to the front: the Verifier socket (if any) and the units go back,
+      // whatever the store did.
+      if (!handedOver) {
+        verifier?.destroy();
+        releaseCapacity();
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------------------------------------------

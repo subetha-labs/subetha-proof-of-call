@@ -83,6 +83,14 @@
  *                                   forwarding header, or for another path is answered 404. If the port is set and
  *                                   cannot be opened, the witness does not start (and gives its owner lock back). The
  *                                   listener is closed when the gateway stops.
+ *
+ * Worker-executor mode (specs/worker-executor-design.md 5): the registration store `<WITNESS_DATA_DIR>/grants` is
+ * opened at start, after the execution store (which creates the data directory); if it cannot be opened the witness
+ * starts without it — the mode off (`grant_mode_off` with reason `grant_store_unavailable` in the start log), the
+ * grant routes refusing, everything else unaffected. Registrations on record are read back at every start (`GET /v1/verifier-grants/{paymentId}` is
+ * served whatever the stage); the owners' credentials for grantee attaches are in memory only and do not survive a
+ * restart. NEW registrations and NEW grantee attaches are OFF here (`503 mode_off`): the stage variable
+ * `WITNESS_WORKER_EXECUTOR` and its publication are wired by task WS2 (`GatewayConfig.workerExecutor` is the seam).
  */
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -96,6 +104,7 @@ import { ExecutorRunner } from "./executor.js";
 import path from "node:path";
 
 import { restrictionsAgree, WitnessGateway, type RequesterExecutorStage } from "./gateway.js";
+import { GrantStore } from "./grant-store.js";
 import { httpRouterFacts, type WitnessRouterFacts } from "./router-facts.js";
 import { FifoScheduler } from "./scheduler.js";
 import { ExecutionStore } from "./store.js";
@@ -262,6 +271,19 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
 
   const scheduler = seams.scheduler ?? new FifoScheduler({ capacity });
   const store = new ExecutionStore(need("WITNESS_DATA_DIR"));
+  // The registration store of the worker-executor mode, AFTER the execution store: that one creates the data
+  // directory, this one requires it to exist, creates only `grants/` in it and syncs both directories. If that
+  // cannot be done (a file in its place, a directory that is not a real directory or cannot be used, a failed
+  // directory sync) the witness STARTS all the same: the worker-executor mode is off for this process with the
+  // named reason `grant_store_unavailable` (logged at start as `grant_mode_off`; `gateway.grantTrouble`), every
+  // grant route fails closed, and payer sessions and witness executions do not depend on it.
+  let grants: GrantStore | undefined;
+  try {
+    grants = new GrantStore(store.dataDir);
+  } catch {
+    // Never the error itself: it may name a path.
+    grants = undefined;
+  }
   let gateway: WitnessGateway | undefined;
   const runner = new ExecutorRunner({
     lab: { file: need("SUBETHA_ZKTLS_DELIVERY_BIN"), srsFile: need("SUBETHA_ZKTLS_SRS_DAT") },
@@ -288,6 +310,7 @@ export function witnessFromEnv(env: Env, seams: { readonly facts?: WitnessRouter
       ...(sessionPauseFile === undefined ? {} : { sessionPauseFile }),
     },
     store,
+    ...(grants === undefined ? { grantStoreUnavailable: true } : { grants }),
     facts,
     scheduler,
     runner,

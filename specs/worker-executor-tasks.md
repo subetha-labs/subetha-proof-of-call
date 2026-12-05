@@ -1237,7 +1237,7 @@ available only after WZ2.
 | WK2 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WK2" below |
 | WS0 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WS0" below. The last fix (data directory resolved with realpath) was made by an Opus writer and confirmed in round 4 |
 | WR1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WR1" below |
-| WS1 | | | | | |
+| WS1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WS1" below |
 | WS2 | | | | | |
 | WK3 | | | | | |
 | WR2 | | | | | order with CZ1 / CZ3: |
@@ -1524,4 +1524,41 @@ Where these differ from section 4A or the design, these win (`agents/worker-serv
   switch) so recovery still runs.
 - **Not shown by WK2:** a real runner, real processes, a capped filesystem (WK3); timing measured in time (only the
   sequence of lookups is tested); `main.ts` started as a process.
+
+### From WS1 (binding for WS2, WR3, WK3, WE1; reviews `specs/reviews/worker-executor-ws1-review{1,2}.md`)
+
+Where these differ from the design or section 4A, these win (`witness/src/gateway.ts`, `grant-front.ts`).
+
+- **The mode is OFF by default** (`GatewayConfig.workerExecutor?: boolean`, default false; `main.ts` does not
+  switch it on): new registrations and grantee attaches answer `503 mode_off` until **WS2** wires
+  `WITNESS_WORKER_EXECUTOR`. WS2's seams: the getter `workerExecutorOn` (false also while stopping — publish that
+  effective state), step 6 of `#registerOwned`, G6/G8 of `#claimGrantee` (restricted-profile membership is already
+  there; add stage membership beside it); pause is already applied and the drain already counts grantee admissions
+  and sessions (a registration in flight is not counted); publish `gateway.grantLimitValues` and
+  `VERIFIER_SESSION_LIMITS`.
+- **A broken grant store never stops the existing service:** the gateway starts, logs `grant_mode_off {reason}`
+  (`gateway.grantTrouble`), and only the grant routes refuse (register `503 mode_off`, view `500 internal`, attach
+  `503 mode_off`). Runbook follow-up: the start log line to look for.
+- **Registration (WR1/WR3):** `POST /v1/verifier-grants` with exactly `content-type: application/json`, a
+  `content-length`, the three credential headers and `grantBody(grant)`; `201` creation, `200` identical replay
+  (also under pause, after expiry, after a claim; nothing renewed); a grant must not outlive `sessionBy` or
+  `credentialExpiresAt` (`409 deadline_too_close`); `409 grant_exists` carries the existing view; after a witness
+  restart the replay answers `registered` but re-arms nothing (the grantee then gets
+  `503 final_order_unavailable`, final for that grant); unreadable state is `500` / `503`, never `grant_not_found`;
+  2 open registrations per payer and per grantee key, freed at a claim or at expiry — a refused attach frees none.
+- **Grantee attach (WK3):** no Router credential header (any one → 400); nothing after the request head until the
+  101; the request's expiry > now, ≤ now + 120 s and ≤ the grant's; the 101 is `grantSwitchingProtocolsHead(nonce)`;
+  authenticated answers are `{"error": code}` only; before authentication every registration-dependent failure is
+  the one 404 (or the identical `429` when the budget is exhausted); per grantee key 6 authenticated attaches per
+  minute and 1 concurrent session; `mode_off`, `no_capacity`, `rate_limited` are not terminal on the witness side.
+- **View:** `claim.path` / `attachedBy` / `grantSha256` come from the SESSION record (all three or none);
+  `attachedAtMs` is durable after the Verifier connection and before the 101, absent for failures before the dial.
+- **Owner credentials:** memory only, per purchase, dropped at the claim, at terminal refusals, at expiry, on fatal
+  and on stop; at most `grantCredentialsMax` (1,024) purchases; shutdown fences admission before clearing them.
+- **For WE1:** `startDaemon({ workerExecutor: true, … })`, `daemonControl`, `readGrantRecord`, `grantHarness()` and
+  the `h.*` grant helpers in `tests/witness/front-harness.ts`.
+- **Not shown by WS1:** Linux; power loss; the new routes through Caddy; timing measured in time; an injected
+  `releaseGranteeSession` failure leaves the grantee-key counter occupied (the test shows shared capacity returned
+  only). **Known flaky, pre-existing:** `tests/witness/verifier-front.test.ts` "fromVerifier: one large TCP write
+  against a peer that does not read" failed once in six runs (kernel socket buffering); to be stabilised.
 

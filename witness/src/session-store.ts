@@ -15,6 +15,7 @@ import path from "node:path";
 
 import { fsHooks, writeAll } from "../../packages/runtime/src/fsutil.js";
 import { parseVerifierSessionView, SESSION_VIEW_VERSION, type SessionEndReason, type VerifierSessionState, type VerifierSessionView } from "../../packages/protocol/src/verifier-session.js";
+import { isChecksumAddress, SHA256_HEX_PATTERN } from "../../packages/protocol/src/witness.js";
 import { PublishUncertain, recordKey } from "./store.js";
 
 export const SESSION_RECORD_VERSION = "subetha-witness-session-record-v1";
@@ -23,7 +24,10 @@ export const SESSION_RECORD_VERSION = "subetha-witness-session-record-v1";
 export interface SessionRecord {
   readonly version: typeof SESSION_RECORD_VERSION;
   readonly paymentId: string;
-  /** The session nonce of the request that took the claim (the call's `idempotencyKey`). */
+  /**
+   * The session nonce of the request that took the claim: the call's `idempotencyKey` for a payer attach, the nonce
+   * of the grantee session request for a grantee attach.
+   */
   readonly nonce: string;
   readonly finalOrderSha256: string;
   readonly state: VerifierSessionState;
@@ -32,9 +36,22 @@ export interface SessionRecord {
   readonly endedAtMs?: number;
   readonly bytes?: { readonly toVerifier: number; readonly fromVerifier: number };
   readonly end?: { readonly reason: SessionEndReason };
+  /**
+   * Worker-executor mode (specs/worker-executor-design.md 5.3 step G11): the three members below are present, all
+   * three, exactly on a record made by a grantee attach. A record without them is a payer attach. They are internal:
+   * `sessionViewOf` never projects them, so the v1 session view cannot gain a key; they are served only inside the
+   * grant view (`claim.path = "grantee"`).
+   */
+  readonly path?: "grantee";
+  /** EIP-55: the key whose grantee session signature the front verified for this claim. */
+  readonly attachedBy?: string;
+  /** The grant digest the admitted grantee request named. */
+  readonly grantSha256?: string;
 }
 
-const RECORD_KEYS: readonly string[] = ["version", "paymentId", "nonce", "finalOrderSha256", "state", "createdAtMs", "attachedAtMs", "endedAtMs", "bytes", "end"];
+const RECORD_KEYS: readonly string[] = ["version", "paymentId", "nonce", "finalOrderSha256", "state", "createdAtMs", "attachedAtMs", "endedAtMs", "bytes", "end", "path", "attachedBy", "grantSha256"];
+/** The grantee members: all three or none (a record with one or two of them is unreadable, fail closed). */
+const GRANTEE_KEYS = ["path", "attachedBy", "grantSha256"] as const;
 /** Placeholders that only complete the view shape for validation; a record never stores an origin or a recipient. */
 const SHAPE_WITNESS = Object.freeze({ origin: "https://witness.invalid", routerRecipient: "0x0000000000000000000000000000000000000000" });
 
@@ -65,7 +82,13 @@ export function parseSessionRecord(value: unknown): SessionRecord | undefined {
   const raw = value as Record<string, unknown>;
   if (raw["version"] !== SESSION_RECORD_VERSION) return undefined;
   if (!Object.keys(raw).every((key) => RECORD_KEYS.includes(key))) return undefined;
-  const { version: _version, ...rest } = raw;
+  const { version: _version, path: granteePath, attachedBy, grantSha256, ...rest } = raw;
+  // The grantee members: all three or none, each with its own rule. Own properties only, and a key that is present
+  // with the value `undefined` counts as present (it cannot be written by JSON, and is refused).
+  const granteeKeys = GRANTEE_KEYS.filter((key) => Object.hasOwn(raw, key)).length;
+  if (granteeKeys !== 0 && granteeKeys !== GRANTEE_KEYS.length) return undefined;
+  const grantee = granteeKeys === GRANTEE_KEYS.length;
+  if (grantee && (granteePath !== "grantee" || !isChecksumAddress(attachedBy) || typeof grantSha256 !== "string" || !SHA256_HEX_PATTERN.test(grantSha256))) return undefined;
   const parsed = parseVerifierSessionView({ ...rest, version: SESSION_VIEW_VERSION, witness: SHAPE_WITNESS });
   if (!parsed.ok) return undefined;
   const view = parsed.value;
@@ -80,6 +103,7 @@ export function parseSessionRecord(value: unknown): SessionRecord | undefined {
     ...(view.endedAtMs === undefined ? {} : { endedAtMs: view.endedAtMs }),
     ...(view.bytes === undefined ? {} : { bytes: view.bytes }),
     ...(view.end === undefined ? {} : { end: view.end }),
+    ...(grantee ? { path: "grantee" as const, attachedBy: attachedBy as string, grantSha256: grantSha256 as string } : {}),
   };
 }
 
@@ -88,9 +112,10 @@ export class SessionStore {
   /**
    * Test seam: called between the named steps of a publication (design 4.3's failure table). `record_tmp_written`:
    * the temp file is complete and synced, the rename has not happened; `record_renamed`: the rename happened, the
-   * directory is not synced yet.
+   * directory is not synced yet; `record_synced`: the directory is synced — the record is durable, and the caller has
+   * not been told yet (a throw from the hook at this point is NOT caught: it is not a storage failure).
    */
-  crashAt: ((point: "record_tmp_written" | "record_renamed", record: SessionRecord) => void) | undefined;
+  crashAt: ((point: "record_tmp_written" | "record_renamed" | "record_synced", record: SessionRecord) => void) | undefined;
 
   constructor(dataDir: string) {
     this.sessionsDir = path.join(dataDir, "sessions");
@@ -170,6 +195,7 @@ export class SessionStore {
     } catch {
       throw new PublishUncertain();
     }
+    this.crashAt?.("record_synced", record);
   }
 
   /** Every published record, and the names of record files that could not be read (reported, never guessed). */
