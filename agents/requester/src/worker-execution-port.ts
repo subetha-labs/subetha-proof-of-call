@@ -22,7 +22,7 @@ import {
   MAX_SEQ,
   MAX_SESSION_HEADER_BYTES,
   MAX_SESSION_RESPONSE_BYTES,
-  parseExecutionStateOutput,
+  parseExecutionStateAnswer,
   parseGrantView,
   parseReserveExecutionOutput,
   parseWorkerExecutionJson,
@@ -97,14 +97,36 @@ export function readReserveAnswer(raw: unknown): ReserveExecutionOutput | Worker
 }
 
 /**
+ * What a port hands on in place of a statement that was PRESENT in a `bundle_ready` answer and is not a statement by
+ * shape. Nothing of it is the worker's: three empty strings, which no reader takes for a statement
+ * (`parseExecutionStateAnswer` and `statementEvidenceOf` both refuse it). The transport reads every port answer
+ * again, and this is how it still finds "present and malformed" rather than "absent".
+ */
+export const UNREADABLE_STATEMENT: { readonly text: string; readonly signer: string; readonly signature: string } = Object.freeze({ text: "", signer: "", signature: "" });
+
+/**
  * The answer of `execute_call` or `execution_state` from its raw JSON text (or bytes): `parseWorkerExecutionJson`
- * (512 KiB, duplicate keys refused), then `parseExecutionStateOutput`. Anything else is a port failure. Never throws.
+ * (512 KiB, duplicate keys refused), then `parseExecutionStateAnswer` — the requester's reading, under which a
+ * `bundle_ready` answer with a valid bundle is an answer whether or not its statement is one (design 10: such a call
+ * is verified and not attributed). A missing statement stays missing; a malformed one becomes
+ * `UNREADABLE_STATEMENT`. Anything else is a port failure: a body over the limit, not UTF-8, not JSON, beyond the
+ * JSON bounds or with a duplicated key ANYWHERE (inside the statement too — the body as a whole is then not one
+ * unambiguous document), and every answer the reader refuses. Never throws.
+ *
+ * AN EXCEPTION TO "the bundle does not wait for the statement", accepted in review and deliberate. The rules on the
+ * document as a whole — its size (512 KiB), a key twice at any depth, the nesting depth, a forbidden key
+ * (`__proto__`, `constructor`, `prototype`) — refuse the whole answer even when the defect sits INSIDE the statement
+ * and the bundle beside it is valid: these readers do not know the answer's structure, and a body that is not one
+ * bounded, unambiguous document has no member that can be trusted to be the bundle. Verification is independent of
+ * the statement from the point where a bounded, unambiguous answer has yielded an accepted bundle, not before. Such
+ * a call ends without a bundle (paid, not verified), exactly as an answer that is not JSON does.
  */
 export function readExecutionAnswer(raw: unknown): ExecutionStateOutput | WorkerPortFailure {
   const json = parseWorkerExecutionJson(raw);
   if (!json.ok) return PORT_FAILURE;
-  const parsed = parseExecutionStateOutput(json.value);
-  return parsed.ok ? parsed.value : PORT_FAILURE;
+  const parsed = parseExecutionStateAnswer(json.value);
+  if (!parsed.ok) return PORT_FAILURE;
+  return parsed.statementDefect === "statement_malformed" && parsed.value.ok ? { ...parsed.value, statement: UNREADABLE_STATEMENT } : parsed.value;
 }
 
 /** One tool call of the worker's MCP server, answered with the RAW text of its result (never a parsed value). */
@@ -296,7 +318,12 @@ export interface WorkerExecutionRecord {
    * verifies under that address over R's text. What is stored is then R's own values and that one signature.
    */
   readonly statement?: WorkerStatementEvidence;
-  /** A statement came with the bundle and was not kept: a fixed code, nothing of what W sent. */
+  /**
+   * No statement is kept for the bundle R received, and why: a fixed code, nothing of what W sent.
+   * `statement_missing`: the answer that carried the bundle carried no statement. Every other code: one came and was
+   * not kept. Never beside `statement`: the answer whose bundle the transport stores settles both members together
+   * (one written, the other removed), and nothing after that answer changes either.
+   */
   readonly statementRejected?: StatementRejection;
 }
 
@@ -310,7 +337,7 @@ export interface WorkerStatementEvidence {
   /** sha256 of the bundle bytes R received (R's value). */
   readonly bundleSha256: string;
 }
-export const STATEMENT_REJECTIONS = ["statement_malformed", "statement_other_call", "statement_acceptance", "statement_digest", "statement_signer", "statement_signature", "statement_unchecked"] as const;
+export const STATEMENT_REJECTIONS = ["statement_missing", "statement_malformed", "statement_other_call", "statement_acceptance", "statement_digest", "statement_signer", "statement_signature", "statement_unchecked"] as const;
 export type StatementRejection = (typeof STATEMENT_REJECTIONS)[number];
 
 /**
@@ -466,11 +493,18 @@ export function readWorkerExecution(callDir: string): WorkerExecutionRecord | un
  * One durable write of this mode's members (temp, fsync, rename, fsync of the directory). Every other member of the
  * file is kept as it is; `version`, `transport` and `idempotencyKey` cannot be changed. Throws when the record is
  * missing or unreadable: nothing is ever written over a record R could not read.
+ *
+ * `clear`: one of the two statement members to REMOVE in the same write. The two are alternatives — a kept statement,
+ * or the code of why none is kept — and a merge alone would leave the one an earlier answer wrote beside the one
+ * this answer writes. The member named in `clear` must not be in `patch`.
  */
-export function updateWorkerExecution(callDir: string, patch: Partial<Omit<WorkerExecutionRecord, "version" | "transport" | "idempotencyKey">>, now: () => number): WorkerExecutionRecord {
+export function updateWorkerExecution(callDir: string, patch: Partial<Omit<WorkerExecutionRecord, "version" | "transport" | "idempotencyKey">>, now: () => number, clear?: "statement" | "statementRejected"): WorkerExecutionRecord {
   const current = readWorkerExecution(callDir);
   if (current === undefined) throw new Error("execution record missing");
-  const next: WorkerExecutionRecord = { ...current, ...patch, updatedAt: new Date(now()).toISOString() };
+  if (clear !== undefined && Object.hasOwn(patch, clear)) throw new Error("a statement member cannot be both written and cleared");
+  const { statement: keptStatement, statementRejected: keptRejection, ...rest } = current;
+  const kept: WorkerExecutionRecord = { ...rest, ...(keptStatement === undefined || clear === "statement" ? {} : { statement: keptStatement }), ...(keptRejection === undefined || clear === "statementRejected" ? {} : { statementRejected: keptRejection }) };
+  const next: WorkerExecutionRecord = { ...kept, ...patch, updatedAt: new Date(now()).toISOString() };
   writePrivateJson(executionFile(callDir), next);
   return next;
 }

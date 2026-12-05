@@ -353,19 +353,27 @@ describe("verified; worker not attributed — each case with its reason (design 
     expect(bench.log).toContain("requester: call 1: verified; worker not attributed (missing: statement)");
   });
 
-  // OPEN ITEM (not WR2's; a separate fix task for the protocol and transport files): design 10 says "bundle valid,
-  // statement missing -> verified; not attributed". Today `parseExecutionStateOutput` refuses `bundle_ready` without
-  // a statement, so the bundle never reaches verification. This test documents TODAY's outcome on purpose; the fix
-  // task flips it to `verified: true` with `attribution.statement: false`.
-  it("a worker answer with a bundle and no statement is not an answer: no bundle is taken from it, and the call is not verified", async () => {
+  // Design 10, "bundle valid, statement missing -> verified; not attributed" (the item WR2 left open, closed by the
+  // fix task: this test documented the earlier outcome — not verified, no bundle taken — and was flipped with it).
+  // The requester's reader (`parseExecutionStateAnswer`) keeps a valid bundle whatever its statement is; the whole
+  // matrix, the twins that still refuse, and the records are in worker-executor-statement.test.ts.
+  it("a worker answer with a valid bundle and no statement: the bundle is taken and verified; the worker is not attributed", async () => {
     const bench = await newBench();
     await settled(bench, { finish: { statement: "none" } });
     const result = await bench.verify();
-    // The protocol's reader refuses `bundle_ready` without a statement, so R never holds a bundle of this call.
-    expect(result.ok && result.verdict).toMatchObject({ verified: false, attribution: NOT_VERIFIED });
-    expect(existsSync(path.join(bench.callDir(), "bundle.json"))).toBe(false);
-    expect(bench.world.router.counts.attest).toBe(0);
-    expect(bench.world.router.counts.purchase).toBe(1);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.verdict.verified).toBe(true);
+    expect(result.verdict.unverifiedReason).toBeNull();
+    expect(result.verdict.attribution).toEqual({ attributed: false, grant: true, sessionRecord: true, statement: false, reason: "statement_missing" });
+    expect(bench.log.filter((line) => line.includes("worker"))).toEqual(["requester: call 1: verified; worker not attributed (missing: statement)"]);
+    expect(readFileSync(path.join(bench.callDir(), "bundle.json")).equals(BUNDLE)).toBe(true);
+    expect(bench.world.router.counts).toMatchObject({ purchase: 1, attest: 1 });
+    expect(bench.world.router.attested.get("pay-1")).toBe(sha256Hex(BUNDLE));
+    expect(bench.verdictLines()).toEqual([expect.objectContaining({ verified: true, attributed: false })]);
+    // R's record says that no statement came; it holds none.
+    const record = readJson(executionFile(bench.callDir())) as Record<string, unknown>;
+    expect(Object.hasOwn(record, "statement")).toBe(false);
+    expect(record["statementRejected"]).toBe("statement_missing");
   });
 
   it("without the hire's records nothing is attributed, and the call stays verified", async () => {

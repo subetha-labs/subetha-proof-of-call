@@ -18,7 +18,7 @@ import {
   MAX_BUNDLE_BYTES,
   MAX_FINAL_ORDER_BYTES,
   MAX_SEQ,
-  parseExecutionStateOutput,
+  parseExecutionStateAnswer,
   parseGrantError,
   parseGrantJson,
   parseGrantView,
@@ -28,6 +28,7 @@ import {
   type ExecuteCallInput,
   type ExecutionGrant,
   type ExecutionStateOk,
+  type ExecutionStatementDefect,
   type GrantView,
   type TransportCollectResult,
   type TransportStartResult,
@@ -395,8 +396,8 @@ export class WorkerExecutorTransport {
     return record;
   }
 
-  #save(callDir: string, patch: Parameters<typeof updateWorkerExecution>[1]): WorkerExecutionRecord {
-    return updateWorkerExecution(callDir, patch, this.#now);
+  #save(callDir: string, patch: Parameters<typeof updateWorkerExecution>[1], clear?: Parameters<typeof updateWorkerExecution>[3]): WorkerExecutionRecord {
+    return updateWorkerExecution(callDir, patch, this.#now, clear);
   }
 
   /** A terminal stop BEFORE anything of the step was sent, recorded durably. */
@@ -625,7 +626,7 @@ export class WorkerExecutorTransport {
     } catch {
       raw = { ok: false, reason: "transport" };
     }
-    const answer = isRecord(raw) && raw["ok"] === false && raw["reason"] === "transport" ? undefined : parseExecutionStateOutput(raw);
+    const answer = isRecord(raw) && raw["ok"] === false && raw["reason"] === "transport" ? undefined : parseExecutionStateAnswer(raw);
     if (answer !== undefined && answer.ok && !answer.value.ok) {
       // W refused: by its own rules nothing was launched and no execution exists for this hand-over.
       const code = answer.value.reason;
@@ -633,7 +634,7 @@ export class WorkerExecutorTransport {
       return { at: "ended", reason: `handover_refused:${code}` };
     }
     if (answer !== undefined && answer.ok && answer.value.ok && answer.value.handoverSha256 === built.digest) {
-      this.#noteState(call, callDir, answer.value);
+      this.#noteState(call, callDir, answer.value, answer.statementDefect);
       return { at: "handed_over", fresh: first };
     }
     // No usable answer (or a state for another hand-over, which is not an answer to this one).
@@ -659,11 +660,11 @@ export class WorkerExecutorTransport {
     } catch {
       raw = { ok: false, reason: "transport" };
     }
-    const answer = isRecord(raw) && raw["ok"] === false && raw["reason"] === "transport" ? undefined : parseExecutionStateOutput(raw);
+    const answer = isRecord(raw) && raw["ok"] === false && raw["reason"] === "transport" ? undefined : parseExecutionStateAnswer(raw);
     if (answer === undefined || !answer.ok) return { at: "unknown" };
     if (answer.value.ok) {
       if (answer.value.handoverSha256 !== latch.handoverSha256) return { at: "unknown" };
-      this.#noteState(call, callDir, answer.value);
+      this.#noteState(call, callDir, answer.value, answer.statementDefect);
       return { at: "handed_over", fresh: false };
     }
     if (answer.value.reason !== "execution_not_found") return { at: "unknown" };
@@ -693,8 +694,11 @@ export class WorkerExecutorTransport {
     }
   }
 
-  /** W's state for the hand-over R sent, noted durably (never the bundle bytes). */
-  #noteState(call: TransportCall, callDir: string, state: ExecutionStateOk): WorkerExecutionRecord {
+  /**
+   * W's state for the hand-over R sent, noted durably (never the bundle bytes). `statementDefect`: what
+   * `parseExecutionStateAnswer` said of the same answer when it kept the bundle without a statement.
+   */
+  #noteState(call: TransportCall, callDir: string, state: ExecutionStateOk, statementDefect?: ExecutionStatementDefect): WorkerExecutionRecord {
     const current = readWorkerExecution(callDir);
     const latch = current?.handover;
     if (current === undefined || latch?.sentAtMs === undefined || latch.handoverSha256 === undefined) throw new Error("hand-over latch missing");
@@ -704,16 +708,32 @@ export class WorkerExecutorTransport {
     const bundle = received === undefined ? undefined : { sha256: sha256Hex(received), bytes: received.length };
     // W's statement is W's to write, and W holds the credential. It is kept only for a bundle R received, and only
     // after every part of it was checked against R's own values and the pinned key (`statementEvidenceOf`); what is
-    // stored is then R's values and the verified signature. Anything else leaves a fixed code. A failed execution's
-    // statement is evidence of nothing R uses and is dropped.
+    // stored is then R's values and the verified signature. Anything else leaves a fixed code — also a bundle that
+    // came with no statement (`statement_missing`) or with something that is not one (`statement_malformed`): the
+    // bundle is taken all the same, and a statement that is absent is never recorded as present. A failed
+    // execution's statement is evidence of nothing R uses and is dropped.
+    //
+    // ONE RULE: the answer whose bundle R stores settles both statement members, and nothing else does.
+    //  - Until a bundle is stored, every `bundle_ready` answer that carries a bundle REPLACES both members with what
+    //    that answer itself gives — its verified statement and no code, or its code and no statement. Nothing of an
+    //    earlier answer survives: not a statement the hand-over's own answer carried when the collected answer has
+    //    none or a bad one (the record would otherwise say more than the collected answer did, or name a stale
+    //    digest instead of the real defect), and not an old code beside a statement that is now kept. The answer R
+    //    collects the bundle from is the last of these, so it is the one that stands.
+    //  - Once this call's bundle is on disk as the record names it, no answer adds, replaces or removes them. A
+    //    verdict is decided from these files and recomputed from them by every later reading; a statement that
+    //    turned up afterwards must not make the files say more than the recorded verdict did.
     let statementPatch: { statement?: WorkerStatementEvidence; statementRejected?: StatementRejection } = {};
-    if (state.state === "bundle_ready" && state.statement !== undefined && bundle !== undefined) {
+    let cleared: "statement" | "statementRejected" | undefined;
+    if (state.state === "bundle_ready" && bundle !== undefined && this.#storedBundle(callDir) === undefined) {
       const read =
-        current.reservation === undefined || current.grant === undefined
-          ? { ok: false as const, code: "statement_unchecked" as const }
-          : statementEvidenceOf(state.statement, { taskId: call.taskId, seq: current.reservation.seq, paymentId: call.paymentId, grantSha256: current.grant.sha256, acceptanceSha256: this.#acceptanceSha256(), bundleSha256: bundle.sha256, workerAddress: this.#deps.workerAddress });
-      if (read.ok) statementPatch = { statement: read.evidence };
-      else if (current.statement === undefined) statementPatch = { statementRejected: read.code };
+        state.statement === undefined
+          ? { ok: false as const, code: statementDefect ?? ("statement_missing" as const) }
+          : current.reservation === undefined || current.grant === undefined
+            ? { ok: false as const, code: "statement_unchecked" as const }
+            : statementEvidenceOf(state.statement, { taskId: call.taskId, seq: current.reservation.seq, paymentId: call.paymentId, grantSha256: current.grant.sha256, acceptanceSha256: this.#acceptanceSha256(), bundleSha256: bundle.sha256, workerAddress: this.#deps.workerAddress });
+      statementPatch = read.ok ? { statement: read.evidence } : { statementRejected: read.code };
+      cleared = read.ok ? "statementRejected" : "statement";
     }
     // A poll that shows what is already on record changes nothing on disk.
     const unchanged = latch.lastState === state.state && current.workerState?.state === state.state;
@@ -729,7 +749,7 @@ export class WorkerExecutorTransport {
         ...(bundle !== undefined ? { bundle } : kept !== undefined && state.state === "bundle_ready" ? { bundle: kept } : {}),
       },
       ...statementPatch,
-    });
+    }, cleared);
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -739,7 +759,10 @@ export class WorkerExecutorTransport {
   /**
    * Polls `execution_state` (1 s doubling to 5 s) until the bundle, a failure, or `returnBundleBy`. A bundle is kept
    * only if it decodes canonically, is at most 256 KiB and hashes to the digest W named; it is stored as
-   * `bundle.json`, the statement in `execution.json`, and the witness's grant view in `grant-view.json`. Without a
+   * `bundle.json`, the statement in `execution.json`, and the witness's grant view in `grant-view.json`. The bundle
+   * does not wait for the statement (design 10; WM-6): a bundle that passes those checks is collected when its
+   * statement is missing, is not one, or fails R's checks, and `execution.json` then holds the fixed code of why no
+   * statement is kept (`statementRejected`) — such a call can be verified and is never attributed. Without a
    * bundle the reason comes from that view. Whatever is still open from `start` (a lost registration or hand-over
    * answer) is resolved here by the same identical replays and by nothing else.
    */
@@ -784,10 +807,12 @@ export class WorkerExecutorTransport {
         } catch {
           raw = { ok: false, reason: "transport" };
         }
-        const answer = isRecord(raw) && raw["ok"] === false && raw["reason"] === "transport" ? undefined : parseExecutionStateOutput(raw);
+        // The requester's reading: a `bundle_ready` answer with a valid bundle is an answer whether or not its
+        // statement is one (design 10). Every other rule of the contract still refuses the answer as a whole.
+        const answer = isRecord(raw) && raw["ok"] === false && raw["reason"] === "transport" ? undefined : parseExecutionStateAnswer(raw);
         if (answer !== undefined && answer.ok && answer.value.ok && answer.value.handoverSha256 === latch.handoverSha256) {
           const state = answer.value;
-          this.#noteState(call, callDir, state);
+          this.#noteState(call, callDir, state, answer.statementDefect);
           if (state.state === "failed" && state.failure !== undefined) return this.#noBundle(call, callDir, ownerKey, { kind: "worker_failed", failure: { stage: state.failure.stage } });
           if (state.state === "bundle_ready") {
             if (state.bundle === undefined) return this.#noBundle(call, callDir, ownerKey, { kind: "no_bundle" });

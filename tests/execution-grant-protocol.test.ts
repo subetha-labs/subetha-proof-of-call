@@ -86,6 +86,7 @@ import {
   parseAcceptTaskInputV2,
   parseExecuteCallInput,
   parseExecutionGrant,
+  parseExecutionStateAnswer,
   parseExecutionStateInput,
   parseExecutionStateOutput,
   parseGrantBody,
@@ -1658,6 +1659,148 @@ describe("3.5 worker tools: every row of the answer table", () => {
     expect(parseExecutionStateOutput({ ...READY, statement: other }).ok).toBe(true);
   });
 
+  // The requester's reading (design 10, "bundle valid, statement missing / invalid": verified, not attributed).
+  describe("parseExecutionStateAnswer: the requester keeps a valid bundle whatever its statement is", () => {
+    const READY_BARE = { ...OK_BASE, state: "bundle_ready", bundle: BUNDLE } as const;
+    /** Every member that is present and is not a statement by shape, with the contract's own reason for it. */
+    const NOT_STATEMENTS: readonly (readonly [string, unknown, string])[] = [
+      ["null", null, "statement_shape"],
+      ["a string", "statement", "statement_shape"],
+      ["a string of broken JSON", '{"text":"SubEtha', "statement_shape"],
+      ["a number", 7, "statement_shape"],
+      ["false", false, "statement_shape"],
+      ["an array", [STATEMENT], "statement_shape"],
+      ["an empty object", {}, "statement_shape"],
+      ["no signature", { text: STATEMENT_BUNDLE, signer: WORKER }, "statement_shape"],
+      ["an extra member", { ...STATEMENT, bundleSha256: BUNDLE.sha256 }, "statement_shape"],
+      ["three empty strings", { text: "", signer: "", signature: "" }, "statement_text"],
+      ["another signed text", { ...STATEMENT, text: ACCEPTANCE }, "statement_text"],
+      ["the header alone", { ...STATEMENT, text: EXECUTION_STATEMENT_TEXT_HEADER }, "statement_text"],
+      ["a control character", { ...STATEMENT, text: `${STATEMENT_BUNDLE}\r` }, "statement_text"],
+      ["a text one character over the limit", { ...STATEMENT, text: `${EXECUTION_STATEMENT_TEXT_HEADER}\n${"x".repeat(MAX_EXECUTION_STATEMENT_CHARS - EXECUTION_STATEMENT_TEXT_HEADER.length)}` }, "statement_text"],
+      ["a text of 100,000 characters", { ...STATEMENT, text: `${EXECUTION_STATEMENT_TEXT_HEADER}\n${"x".repeat(100_000)}` }, "statement_text"],
+      ["a text that is not a string", { ...STATEMENT, text: 1 }, "statement_text"],
+      ["a signer that is not EIP-55", { ...STATEMENT, signer: WORKER.toLowerCase() }, "statement_signer"],
+      ["a malformed signature", { ...STATEMENT, signature: "0x00" }, "statement_signature"],
+    ];
+
+    it("an answer the contract accepts is read the same, with no defect named", () => {
+      const accepted: unknown[] = [READY, FAILED, { ...OK_BASE, state: "bundle_ready", statement: STATEMENT }, { ok: false, reason: "execution_not_found" }, { ok: false, reason: "handover_conflict" }];
+      for (const state of ["admitted", "attached", "session_done", "proving"] as const) accepted.push({ ...OK_BASE, state });
+      expect(accepted).toHaveLength(9);
+      for (const answer of accepted) {
+        const read = parseExecutionStateAnswer(answer);
+        expect(read, JSON.stringify(answer)).toEqual({ ok: true, value: answer });
+        expect(Object.hasOwn(read, "statementDefect")).toBe(false);
+        expect(read).toEqual(parseExecutionStateOutput(answer));
+      }
+    });
+
+    it("bundle_ready with a valid bundle and NO statement: the bundle, no statement, `statement_missing`", () => {
+      // The contract refuses it; the requester's reading keeps the bundle.
+      expect(reasonOf(parseExecutionStateOutput(READY_BARE))).toBe("statement_presence");
+      const read = parseExecutionStateAnswer(READY_BARE);
+      expect(read).toEqual({ ok: true, value: READY_BARE, statementDefect: "statement_missing" });
+      // An absent statement is absent in what is returned: the member does not exist.
+      expect(read.ok && Object.hasOwn(read.value, "statement")).toBe(false);
+      // `undefined` as the member's value is the same absence (JSON has no such value).
+      expect(parseExecutionStateAnswer({ ...READY_BARE, statement: undefined })).toEqual({ ok: true, value: READY_BARE, statementDefect: "statement_missing" });
+    });
+
+    it("bundle_ready with a valid bundle and a member that is not a statement: the bundle, no statement, `statement_malformed`", () => {
+      expect(NOT_STATEMENTS).toHaveLength(18);
+      for (const [name, statement, contractReason] of NOT_STATEMENTS) {
+        // The contract's verdict on the same answer is unchanged.
+        expect(reasonOf(parseExecutionStateOutput({ ...READY_BARE, statement })), name).toBe(contractReason);
+        const read = parseExecutionStateAnswer({ ...READY_BARE, statement });
+        expect(read, name).toEqual({ ok: true, value: READY_BARE, statementDefect: "statement_malformed" });
+        // Nothing of the member is returned.
+        expect(read.ok && Object.hasOwn(read.value, "statement"), name).toBe(false);
+      }
+    });
+
+    it("a statement that is one by shape is returned as it is, whatever it says: judging it is the requester's next check", () => {
+      const other = { ...STATEMENT, text: STATEMENT_BUNDLE.replace(BUNDLE_SHA256, "00".repeat(32)) };
+      expect(parseExecutionStateAnswer({ ...READY, statement: other })).toEqual({ ok: true, value: { ...READY, statement: other } });
+      expect(parseExecutionStateAnswer({ ...READY, statement: FAILED_STATEMENT })).toEqual({ ok: true, value: { ...READY, statement: FAILED_STATEMENT } });
+    });
+
+    it("every bundle rule still refuses the whole answer, with a statement, without one, and with a malformed one", () => {
+      const odd = Buffer.from([0xfb, 0xff, 0xfe, 0x01]);
+      const over = Buffer.alloc(MAX_BUNDLE_BYTES + 1, 0x62);
+      const badBundles: readonly (readonly [unknown, string])[] = [
+        [{ ...BUNDLE, sha256: "00".repeat(32) }, "bundle_sha256_mismatch"],
+        [{ ...BUNDLE, bytes: BUNDLE.bytes + 1 }, "bundle_bytes_mismatch"],
+        [{ ...BUNDLE, bytes: 0 }, "bundle_shape"],
+        [{ ...BUNDLE, b64: "" }, "bundle_bytes_mismatch"],
+        [{ ...BUNDLE, b64: ` ${BUNDLE.b64}` }, "bundle_base64"],
+        [{ sha256: sha256Hex(odd), bytes: 4, b64: "-__-AQ==" }, "bundle_base64"],
+        [{ sha256: sha256Hex(odd), bytes: 4, b64: "+//+AQ" }, "bundle_base64"],
+        [{ ...BUNDLE, text: "x" }, "bundle_shape"],
+        [{ sha256: BUNDLE.sha256, bytes: BUNDLE.bytes }, "bundle_shape"],
+        [BUNDLE.b64, "bundle_shape"],
+        [null, "bundle_shape"],
+        [{ sha256: sha256Hex(over), bytes: over.length, b64: over.toString("base64") }, "bundle_shape"],
+        [{ sha256: sha256Hex(over), bytes: MAX_BUNDLE_BYTES, b64: over.toString("base64") }, "bundle_base64"],
+      ];
+      expect(badBundles).toHaveLength(13);
+      for (const [bundle, reason] of badBundles) {
+        for (const rest of [{ statement: STATEMENT }, {}, { statement: null }, { statement: { ...STATEMENT, signature: "0x00" } }]) {
+          const answer = { ...OK_BASE, state: "bundle_ready", bundle, ...rest };
+          expect(parseExecutionStateAnswer(answer), `${reason} ${JSON.stringify(rest).slice(0, 40)}`).toEqual({ ok: false, reason });
+        }
+      }
+      // The largest bundle is still the largest: 256 KiB with no statement is kept, one byte more is not.
+      const max = Buffer.alloc(MAX_BUNDLE_BYTES, 0x62);
+      expect(parseExecutionStateAnswer({ ...OK_BASE, state: "bundle_ready", bundle: { sha256: sha256Hex(max), bytes: max.length, b64: max.toString("base64") } })).toMatchObject({ ok: true, statementDefect: "statement_missing" });
+    });
+
+    it("an answer that carries no bundle is read by the contract's rules, unchanged", () => {
+      // bundle_ready after the bundle's retention (or a withheld bundle): the statement is required, and by shape.
+      expect(parseExecutionStateAnswer({ ...OK_BASE, state: "bundle_ready" })).toEqual({ ok: false, reason: "statement_presence" });
+      for (const [name, statement, contractReason] of NOT_STATEMENTS) expect(parseExecutionStateAnswer({ ...OK_BASE, state: "bundle_ready", statement }), name).toEqual({ ok: false, reason: contractReason });
+      // failed: the same.
+      expect(parseExecutionStateAnswer({ ...OK_BASE, state: "failed", failure: FAILED.failure })).toEqual({ ok: false, reason: "statement_presence" });
+      for (const [name, statement, contractReason] of NOT_STATEMENTS) expect(parseExecutionStateAnswer({ ...FAILED, statement }), name).toEqual({ ok: false, reason: contractReason });
+      // A running state has neither a statement nor a bundle.
+      for (const state of ["admitted", "attached", "session_done", "proving"] as const) {
+        expect(parseExecutionStateAnswer({ ...OK_BASE, state, statement: STATEMENT }), state).toEqual({ ok: false, reason: "statement_presence" });
+        expect(parseExecutionStateAnswer({ ...OK_BASE, state, statement: null }), state).toEqual({ ok: false, reason: "statement_presence" });
+        expect(parseExecutionStateAnswer({ ...OK_BASE, state, bundle: BUNDLE }), state).toEqual({ ok: false, reason: "bundle_presence" });
+      }
+      // A bundle never comes with `failed`, with or without a statement.
+      expect(parseExecutionStateAnswer({ ...FAILED, bundle: BUNDLE })).toEqual({ ok: false, reason: "bundle_presence" });
+      expect(parseExecutionStateAnswer({ ...OK_BASE, state: "failed", failure: FAILED.failure, bundle: BUNDLE })).toEqual({ ok: false, reason: "bundle_presence" });
+    });
+
+    it("the envelope's rules still refuse the whole answer although its bundle is valid and its statement is missing", () => {
+      const changes: readonly (readonly [Record<string, unknown>, string])[] = [
+        [{ extra: 1 }, "state_output_shape"],
+        [{ statementDefect: "statement_missing" }, "state_output_shape"],
+        [{ handoverSha256: "A".repeat(64) }, "handover_sha256"],
+        [{ handoverSha256: undefined }, "state_output_shape"],
+        [{ recordRetainUntilMs: 0 }, "record_retain_until"],
+        [{ state: "ready" }, "state"],
+        [{ ok: 1 }, "state_output_shape"],
+        [{ failure: FAILED.failure }, "failure_presence"],
+        [{ failure: null }, "failure_presence"],
+      ];
+      expect(changes).toHaveLength(9);
+      for (const [change, reason] of changes) {
+        const answer: Record<string, unknown> = { ...READY_BARE, ...change };
+        for (const key of Object.keys(change)) if (change[key] === undefined) delete answer[key];
+        expect(parseExecutionStateAnswer(answer), JSON.stringify(change)).toEqual({ ok: false, reason });
+      }
+      // The JSON bounds come first: a statement nested past the bound, or one with a forbidden key, is not a
+      // malformed statement of a kept answer — the value as a whole is outside what is read.
+      expect(parseExecutionStateAnswer({ ...READY_BARE, statement: nested(9) })).toEqual({ ok: false, reason: "state_output_bounds" });
+      expect(parseExecutionStateAnswer({ ...READY_BARE, statement: JSON.parse('{"__proto__":1}') })).toEqual({ ok: false, reason: "state_output_bounds" });
+      // A refusal carries nothing; hostile values are refused.
+      expect(parseExecutionStateAnswer({ ok: false, reason: "execution_not_found", bundle: BUNDLE }).ok).toBe(false);
+      for (const value of HOSTILE) expect(parseExecutionStateAnswer(value).ok).toBe(false);
+    });
+  });
+
   it("each refusal of execute_call and execution_state is a code only; execution_not_found; handover_conflict", () => {
     for (const reason of EXECUTION_REFUSAL_CODES) {
       expect(parseExecutionStateOutput({ ok: false, reason }), reason).toEqual({ ok: true, value: { ok: false, reason } });
@@ -2677,6 +2820,7 @@ describe("never throws on hostile JSON", () => {
       parseExecuteCallInput,
       parseReserveExecutionOutput,
       parseExecutionStateOutput,
+      parseExecutionStateAnswer,
       parseWorkerExecutionJson,
       parseWorkerToolJson,
       parseTaskBodyV2,

@@ -53,7 +53,12 @@
  *  8. A failure is `{ stage, reason }` with `reason` of `A-Za-z0-9_.-` (1 to 64, no colon), so the statement's
  *     `stage:reason` splits one way only. A statement inside a state answer is checked for shape only (bounded plain
  *     text with the 7.7 first line, an EIP-55 signer, a signature): whether it says the right thing is the
- *     requester's attribution check, which must be able to answer "verified; not attributed".
+ *     requester's attribution check, which must be able to answer "verified; not attributed". For the same reason
+ *     there are two readers of a state answer. `parseExecutionStateOutput` is the contract (a statement exactly when
+ *     `bundle_ready` or `failed`). `parseExecutionStateAnswer` is the requester's reading: a `bundle_ready` answer
+ *     whose bundle passes every bundle rule is kept when its statement is absent or not a statement by shape — the
+ *     bundle without a statement, and which of the two it was. A valid bundle must be able to reach verification
+ *     without the evidence of attribution (design 10; WM-6).
  *  9. Acceptance v2 is for a requester that signs with its own key: `hire.requester` is an EIP-55 address, never
  *     `sponsored:<origin>` (the grant is signed by that address). The answer of `accept_task` in this mode is the
  *     unchanged `{ accepted, signer, signature }` (`parseAcceptTaskOutput`): it carries no text and no commitment.
@@ -1153,7 +1158,24 @@ export function parseReserveExecutionOutput(v: unknown): Parsed<ReserveExecution
 }
 
 /**
- * The answer of `execution_state` and of `execute_call`, untrusted on the requester's side. Rules: within the JSON
+ * Why the requester's reading of a `bundle_ready` answer (`parseExecutionStateAnswer`) holds the bundle and no
+ * statement: the answer had no `statement` member, or had one that is not a statement by shape.
+ */
+export type ExecutionStatementDefect = "statement_missing" | "statement_malformed";
+
+/** The `statement` member of a state answer, by shape only (decision 8). */
+function parseStatementMember(raw: unknown): Parsed<NonNullable<ExecutionStateOk["statement"]>> {
+  if (!isRecord(raw) || !exactKeys(raw, ["text", "signer", "signature"])) return fail("statement_shape");
+  const text = raw["text"];
+  if (!isPlainText(text, MAX_EXECUTION_STATEMENT_CHARS) || !text.startsWith(`${EXECUTION_STATEMENT_TEXT_HEADER}\n`)) return fail("statement_text");
+  if (!isChecksumAddress(raw["signer"])) return fail("statement_signer");
+  if (!isSignatureHex(raw["signature"])) return fail("statement_signature");
+  return { ok: true, value: { text, signer: raw["signer"], signature: raw["signature"] } };
+}
+
+/**
+ * The answer of `execution_state` and of `execute_call` as the CONTRACT has it (design 3.5): what a worker must
+ * emit, and what the worker's side and the vectors check an answer against. Rules: within the JSON
  * bounds; either the refusal envelope with one of `EXECUTION_REFUSAL_CODES` and no `retryAfterMs`, or exactly
  * `ok: true`, `state`, `handoverSha256`, `recordRetainUntilMs` and the optional members, where —
  *   `bundle` only when `bundle_ready` (absent once its retention ended): `sha256`, `bytes` (1 to `MAX_BUNDLE_BYTES`)
@@ -1162,8 +1184,41 @@ export function parseReserveExecutionOutput(v: unknown): Parsed<ReserveExecution
  *     `MAX_EXECUTION_STATEMENT_CHARS` whose first line is the 7.7 header), an EIP-55 `signer`, a `signature` — shape
  *     only (decision 8);
  *   `failure` exactly when `failed`: a stage of `WORKER_FAILURE_STAGES` and a reason of `A-Za-z0-9_.-`, 1 to 64.
+ * The requester reads a worker's answer with `parseExecutionStateAnswer`, which differs in one case only.
  */
 export function parseExecutionStateOutput(v: unknown): Parsed<ExecutionStateOutput> {
+  return parseExecutionState(v, false);
+}
+
+/**
+ * The same answer as the REQUESTER reads it, untrusted (design 8.3, section 10 "bundle valid, statement missing /
+ * invalid": the call is verified and not attributed; requirement WM-6: verification never requires attribution).
+ * Every rule of `parseExecutionStateOutput` holds, with ONE difference: in an answer whose state is `bundle_ready`
+ * and whose `bundle` member is present and passed every bundle rule above, a `statement` member that is absent, or
+ * present and not a statement by shape, does not refuse the answer. The value then carries the bundle and NO
+ * statement, and `statementDefect` says which: `statement_missing` (no member) or `statement_malformed` (a member
+ * that is anything else than the three checked fields — `null`, a string, another shape, a text over the limit or
+ * without the 7.7 first line, a signer that is not EIP-55, a malformed signature). An absent statement is never
+ * returned as present, and nothing of a malformed one is returned.
+ *
+ * Unchanged, and still refusing the whole answer: the JSON bounds; the exact keys of the envelope; the state, the
+ * hand-over digest and the retention time; EVERY bundle rule (presence only with `bundle_ready`, shape, canonical
+ * base64, at most `MAX_BUNDLE_BYTES`, length and sha256 equal to the bytes); the failure rules; the statement rules
+ * of every answer that carries no bundle (`failed`, a running state, `bundle_ready` after the bundle's retention).
+ * `statementDefect` is present only with `ok: true`, state `bundle_ready`, a bundle and no statement.
+ *
+ * AN EXCEPTION, deliberate: the rules on the value as a whole apply even when the defect is INSIDE the statement.
+ * The JSON bounds here (nesting depth, a forbidden key), and before this function the raw reader's size limit and
+ * its refusal of a key twice at any depth (`parseWorkerExecutionJson`), refuse the whole answer although its bundle
+ * is valid. They are read before any member is, by code that does not know which member is the statement; a value
+ * that is not one bounded, unambiguous document has no member to be trusted as the bundle. Verification is
+ * independent of the statement once a bounded, unambiguous answer has yielded an accepted bundle — not before.
+ */
+export function parseExecutionStateAnswer(v: unknown): Parsed<ExecutionStateOutput> & { readonly statementDefect?: ExecutionStatementDefect } {
+  return parseExecutionState(v, true);
+}
+
+function parseExecutionState(v: unknown, requesterReading: boolean): Parsed<ExecutionStateOutput> & { readonly statementDefect?: ExecutionStatementDefect } {
   if (!sessionJsonWithinBounds(v)) return fail("state_output_bounds");
   if (!isRecord(v)) return fail("state_output_shape");
   if (v["ok"] === false) return parseWorkerRefusal(v, EXECUTION_REFUSAL_CODES);
@@ -1188,15 +1243,21 @@ export function parseExecutionStateOutput(v: unknown): Parsed<ExecutionStateOutp
   }
 
   let statement: ExecutionStateOk["statement"];
+  let statementDefect: ExecutionStatementDefect | undefined;
   const rawStatement = v["statement"];
-  if ((state === "bundle_ready" || state === "failed") !== (rawStatement !== undefined)) return fail("statement_presence");
-  if (rawStatement !== undefined) {
-    if (!isRecord(rawStatement) || !exactKeys(rawStatement, ["text", "signer", "signature"])) return fail("statement_shape");
-    const text = rawStatement["text"];
-    if (!isPlainText(text, MAX_EXECUTION_STATEMENT_CHARS) || !text.startsWith(`${EXECUTION_STATEMENT_TEXT_HEADER}\n`)) return fail("statement_text");
-    if (!isChecksumAddress(rawStatement["signer"])) return fail("statement_signer");
-    if (!isSignatureHex(rawStatement["signature"])) return fail("statement_signature");
-    statement = { text, signer: rawStatement["signer"], signature: rawStatement["signature"] };
+  // The one case in which the requester's reading keeps an answer the contract refuses: the bundle of a
+  // `bundle_ready` answer has passed every bundle rule above, so it is taken whatever the statement is. `bundle` is
+  // set only by that block, and only for the state `bundle_ready`.
+  const bundleStands = requesterReading && state === "bundle_ready" && bundle !== undefined;
+  if ((state === "bundle_ready" || state === "failed") !== (rawStatement !== undefined)) {
+    if (!bundleStands) return fail("statement_presence");
+    // `bundle_ready`, so the mismatch is a statement that is not there. It is not made up.
+    statementDefect = "statement_missing";
+  } else if (rawStatement !== undefined) {
+    const read = parseStatementMember(rawStatement);
+    if (read.ok) statement = read.value;
+    else if (!bundleStands) return read;
+    else statementDefect = "statement_malformed";
   }
 
   let failure: ExecutionStateOk["failure"];
@@ -1221,6 +1282,7 @@ export function parseExecutionStateOutput(v: unknown): Parsed<ExecutionStateOutp
       ...(statement === undefined ? {} : { statement }),
       ...(failure === undefined ? {} : { failure }),
     },
+    ...(statementDefect === undefined ? {} : { statementDefect }),
   };
 }
 

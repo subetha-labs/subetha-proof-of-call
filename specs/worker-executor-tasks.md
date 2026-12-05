@@ -1695,3 +1695,23 @@ exception for a run-root entry whose name cannot be recorded), listed in 18.7.
   second-client text is to be amended (the timed path now keeps the quote binding).
 - **Not shown by WR2:** a real hire; real process kills; a real two-process race for the recording rule; the
   Router checkout's real client with `executeTimeoutMs`; a body-privacy state change; zUSDC in this mode.
+
+### From the statement fix (closes the open item of "From WR2"; binding for WR3, WE1; reviews `specs/reviews/worker-executor-statement-fix-review{1,2}.md`)
+
+- **Result:** a call whose bundle is accepted ends verified whatever its statement is; without a verified
+  statement for this call and this stored bundle it is not attributed, with the reason recorded
+  (`statement_missing`, `statement_malformed`, `statement_other_call`, `statement_digest`,
+  `statement_acceptance`, `statement_signer`, `statement_signature`, `statement_unchecked`).
+- **Readers:** `parseExecutionStateOutput` stays the worker's strict contract. The requester reads answers with
+  the new `parseExecutionStateAnswer`, which, only beside an accepted bundle, yields the bundle with a
+  `statementDefect` instead of refusing. Every bundle, envelope and raw-body rule is unchanged.
+- **Exception, accepted in review:** whole-document rules (512 KiB, a duplicated key, the depth bound, a
+  forbidden key) refuse the answer even when the defect lies inside the statement. Verification is independent
+  of the statement once a bounded, unambiguous answer has yielded an accepted bundle.
+- **Record rule:** `statement` and `statementRejected` are alternatives. The answer whose bundle R stores
+  settles both, replacing them together; after the bundle is on disk no answer adds, replaces or removes
+  either. An earlier valid statement does not survive a later answer without one.
+- **To amend in the design (not yet done):** 3.5 (the requester's reading of an answer), 8.1 (the bundle does not
+  wait for the statement; what the record holds), 8.3 (add `statement_malformed`), 10 row 8 (a bundle refused at
+  the answer level ends `no_bundle`), and section 4A of this document (the new reader and defect type).
+- **Not shown:** a real worker or MCP client; WR3's adapter with these answers.
