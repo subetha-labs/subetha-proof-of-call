@@ -963,6 +963,11 @@ Retention does not depend on the task store, which has no expiry of its own
 (`agents/worker-service/src/store.ts`): the execution record carries the task's deadline and the secret's digest
 it needs to authenticate a replay after the task is gone.
 
+**As built (WK1, 2026-12-05):** the store grants a reservation only if `used + CALL_DATA_RESERVE +
+LOCK_MAINTENANCE ≤ EXEC_DIR_BYTES_MAX`, where `used` includes the single-instance lock and its two permanent
+acquisition entries (three 4 KiB blocks) and `LOCK_MAINTENANCE` = 4 KiB is the block a restart's lock acquisition
+writes; it is never given to ordinary data, so taking the lock after a crash cannot exceed the maximum.
+
 ### 7.2 Validation before launch [WW-4]
 
 In this order; each failure is its fixed refusal of 3.5; nothing is launched or connected before all pass.

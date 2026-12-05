@@ -1231,7 +1231,7 @@ available only after WZ2.
 | WX1 | Router `8c7b0fa`; harness sha256 `03c5d655…79bee4` | (evidence file, to be integrated) | | | result: **PASS**, 2026-12-05 |
 | WX2a | the same worktree, harness file and sha256 | (evidence file, to be integrated) | | | result and condition: **PASS, condition C** (RTT 300 ms, 1 Mbit/s); A and B also pass |
 | WP1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WP1" below. Full suite on the integrated tree: 1596 passed, 1 skipped |
-| WK1 | | | | | |
+| WK1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WK1" below. Two SHOULD findings of round 3 applied afterwards by an Opus writer and not reviewed again |
 | WS3 | | | | | |
 | WX4 | | | | | state: |
 | WK2 | | | | | |
@@ -1367,4 +1367,35 @@ Where these differ from section 4A, these win, because they describe the committ
   `requester-executor-disclosure` (WR2/WD1 resolve the mapping).
 - **Not shown by WP1:** no production signature verification lives in the protocol package; the worker's own
   response path and the client's pinned limit (WK2, WR3); downstream use of any of this.
+
+### From WK1 (binding for the tasks named; reviews `specs/reviews/worker-executor-wk1-review{1,2,3}.md`)
+
+- **Order of calls (WK2):** `new ExecutionStore(dir, bounds, now?)` → `lock()` first (mutations before it throw
+  `not_locked`); `close()` on orderly shutdown; the data directory is dedicated to the store. `lock()` throwing
+  `locked` also means "another process is acquiring right now": retry with backoff and never proceed to
+  reconciliation on it. `reserve` / `consume` / `slotHolder` throwing `ExecutionStoreError` (`inconsistent`,
+  `unreadable`, `storage`, `publish_uncertain`) means executor off, never "absent".
+- **Validation order (WK2):** `peekReservation` for the reservation step, `consume` last; the record is built with
+  `cleanup: "pending"` and the exact retention times or `consume` throws `invalid`. Release: publish
+  `cleanup: "done"` (or `resolveQuarantine`) first, then `releaseSlot(key)`; a live unconsumed reservation is
+  dropped with `releaseSlot(executionKey(taskId, seq))`. `ReserveResult` `storage` and `record_limit` map to the
+  wire's `no_capacity`.
+- **After collection** the store would grant a seq again: WK2's task-liveness / `seq_not_current` checks are what
+  prevent it (an integration test is owed by WK2). `collect()` is one pass (the 60 s timer is WK2's); it never
+  touches the run root; `removeTemps()` is separate. `checkRunRoot` is called by WK2 at start and before each
+  reservation with the store's `dir` as `execDir`.
+- **Admission is more conservative than design 7.1's formula by `LOCK_MAINTENANCE_BYTES`** (one 4 KiB block; the
+  lock and its two permanent acquisition entries are counted in `used`): a locked, otherwise empty data directory
+  accounts for 12 KiB.
+- **Lock acquisition** is serialized by a baton renamed inside the permanent directory `executor.lock.acquire/`.
+  One operator case remains (WS3's runbook must carry it): that directory exists and is EMPTY (the very first
+  initialization died between its two `mkdir` calls, or lost power before the directory's own fsync) — every
+  start answers `locked`; repair with all starters stopped: `mkdir <data dir>/executor.lock.acquire/free`. A lock
+  or baton whose owner's pid was reused by a live process also needs a person. Not sound for worker threads
+  sharing one data directory.
+- **Formats the store enforces:** digests 64 lowercase hex; `taskId` / `paymentId` `[A-Za-z0-9._-]{1,64}`;
+  `runToken` `[A-Za-z0-9_-]{8,128}` (it is the run directory's name); at most 8 supervisor identities; unowned
+  quarantine keys from `unownedQuarantineKey(entryName)` with `validEntryName`.
+- **Not shown by WK1:** Linux tmpfs and APFS (`statfs`), real power loss, more than two live contenders, the
+  formats against C1's real supervisor identities, WK2/WK3 integration.
 
