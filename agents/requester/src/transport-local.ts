@@ -18,6 +18,7 @@ import {
 } from "../../../packages/protocol/src/index.js";
 import { inside, privateDir, readBounded, readJson, sha256Hex, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { SupervisorIdentity } from "../../../packages/runtime/src/gated-exec.js";
+import type { WorkerExecutionRecord } from "./worker-execution-port.js";
 
 /**
  * Design 6.1: the execution transport. `plan-call` and `verify` depend only on this. The local transport is today's
@@ -91,6 +92,19 @@ export interface ExecutionRecord {
   readonly lastView?: unknown;
   /** Requester-executor transport only (design 6). */
   readonly session?: SessionProgress;
+  /**
+   * Worker-executor transport only (worker-executor design 4, 8.4): the members that transport writes, through its
+   * own writer (`worker-execution-port.ts`, where each is described). `readExecution` hands them on AS SAVED, without
+   * checking their shapes: code that acts on one of them reads the record with that file's strict readers
+   * (`readWorkerExecution`, `readWorkerEvidence`) instead.
+   */
+  readonly reservation?: WorkerExecutionRecord["reservation"];
+  readonly grant?: WorkerExecutionRecord["grant"];
+  readonly grantRegistration?: WorkerExecutionRecord["grantRegistration"];
+  readonly handover?: WorkerExecutionRecord["handover"];
+  readonly workerState?: WorkerExecutionRecord["workerState"];
+  readonly statement?: WorkerExecutionRecord["statement"];
+  readonly statementRejected?: WorkerExecutionRecord["statementRejected"];
   readonly lastState: string;
   readonly updatedAt: string;
 }
@@ -110,7 +124,7 @@ export function readExecution(callDir: string): ExecutionRecord | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
   if (record["version"] !== EXECUTION_RECORD_VERSION) return undefined;
-  if (record["transport"] !== "local" && record["transport"] !== "witness" && record["transport"] !== "requester-executor") return undefined;
+  if (record["transport"] !== "local" && record["transport"] !== "witness" && record["transport"] !== "requester-executor" && record["transport"] !== "worker-executor") return undefined;
   if (typeof record["idempotencyKey"] !== "string" || !HEX32.test(record["idempotencyKey"])) return undefined;
   if (typeof record["lastState"] !== "string") return undefined;
   return record as unknown as ExecutionRecord;

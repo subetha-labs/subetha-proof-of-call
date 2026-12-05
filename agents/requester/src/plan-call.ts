@@ -2,7 +2,26 @@ import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, chmodSync } from "node:fs";
 import path from "node:path";
 
-import { ATTEMPT_NEUTRAL_SESSION_ERRORS, canonicalFinalOrder, deriveOrderId, MAX_FINAL_ORDER_BYTES, MIN_SESSION_MS, parseMandate, witnessRequestId, type Mandate, type TlsMode, type TransportStartResult, type Trust } from "../../../packages/protocol/src/index.js";
+import {
+  ATTEMPT_NEUTRAL_SESSION_ERRORS,
+  BODY_PRIVACY_STATE,
+  bodyPrivacySentence,
+  canonicalFinalOrder,
+  deriveOrderId,
+  isWitnessOrigin,
+  MAX_FINAL_ORDER_BYTES,
+  MIN_SESSION_MS,
+  parseMandate,
+  witnessRequestId,
+  WORKER_EXECUTOR_THRESHOLDS,
+  workerExecutorDisclosures,
+  type BodyPrivacyState,
+  type ExecutionTransportKind,
+  type Mandate,
+  type TlsMode,
+  type TransportStartResult,
+  type Trust,
+} from "../../../packages/protocol/src/index.js";
 import { fsHooks, privateDir, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { testPausePoint } from "../../../packages/runtime/src/test-pause.js";
@@ -35,22 +54,53 @@ export const WITNESS_DISCLOSURES: readonly string[] = Object.freeze([
 ]);
 
 /**
- * The same, for a call this requester executes itself (requester-executor design 8.1, verbatim): the requester runs
- * the TLS session and the proof on this machine, through SubEtha's Verifier. Lines 1 and 2 are unchanged.
+ * The same, for a call this requester executes itself (requester-executor design 8.1): the requester runs the TLS
+ * session and the proof on this machine, through SubEtha's Verifier. Lines 1 and 2 are unchanged.
+ *
+ * The fourth line speaks of body privacy and follows the release's body-privacy state (worker-executor requirements
+ * WM-7, WD-7): demonstrated — the design's line, verbatim; inconclusive and contrary — the same line with the state's
+ * sentence (`bodyPrivacySentence`) in place of the unconditional clause, so that it reads "... has not been
+ * demonstrated", or that the Verifier or front can obtain the response body. Throws for an unknown state.
  */
-export const REQUESTER_EXECUTOR_DISCLOSURES: readonly string[] = Object.freeze([
-  DISCLOSURES[0]!,
-  DISCLOSURES[1]!,
-  "Proxy TLS mode: SubEtha's Verifier connects to the Provider and relays the encrypted traffic between this requester's own TLS client and the Provider; the claim trusts SubEtha and its network path to the Provider. The Provider sees SubEtha's address, not yours.",
-  "This requester runs the TLS session and the proof on this machine. SubEtha's executor is not used, and the execution protocol does not disclose the response body to SubEtha's Verifier or front. The Verifier sees the request (request line, Host and the payment header), the status line and the receipt header.",
-  "The worker receives nothing during the session. Afterwards this requester supplies it the response of a verified call; whoever operates that worker, or the Provider, learns that data. SubEtha learns it if it operates either.",
-  "This requester holds the released payment header for this one call. SubEtha's Router issued it and keeps the request, including that header, on the witness host; the worker never receives it.",
-  "The session cannot be repeated: if the connection to SubEtha's Verifier drops, or this machine stops, after the attach was sent, the call ends not verified although the Provider may have been paid. On a slow connection (around 1 Mbit/s or below) the session can take longer than the payment credential lasts, with the same result. Nothing is refunded.",
-]);
+export function requesterExecutorDisclosures(state: BodyPrivacyState = BODY_PRIVACY_STATE): readonly string[] {
+  const sentence = bodyPrivacySentence(state);
+  const session =
+    state === "demonstrated"
+      ? "This requester runs the TLS session and the proof on this machine. SubEtha's executor is not used, and the execution protocol does not disclose the response body to SubEtha's Verifier or front. The Verifier sees the request (request line, Host and the payment header), the status line and the receipt header."
+      : `This requester runs the TLS session and the proof on this machine. SubEtha's executor is not used. ${sentence} The Verifier sees the request (request line, Host and the payment header), the status line and the receipt header.`;
+  return Object.freeze([
+    DISCLOSURES[0]!,
+    DISCLOSURES[1]!,
+    "Proxy TLS mode: SubEtha's Verifier connects to the Provider and relays the encrypted traffic between this requester's own TLS client and the Provider; the claim trusts SubEtha and its network path to the Provider. The Provider sees SubEtha's address, not yours.",
+    session,
+    "The worker receives nothing during the session. Afterwards this requester supplies it the response of a verified call; whoever operates that worker, or the Provider, learns that data. SubEtha learns it if it operates either.",
+    "This requester holds the released payment header for this one call. SubEtha's Router issued it and keeps the request, including that header, on the witness host; the worker never receives it.",
+    "The session cannot be repeated: if the connection to SubEtha's Verifier drops, or this machine stops, after the attach was sent, the call ends not verified although the Provider may have been paid. On a slow connection (around 1 Mbit/s or below) the session can take longer than the payment credential lasts, with the same result. Nothing is refunded.",
+  ]);
+}
 
-/** The disclosure lines of a transport kind: what is logged before anything is signed. */
-export function disclosuresFor(kind: RequesterTransport["kind"]): readonly string[] {
-  return kind === "requester-executor" ? REQUESTER_EXECUTOR_DISCLOSURES : kind === "witness" ? WITNESS_DISCLOSURES : DISCLOSURES;
+/** `requesterExecutorDisclosures()` for the release's body-privacy state: what this mode logs before signing. */
+export const REQUESTER_EXECUTOR_DISCLOSURES: readonly string[] = requesterExecutorDisclosures();
+
+/**
+ * The same, for a call the hired worker executes (worker-executor design 11.1): lines 1 and 2 unchanged, then the
+ * five lines of that mode for the body-privacy state (`workerExecutorDisclosures`, the protocol's text).
+ */
+export function workerExecutorDisclosureLines(state: BodyPrivacyState = BODY_PRIVACY_STATE): readonly string[] {
+  return Object.freeze([DISCLOSURES[0]!, DISCLOSURES[1]!, ...workerExecutorDisclosures(state)]);
+}
+
+/** `workerExecutorDisclosureLines()` for the release's body-privacy state. */
+export const WORKER_EXECUTOR_DISCLOSURES: readonly string[] = workerExecutorDisclosureLines();
+
+/**
+ * The disclosure lines of a transport kind: what is logged before anything is signed. `state`: the body-privacy state
+ * the two modes that speak of it are worded for (default: the release's); `local` and `witness` do not depend on it.
+ */
+export function disclosuresFor(kind: RequesterTransport["kind"], state: BodyPrivacyState = BODY_PRIVACY_STATE): readonly string[] {
+  if (kind === "worker-executor") return state === BODY_PRIVACY_STATE ? WORKER_EXECUTOR_DISCLOSURES : workerExecutorDisclosureLines(state);
+  if (kind === "requester-executor") return state === BODY_PRIVACY_STATE ? REQUESTER_EXECUTOR_DISCLOSURES : requesterExecutorDisclosures(state);
+  return kind === "witness" ? WITNESS_DISCLOSURES : DISCLOSURES;
 }
 
 /**
@@ -105,7 +155,57 @@ export interface CallRecord {
   readonly deadlines?: { readonly credentialExpiresAt: number; readonly sessionBy: number; readonly returnBundleBy: number };
   /** sha256 of the canonical final-order bytes (design 4.4); set when the final order is published. */
   readonly finalOrderSha256?: string;
-  readonly execution?: { readonly transport: "local" | "witness" | "requester-executor"; readonly idempotencyKey: string; readonly witnessOrigin?: string };
+  readonly execution?: { readonly transport: ExecutionTransportKind; readonly idempotencyKey: string; readonly witnessOrigin?: string };
+  /**
+   * Worker-executor calls only (absent for every other kind, whose records are unchanged): the mode this call was
+   * PLANNED in and the witness origin of its transport, written with the first `call.json` — before the ledger
+   * reservation, so before anything is signed. `execution` appears only once the execution is requested; a call that
+   * ends earlier (the stop before finalize, a failed finalize, a lost purchase answer) would otherwise carry nothing
+   * that says which mode's rules its verdict follows. Read through `callKindOf` / `callWitnessOriginOf`.
+   */
+  readonly planned?: { readonly transport: "worker-executor"; readonly witnessOrigin: string };
+}
+
+/**
+ * The transport kind of a call from its own record: the kind its execution was requested with; for a worker-executor
+ * call that has no execution request yet, the mode it was planned in. `undefined`: a call without either (local, or
+ * from before the transports).
+ */
+export function callKindOf(call: Pick<CallRecord, "execution" | "planned">): ExecutionTransportKind | undefined {
+  if (call.execution !== undefined) return call.execution.transport;
+  return call.planned?.transport === "worker-executor" ? "worker-executor" : undefined;
+}
+
+/**
+ * Whether what a call's records say about its mode agrees — checked before `callKindOf` is relied on (verification
+ * refuses with `call_record_inconsistent`, the audit reports it; neither ever chooses between two answers):
+ *  - `planned`, when present, is exactly `{ transport: "worker-executor", witnessOrigin: <witness origin> }`;
+ *  - the ledger's reservation line of the call says `planned: "worker-executor"` exactly when the call record has
+ *    `planned` (the line is written, fsynced, before anything is signed, by the same planner): a `planned` member
+ *    added to a record afterwards has no such line, and a line without the member is equally a disagreement;
+ *  - with an execution request: a worker-executor execution exactly when `planned` is present, for the same origin.
+ * A call of the three other kinds has no `planned` in either place and is consistent as before.
+ */
+export function callModeConsistent(call: Pick<CallRecord, "execution" | "planned">, reservation: { readonly planned?: unknown } | undefined): boolean {
+  const planned: unknown = call.planned;
+  if (planned !== undefined) {
+    if (!isRecord(planned) || Object.keys(planned).length !== 2 || planned["transport"] !== "worker-executor" || !isWitnessOrigin(planned["witnessOrigin"])) return false;
+  }
+  // No reservation line: an unreserved call (the planner writes `call.json` first and reserves right after). There is
+  // nothing for `planned` to disagree with; the callers treat such a call as not reserved, not as inconsistent.
+  if (reservation === undefined) return true;
+  if ((reservation.planned === undefined) !== (planned === undefined)) return false;
+  if (reservation.planned !== undefined && reservation.planned !== "worker-executor") return false;
+  const execution = call.execution;
+  if (execution === undefined) return true;
+  if ((execution.transport === "worker-executor") !== (planned !== undefined)) return false;
+  return planned === undefined || execution.witnessOrigin === (planned as { witnessOrigin: string }).witnessOrigin;
+}
+
+/** The witness origin a call is bound to, from the same two members and in the same order as `callKindOf`. */
+export function callWitnessOriginOf(call: Pick<CallRecord, "execution" | "planned">): string | undefined {
+  if (call.execution !== undefined) return call.execution.witnessOrigin;
+  return call.planned?.transport === "worker-executor" && typeof call.planned.witnessOrigin === "string" ? call.planned.witnessOrigin : undefined;
 }
 
 export interface PlanCallDeps {
@@ -135,6 +235,11 @@ export interface PlanCallOptions {
    * propagates and nothing is signed. Absent: the default path, unchanged.
    */
   readonly treeReserve?: (call: { readonly callNumber: number; readonly orderId: string; readonly intentSha256: string; readonly quoteId: string; readonly paymentId: string; readonly total: string }) => { readonly ok: true } | { readonly ok: false; readonly reason: string };
+  /**
+   * Worker-executor mode (design 9): the hire's seq this call answers. When set it is passed to the transport's
+   * `reserve` as `worker: { seq }`; absent, `reserve` is called exactly as before.
+   */
+  readonly workerSeq?: number;
 }
 
 export type PlanCallStage = "mandate" | "lock" | "internal" | "policy" | "capacity" | "keygen" | "quote" | "sign" | "purchase" | "finalize" | "execution";
@@ -144,6 +249,24 @@ export type PlanCallResult =
   | { readonly ok: false; readonly stage: PlanCallStage; readonly reason: string; readonly signed: boolean; readonly callNumber?: number; readonly paymentId?: string; /** What to tell the user, where the reason has a fixed text (requester-executor design 5.2). */ readonly message?: string };
 
 const ATTEST_MARGIN_MS = 60_000;
+/** `payer-finalize-order`: the shared wait (ms) of every transport kind but worker-executor. */
+const FINALIZE_TIMEOUT_MS = 60_000;
+/**
+ * Worker-executor only: a `call_purchase` outcome written AFTER `awaiting_session` when R stopped before finalize
+ * (design 2). Terminal for the call: a resume ends it with the line's reason and never finalizes.
+ */
+const NOT_FINALIZED = "not_finalized";
+const CREDENTIAL_LIFETIME_TOO_SHORT = "credential_lifetime_too_short";
+
+/** Worker-executor design 2: less than `T_register` left of the credential or of the session window. */
+function tooLateToRegister(deadlines: { readonly credentialExpiresAt: number; readonly sessionBy: number }, nowMs: number): boolean {
+  return !(Math.min(deadlines.credentialExpiresAt, deadlines.sessionBy) - nowMs >= WORKER_EXECUTOR_THRESHOLDS.tRegisterMs);
+}
+
+/** This kind's own finalize timeout (worker-executor design 2); `undefined` for every other kind: the shared default. */
+function finalizeTimeoutFor(kind: ExecutionTransportKind): number | undefined {
+  return kind === "worker-executor" ? WORKER_EXECUTOR_THRESHOLDS.finalizeTimeoutMs : undefined;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -160,6 +283,45 @@ export function callDirOf(home: string, callNumber: number): string {
 
 export function transportOf(deps: { readonly transport?: RequesterTransport }, options: { readonly home: string; readonly handoffDir: string }): RequesterTransport {
   return deps.transport ?? new LocalHandoffTransport({ home: options.home, handoffDir: options.handoffDir });
+}
+
+/**
+ * The call's DECISION lock (`calls/<n>/verify.lock`): whoever decides a call's verdict holds it. The ONE place this
+ * lock is acquired — verification (`verifyCall`) and terminal recording (`recordUnverified`) both come through here
+ * (a later lock module replaces this body only).
+ *
+ * Try-lock: the release function, or `undefined` when another owner holds it (the caller decides whether to wait and
+ * ask again). Exclusive creation; only an in-use marker, never taken over. Any other failure throws.
+ *
+ * THE PLANNER DOES NOT TAKE THIS LOCK. Planning and deciding cannot conflict over a call, by a rule over the ledger
+ * instead of a lock: a verdict is recorded only for a call whose ledger has BOTH its reservation line and a
+ * `call_purchase` line (`recordUnverified` answers `call_not_reserved` / `call_still_being_planned` otherwise;
+ * `verifyCall` needs the deadlines of a purchase that was answered). The planner signs and buys only between those
+ * two lines, and after the second nothing signs or buys for the call again. So no verdict exists for a call the
+ * planner has yet to reserve, and no call with a recorded ending is paid for afterwards; a recorder either finds
+ * the lines or records nothing. The planner therefore never refuses, waits or dies holding this lock, and a
+ * reservation interrupted between the tree's charge and the home's line is repaired as before.
+ *
+ * LOCK ORDER: `verify.lock` (one call's decision) BEFORE a transport's own per-call locks. Nothing that holds
+ * `verify.lock` takes `plan.lock` (the home's planner), and the planner takes no decision lock.
+ */
+export function tryDecisionLock(callDir: string): (() => void) | undefined {
+  const lockFile = path.join(callDir, "verify.lock");
+  let lockFd: number;
+  try {
+    lockFd = openSync(lockFile, "wx", 0o600);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "EEXIST") return undefined;
+    throw error;
+  }
+  return (): void => {
+    closeSync(lockFd);
+    try {
+      unlinkSync(lockFile);
+    } catch {
+      // Only an in-use marker; the next run reports a lock it cannot take.
+    }
+  };
 }
 
 /** Takes the planner lock (exclusive creation; never taken over automatically). */
@@ -240,7 +402,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     // Requester-executor: before the capacity check (so before any quote), decided calls of this home that still hold
     // session output are cleaned. A busy lock there is skipped; it is never a reason to refuse this call.
     await sweepDecidedCalls(transport, options.home);
-    const capacity = await transport.reserve({ profileId, requestId });
+    const capacity = await transport.reserve({ profileId, requestId, ...(options.workerSeq === undefined ? {} : { worker: { seq: options.workerSeq } }) });
     if (!capacity.ok) {
       discard();
       appendLedger(ledgerFile, { type: "call_refused", reason: `execution_capacity:${capacity.reason}`, host: api.host, path: api.path }, now);
@@ -267,13 +429,34 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       log(`requester: refused before any payment: ${decision.reason}`);
       return { ok: false, stage: "policy", reason: decision.reason, signed: false };
     }
+    // 4b. Worker-executor only (design 2 and 9, "Credential floor"): the lifetime the Router guarantees an issued
+    // credential must leave room for this mode's path to the worker. R cannot see the offer's lifetime before paying,
+    // so the Router's published floor is what it requires. Refused like a policy refusal: nothing reserved or signed.
+    if (transport.kind === "worker-executor") {
+      const floor = isRecord(quote.private["policy"]) ? quote.private["policy"]["minCredentialLifetimeMs"] : undefined;
+      if (typeof floor !== "number" || !Number.isFinite(floor) || floor < WORKER_EXECUTOR_THRESHOLDS.minIssuedCredentialLifetimeMs) {
+        discard();
+        appendLedger(ledgerFile, { type: "call_refused", reason: "credential_floor_too_low", host: api.host, path: api.path }, now);
+        log("requester: refused before any payment: credential_floor_too_low");
+        return { ok: false, stage: "policy", reason: "credential_floor_too_low", signed: false };
+      }
+    }
+    // 4c. A reservation with an end (worker-executor design 9; the other transports return none): it must still be
+    // usable when the hand-over can reach the worker. Checked here, before anything is reserved in the ledger, written
+    // or signed: the call is refused and costs nothing. Without `expiresAtMs` this check does not exist.
+    if (capacity.expiresAtMs !== undefined && !(capacity.expiresAtMs - now() >= WORKER_EXECUTOR_THRESHOLDS.minReservationRemainingMs)) {
+      discard();
+      appendLedger(ledgerFile, { type: "call_refused", reason: "execution_capacity:reservation_expiring", host: api.host, path: api.path }, now);
+      log("requester: refused before any payment: execution_capacity:reservation_expiring");
+      return { ok: false, stage: "capacity", reason: "execution_capacity:reservation_expiring", signed: false };
+    }
     for (const line of disclosuresFor(transport.kind)) log(`requester: disclosure: ${line}`);
 
     // The quote is kept without the ownerKey; the ownerKey gets its own 0600 file and is never handed over.
     const { ownerKey, ...subject } = quote;
     writePrivateJson(path.join(callDir, "quote.json"), subject);
     writePrivateJson(path.join(callDir, "owner.json"), { ownerKey });
-    if (capacity.slotId !== undefined) writePrivateJson(path.join(callDir, "slot.json"), { slotId: capacity.slotId });
+    if (capacity.slotId !== undefined) writePrivateJson(path.join(callDir, "slot.json"), { slotId: capacity.slotId, ...(capacity.expiresAtMs === undefined ? {} : { expiresAtMs: capacity.expiresAtMs }) });
     const call: CallRecord = {
       version: "subetha-call-v1",
       taskId: mandate.taskId,
@@ -287,6 +470,8 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       paymentId: quote.paymentId,
       tls: { mode: decision.tlsMode, trust: options.trust },
       amounts: { total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee, asset: mandate.inbound.asset, network: mandate.inbound.network },
+      // Worker-executor only: the planned mode, durable before the ledger reservation and before anything is signed.
+      ...(transport.kind === "worker-executor" && transport.witnessOrigin !== undefined ? { planned: { transport: "worker-executor" as const, witnessOrigin: transport.witnessOrigin } } : {}),
     };
     writePrivateJson(path.join(callDir, "call.json"), call);
 
@@ -303,7 +488,10 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     }
 
     // 5. Reserve in the ledger (durable) BEFORE signing. From here on the amount is spent.
-    appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId, intentSha256, quoteId: quote.quoteId, paymentId: quote.paymentId, total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee }, now);
+    // This one append is also the boundary for recording a verdict: before the line exists nobody records one for
+    // this call (`recordUnverified`: `call_not_reserved`), after it a recorder finds the line and the mode it names.
+    // So the planner takes no lock here and never stops here (see `tryDecisionLock`).
+    appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId, intentSha256, quoteId: quote.quoteId, paymentId: quote.paymentId, total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee, ...(call.planned === undefined ? {} : { planned: call.planned.transport }) }, now);
     testPausePoint("after_call_reserved");
 
     // 6. Sign the inbound payment with the funding key (environment only) and purchase. No retry on any outcome.
@@ -327,7 +515,9 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
 
     let handover: Handover;
     try {
-      const purchased = await deps.router.privatePurchase({ quote, requestId, credential });
+      // Worker-executor only (design 2): this kind's own purchase timeout, so that the path from signing to the
+      // hand-over stays inside the worker's reservation. The other kinds pass nothing and keep the shared default.
+      const purchased = await deps.router.privatePurchase({ quote, requestId, credential, ...(transport.kind === "worker-executor" ? { executeTimeoutMs: WORKER_EXECUTOR_THRESHOLDS.purchaseTimeoutMs } : {}) });
       if (purchased.outcome !== "awaiting_session" || !("handover" in purchased)) {
         const detail = "reason" in purchased && purchased.reason !== undefined ? purchased.reason : "error" in purchased && purchased.error !== undefined ? purchased.error : undefined;
         appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: purchased.outcome, ...(detail === undefined ? {} : { reason: detail }) }, now);
@@ -355,8 +545,17 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "awaiting_session" }, now);
     testPausePoint("after_purchase");
 
+    // 6b. Worker-executor only (design 2, "Check right after the purchase answer, before finalize"): with too little
+    // of the credential or of the session window left to register a grant, R stops here. Paid, not verified; nothing
+    // is finalized, granted or registered, and the credential never leaves R.
+    if (transport.kind === "worker-executor" && tooLateToRegister(deadlines, now())) {
+      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: NOT_FINALIZED, reason: CREDENTIAL_LIFETIME_TOO_SHORT }, now);
+      log(`requester: call ${callNumber} is paid and not verified: ${CREDENTIAL_LIFETIME_TOO_SHORT} when the purchase answer arrived; nothing was finalized`);
+      return { ok: false, stage: "finalize", reason: CREDENTIAL_LIFETIME_TOO_SHORT, signed: true, callNumber, paymentId: handover.paymentId };
+    }
+
     // 7. The requester builds the final order itself and publishes it atomically.
-    const finalized = await finalizeOrder(deps.lab, callDir, withDeadlines);
+    const finalized = await finalizeOrder(deps.lab, callDir, withDeadlines, finalizeTimeoutFor(transport.kind));
     if (!finalized.ok) {
       appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "finalize_failed", reason: finalized.reason }, now);
       return { ok: false, stage: "finalize", reason: finalized.reason, signed: true, callNumber, paymentId: handover.paymentId };
@@ -374,12 +573,15 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
  * (removed first: the lab refuses to overwrite); R checks the exit code, parses the output strictly, checks order id
  * and target against its own call, computes the canonical bytes and `finalOrderSha256` (4.4), renames the staging file
  * to `order_final.json` (fsync file and directory), then records the digest in `call.json`.
+ *
+ * `timeoutMs`: how long the lab may take (ms; default the shared 60,000). A run that does not finish in time fails
+ * like any other finalize failure.
  */
-export async function finalizeOrder(lab: Lab, callDir: string, call: CallRecord): Promise<{ ok: true; call: CallRecord; bytes: Buffer } | { ok: false; reason: string }> {
+export async function finalizeOrder(lab: Lab, callDir: string, call: CallRecord, timeoutMs: number = FINALIZE_TIMEOUT_MS): Promise<{ ok: true; call: CallRecord; bytes: Buffer } | { ok: false; reason: string }> {
   const staging = path.join(callDir, "order_final.staging.json");
   const orderFinal = path.join(callDir, "order_final.json");
   rmSync(staging, { force: true });
-  const finalize = await lab.run(["payer-finalize-order", "--intent", path.join(callDir, "intent.json"), "--payment-header-file", path.join(callDir, "payment_header.json"), "--out", staging], 60_000, path.join(callDir, "lab-finalize.log"));
+  const finalize = await lab.run(["payer-finalize-order", "--intent", path.join(callDir, "intent.json"), "--payment-header-file", path.join(callDir, "payment_header.json"), "--out", staging], timeoutMs, path.join(callDir, "lab-finalize.log"));
   if (finalize.code !== 0 || !existsSync(staging)) {
     rmSync(staging, { force: true });
     return { ok: false, reason: "payer_finalize_order_failed" };
@@ -468,8 +670,10 @@ async function startExecution(deps: ExecutionDeps, options: { readonly home: str
   } else {
     // Found on resume: whatever happened before, the transport must read before it may send (6.1 row 5). The
     // requester-executor transport keeps its own durable progress (`session`) and is the only writer of its record.
+    // So does the worker-executor transport (its grant, registration and hand-over latch, written under its own
+    // lock): a read-modify-write from here could undo one of those writes, so nothing is written here for it either.
     resumed = true;
-    if (record.recovered !== true && record.transport !== "requester-executor") record = updateExecution(callDir, { recovered: true }, now);
+    if (record.recovered !== true && record.transport !== "requester-executor" && record.transport !== "worker-executor") record = updateExecution(callDir, { recovered: true }, now);
     if (call.execution === undefined || call.execution.idempotencyKey !== record.idempotencyKey) {
       call = { ...call, execution: { transport: record.transport, idempotencyKey: record.idempotencyKey, ...(record.witnessOrigin === undefined ? {} : { witnessOrigin: record.witnessOrigin }) } };
       writePrivateJson(path.join(callDir, "call.json"), call);
@@ -667,6 +871,9 @@ export async function resumeCall(deps: ResumeDeps, options: { readonly home: str
       return { action: "ended", reason: "payment_uncertain", recordVerdict: false };
     }
     if (!purchases.some((line) => line.outcome === "awaiting_session")) return { action: "ended", reason: `purchase_${purchases[purchases.length - 1]!.outcome}`, recordVerdict: false };
+    // Worker-executor: R stopped this call before finalize (design 2). That is final, whatever the clock says now.
+    const stopped = purchases.find((line) => line.outcome === NOT_FINALIZED);
+    if (stopped !== undefined) return { action: "ended", reason: stopped.reason ?? CREDENTIAL_LIFETIME_TOO_SHORT, recordVerdict: true };
     if (purchases.some((line) => line.outcome === "finalize_failed") && !existsSync(path.join(dir, "order_final.json"))) return { action: "ended", reason: "payer_finalize_order_failed", recordVerdict: true };
 
     // Confirmed: the hand-over artifacts must be there (write order). A damaged directory ends uncertain.
@@ -676,7 +883,13 @@ export async function resumeCall(deps: ResumeDeps, options: { readonly home: str
     let finalOrder: Buffer;
     const published = existsSync(path.join(dir, "order_final.json")) ? publishedFinalOrder(dir, call) : undefined;
     if (published === undefined) {
-      const finalized = await finalizeOrder(deps.lab, dir, call);
+      // Worker-executor: the check `planCall` makes between the purchase answer and finalize, made here as well (the
+      // process stopped between the two). Too late: nothing is finalized, and the stop is recorded as there.
+      if (transport.kind === "worker-executor" && tooLateToRegister(call.deadlines, now())) {
+        appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: NOT_FINALIZED, reason: CREDENTIAL_LIFETIME_TOO_SHORT }, now);
+        return { action: "ended", reason: CREDENTIAL_LIFETIME_TOO_SHORT, recordVerdict: true };
+      }
+      const finalized = await finalizeOrder(deps.lab, dir, call, finalizeTimeoutFor(transport.kind));
       if (!finalized.ok) {
         appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: "finalize_failed", reason: finalized.reason }, now);
         return { action: "ended", reason: finalized.reason, recordVerdict: true };

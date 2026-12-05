@@ -21,11 +21,11 @@ import { signPersonalWithKey } from "../../agents/requester/src/router.js";
 import { readExecution, updateExecution, type RequesterTransport, type SessionProgress } from "../../agents/requester/src/transport-local.js";
 import { verifyTask } from "../../agents/requester/src/task-verdict.js";
 import { CLEANUP_MARKER_FILE, LOCAL_BUNDLE_FILE, PROVE_LOCK_FILE, SESSION_LOCK_FILE, RequesterExecutorTransport, SESSION_REFUSAL_MESSAGES, type RequesterExecutorOptions } from "../../agents/requester/src/transport-requester-executor.js";
+import { modeNonClaims, verdictNonClaims } from "../../agents/requester/src/verdict.js";
 import { recordUnverified, recordUnverifiedThenCleanUp, verifyCall } from "../../agents/requester/src/verify.js";
 import {
   acceptanceText,
   answerTextFor,
-  callNonClaims,
   ENS_SIGNATURE_NON_CLAIM,
   isWitnessRequestId,
   NON_CLAIMS,
@@ -201,7 +201,7 @@ describe("a call in requester-executor mode", () => {
     if (!verified.ok) return;
     expect(verified.verdict).toMatchObject({ verified: true, unverifiedReason: null, proofCheck: { by: "requester", verifiedBundleBeforeDecrypt: true } });
     // The non-claims of this mode, after the local list.
-    expect(verified.verdict.nonClaims).toEqual([...callNonClaims("requester-executor")]);
+    expect(verified.verdict.nonClaims).toEqual([...verdictNonClaims("requester-executor")]);
     expect(verified.verdict.nonClaims.slice(0, NON_CLAIMS.length)).toEqual([...NON_CLAIMS]);
     expect(verified.verdict.nonClaims).not.toEqual([...NON_CLAIMS, ...WITNESS_NON_CLAIMS]);
     // R attested exactly the bytes it published, and the Router's digest is that digest.
@@ -269,7 +269,7 @@ describe("a call in requester-executor mode", () => {
     await paid();
     const recorded = recordUnverified({ home: world.home, callNumber: 1 }, "session_deadline_passed", world.now);
     expect(recorded).toMatchObject({ ok: true, verdict: { verified: false } });
-    if (recorded.ok) expect(recorded.verdict.nonClaims).toEqual([...callNonClaims("requester-executor")]);
+    if (recorded.ok) expect(recorded.verdict.nonClaims).toEqual([...verdictNonClaims("requester-executor")]);
   });
 });
 
@@ -839,7 +839,7 @@ describe("a call of this mode is decided once", () => {
       deliverable: { present: false, referencesResponse: false },
       amounts: { upstream: "10000", routerFee: "1000", workerReward: "0", asset: call.amounts.asset, network: call.amounts.network },
       unverifiedReason: null,
-      nonClaims: [...callNonClaims("requester-executor")],
+      nonClaims: [...verdictNonClaims("requester-executor")],
     };
     const lines = ledger().length;
     for (const forged of [minimal, complete]) {
@@ -1021,7 +1021,7 @@ describe("a call of this mode is decided once", () => {
     const edits: Record<string, unknown>[] = [
       // A syntactically valid payment record the call's own record does not have, with and without the lines it would bring.
       { ...genuine, inboundPayment: payment },
-      { ...genuine, inboundPayment: payment, nonClaims: [...callNonClaims("requester-executor", { asset: "zusdc", recipientCheck: "coordinator_verified" })] },
+      { ...genuine, inboundPayment: payment, nonClaims: [...verdictNonClaims("requester-executor", { asset: "zusdc", recipientCheck: "coordinator_verified" })] },
       { ...genuine, inboundPayment: payment, nonClaims: [...genuine.nonClaims, "anything at all"] },
       { ...genuine, inboundPayment: { asset: "usdc", recipient: USDC, recipientCheck: "not_configured" } },
       // No payment record: the list is exactly this mode's.
@@ -1040,7 +1040,7 @@ describe("a call of this mode is decided once", () => {
     const callRecord = JSON.parse(readFileSync(callFile, "utf8")) as Record<string, unknown>;
     writeFileSync(callFile, JSON.stringify({ ...callRecord, inboundPayment: payment }));
     expect(await verify(untouchable())).toEqual({ ok: false, reason: "verdict_record_missing_or_modified" });
-    const full = [...callNonClaims("requester-executor", { asset: "zusdc", recipientCheck: "coordinator_verified" })];
+    const full = [...verdictNonClaims("requester-executor", { asset: "zusdc", recipientCheck: "coordinator_verified" })];
     writeFileSync(file, JSON.stringify({ ...genuine, inboundPayment: payment, nonClaims: full }));
     expect(await verify(untouchable())).toMatchObject({ ok: true, recorded: "earlier", verdict: { verified: true } });
     for (const edited of [
@@ -1627,8 +1627,8 @@ describe("a hire whose calls run in requester-executor mode", () => {
     if (!result.ok || result.verdict === undefined) throw new Error(`the hire did not end with a verdict: ${JSON.stringify(result)}`);
     expect(worker.supplied).toHaveLength(1);
     expect(worker.supplied[0]).toMatchObject({ seq: 1, outcome: "verified", callNumber: 1 });
-    expect(result.verdict.nonClaims).toEqual([...TASK_NON_CLAIMS, ...REQUESTER_EXECUTOR_NON_CLAIMS, ENS_SIGNATURE_NON_CLAIM]);
-    for (const line of WITNESS_NON_CLAIMS.filter((entry) => !REQUESTER_EXECUTOR_NON_CLAIMS.includes(entry))) expect(result.verdict.nonClaims).not.toContain(line);
+    expect(result.verdict.nonClaims).toEqual([...TASK_NON_CLAIMS, ...modeNonClaims("requester-executor")!, ENS_SIGNATURE_NON_CLAIM]);
+    for (const line of WITNESS_NON_CLAIMS.filter((entry) => !modeNonClaims("requester-executor")!.includes(entry))) expect(result.verdict.nonClaims).not.toContain(line);
     expect(front.counts).toMatchObject({ attaches: 1, accepts: 1 });
     expect(world.router.counts.purchase).toBe(1);
     expect(ledgerTypes()).toEqual(expect.arrayContaining(["call_execution:requested", "call_execution:started", "call_verdict"]));

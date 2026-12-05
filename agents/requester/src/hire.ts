@@ -30,6 +30,7 @@ import {
   sha256Hex,
   suppliedEntryOf,
   suppliedTextOf,
+  taskNonClaims,
   type AcceptTaskInput,
   type HireBinding,
   type HireRecord,
@@ -52,6 +53,7 @@ import type { RouterPort } from "./router.js";
 import { decideDelegatedTaskVerdict } from "./child-verdict.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
 import type { RequesterTransport } from "./transport-local.js";
+import { modeNonClaims } from "./verdict.js";
 import { recordUnverified, recordUnverifiedThenCleanUp, verifyCall } from "./verify.js";
 
 /**
@@ -862,7 +864,13 @@ export class Hire {
             ...(why !== "done" ? { reason: why } : record.result?.reason === undefined ? {} : { reason: record.result.reason }),
           }
         : { ensName: "", address: "", block: "0", acceptanceValid: false, answerSignatureValid: false, reason: "not_an_ens_worker" };
-    const verdict = { ...base, worker };
+    // The two modes whose non-claims speak of body privacy (WM-7, WD-7): the task verdict states the lines of the
+    // task's mode worded for the release's body-privacy state (`modeNonClaims`), with the same ENS and
+    // common-operator lines — for requester-executor in place of the unconditional line the call above added, for
+    // worker-executor (design 11.2) in place of the witness lines it added for a mode it does not know.
+    const modeLines = modeNonClaims(kind);
+    const nonClaims = witness !== undefined && modeLines !== undefined && (kind === "worker-executor" || kind === "requester-executor") ? { nonClaims: taskNonClaims({ ...witness, mode: kind, modeLines }) } : {};
+    const verdict = { ...base, ...nonClaims, worker };
     writePrivateJson(path.join(home, "task-verdict.json"), verdict);
     return { ok: true, ended: why, record, verdict };
   }

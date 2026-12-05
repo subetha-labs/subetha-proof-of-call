@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 import { privateKeyToAccount } from "viem/accounts";
 
-import { createPrivateRouterClient, createX402Payer, envelopeBytesOf, type InboundOfferView, type PrivateQuoteView } from "../../../packages/router-client/src/index.js";
+import { createPrivateRouterClient, createX402Payer, envelopeBytesOf, privateBindingOf, type InboundOfferView, type PrivateQuoteView } from "../../../packages/router-client/src/index.js";
 
 /**
  * The requester's view of the SubEtha Router (pre-existing work). Only the requester talks to the Router API.
@@ -41,7 +41,12 @@ export type StatusResult = { readonly found: true; readonly projection: unknown 
 
 export interface RouterPort {
   privateQuote(input: { profileId: string; requestId: string; intentB64: string }): Promise<QuoteResult>;
-  privatePurchase(input: { quote: PrivateQuote; requestId: string; credential: string }): Promise<PurchaseResult>;
+  /**
+   * `executeTimeoutMs` (worker-executor design 2, optional; ms): how long this one purchase request may take before
+   * the client gives up and answers `unknown` (possibly paid, never repeated). Absent: the client's own default
+   * (180,000). A port that does not know the member ignores it.
+   */
+  privatePurchase(input: { quote: PrivateQuote; requestId: string; credential: string; executeTimeoutMs?: number }): Promise<PurchaseResult>;
   privateAttest(input: { paymentId: string; ownerKey: string; bundleB64: string }): Promise<AttestResult>;
   privateRecord(input: { paymentId: string; ownerKey: string }): Promise<RecordResult>;
   status(paymentId: string, ownerKey: string): Promise<StatusResult>;
@@ -61,6 +66,47 @@ export type RouterFromEnv = { readonly ok: true; readonly router: RouterPort } |
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The quote-binding check of the Router client, kept by the PORT for purchases that go through its second (timed)
+ * client. The client that issued a quote remembers a snapshot of everything the quote binds and the request id, and
+ * refuses a purchase whose quote changed since (`quote_binding_changed`) or that names another request id
+ * (`request_id_changed`); the second client issued nothing and would check neither. So the port takes the same
+ * snapshot (`privateBindingOf`, the client's own function) of every quote it hands out and applies the same two
+ * refusals, with the client's own outcome and reasons, BEFORE a timed purchase is sent. A quote the port has no
+ * snapshot of — never issued by it, or issued more than 1,024 quotes ago (the oldest snapshot goes first) — is
+ * refused on the timed path with the client's `quote_not_issued_by_client`: what cannot be checked is not bought.
+ * (The ordinary path is the client's own, unchanged.)
+ */
+function quoteBindings(): { note(quote: PrivateQuote, requestId: string): void; refusal(quote: PrivateQuote, requestId: string): PurchaseResult | undefined } {
+  const issued = new Map<string, { readonly binding: string | undefined; readonly requestId: string }>();
+  const bindingOf = (quote: PrivateQuote): string | undefined => {
+    try {
+      return privateBindingOf(quote as unknown as PrivateQuoteView);
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    note(quote, requestId) {
+      if (!isRecord(quote) || typeof quote.quoteId !== "string") return;
+      issued.delete(quote.quoteId);
+      if (issued.size >= 1024) issued.delete(issued.keys().next().value as string);
+      issued.set(quote.quoteId, { binding: bindingOf(quote), requestId });
+    },
+    refusal(quote, requestId) {
+      const snapshot = isRecord(quote) && typeof quote.quoteId === "string" ? issued.get(quote.quoteId) : undefined;
+      // No snapshot — a quote this port never issued, or one whose snapshot was dropped — cannot be checked, so it
+      // is not bought on the timed path (the timed client would accept it unchecked). The client's own answer for a
+      // quote it did not issue.
+      if (snapshot === undefined) return { outcome: "resource_mismatch", reason: "quote_not_issued_by_client" };
+      // A snapshot that could not be taken, or a quote that can no longer be read, is a changed quote.
+      if (snapshot.binding === undefined || bindingOf(quote) !== snapshot.binding) return { outcome: "resource_mismatch", reason: "quote_binding_changed" };
+      if (requestId !== snapshot.requestId) return { outcome: "resource_mismatch", reason: "request_id_changed" };
+      return undefined;
+    },
+  };
 }
 
 /**
@@ -143,13 +189,28 @@ export function routerFromAccess(
    */
   expectInbound?: { readonly payTo: string; readonly network: string; readonly asset: string },
 ): RouterPort {
-  const client = createPrivateRouterClient({ baseUrl: access.baseUrl, principalId: access.principalId, token: access.token, allowUnissuedQuotes: true });
+  const clientOptions = { baseUrl: access.baseUrl, principalId: access.principalId, token: access.token, allowUnissuedQuotes: true };
+  const client = createPrivateRouterClient(clientOptions);
+  // A purchase with its own timeout (`executeTimeoutMs`) goes through a second client instance with the same access
+  // and that timeout, made on first use. Without the member: `client`, with its default, exactly as before.
+  const bindings = quoteBindings();
+  let timed: { readonly executeTimeoutMs: number; readonly client: ReturnType<typeof createPrivateRouterClient> } | undefined;
+  const purchaseClient = (executeTimeoutMs: number | undefined): ReturnType<typeof createPrivateRouterClient> => {
+    if (executeTimeoutMs === undefined) return client;
+    if (timed === undefined || timed.executeTimeoutMs !== executeTimeoutMs) timed = { executeTimeoutMs, client: createPrivateRouterClient({ ...clientOptions, executeTimeoutMs }) };
+    return timed.client;
+  };
   return {
     async privateQuote(input) {
-      return (await client.privateQuote(input)) as QuoteResult;
+      const result = (await client.privateQuote(input)) as QuoteResult;
+      if (result.ok) bindings.note(result.quote, input.requestId);
+      return result;
     },
     async privatePurchase(input) {
-      return (await client.privatePurchase({ quote: input.quote as unknown as PrivateQuoteView, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
+      // The timed path only: the issuing client's own check, made here (the ordinary path has it in `client`).
+      const refused = input.executeTimeoutMs === undefined ? undefined : bindings.refusal(input.quote, input.requestId);
+      if (refused !== undefined) return refused;
+      return (await purchaseClient(input.executeTimeoutMs).privatePurchase({ quote: input.quote as unknown as PrivateQuoteView, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
     },
     async privateAttest(input) {
       return (await client.privateAttest(input)) as AttestResult;
@@ -215,16 +276,32 @@ export async function routerFromEnv(env: Readonly<Record<string, string | undefi
   if (typeof createRouterClient !== "function" || typeof createX402Payer !== "function" || typeof envelopeBytesOf !== "function") {
     return { ok: false, reason: "the Router checkout does not export the expected functions" };
   }
-  const client = (createRouterClient as (options: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>>)({ baseUrl, principalId, token, allowUnissuedQuotes: true });
+  type CheckoutClient = Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const makeClient = createRouterClient as (options: unknown) => CheckoutClient;
+  const clientOptions = { baseUrl, principalId, token, allowUnissuedQuotes: true };
+  const client = makeClient(clientOptions);
+  // As in `routerFromAccess`: a purchase with its own timeout goes through a second client instance, made on first use.
+  const bindings = quoteBindings();
+  let timed: { readonly executeTimeoutMs: number; readonly client: CheckoutClient } | undefined;
+  const purchaseClient = (executeTimeoutMs: number | undefined): CheckoutClient => {
+    if (executeTimeoutMs === undefined) return client;
+    if (timed === undefined || timed.executeTimeoutMs !== executeTimeoutMs) timed = { executeTimeoutMs, client: makeClient({ ...clientOptions, executeTimeoutMs }) };
+    return timed.client;
+  };
 
   return {
     ok: true,
     router: {
       async privateQuote(input) {
-        return (await client["privateQuote"]!(input)) as QuoteResult;
+        const result = (await client["privateQuote"]!(input)) as QuoteResult;
+        if (isRecord(result) && result.ok) bindings.note(result.quote, input.requestId);
+        return result;
       },
       async privatePurchase(input) {
-        return (await client["privatePurchase"]!({ quote: input.quote, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
+        // The timed path only, as in `routerFromAccess`.
+        const refused = input.executeTimeoutMs === undefined ? undefined : bindings.refusal(input.quote, input.requestId);
+        if (refused !== undefined) return refused;
+        return (await purchaseClient(input.executeTimeoutMs)["privatePurchase"]!({ quote: input.quote, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
       },
       async privateAttest(input) {
         return (await client["privateAttest"]!(input)) as AttestResult;

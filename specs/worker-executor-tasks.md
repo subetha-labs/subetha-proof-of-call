@@ -1240,7 +1240,7 @@ available only after WZ2.
 | WS1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WS1" below |
 | WS2 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WS2" below |
 | WK3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WK3" below. Full suite on the integrated tree: 2336 passed, 1 skipped |
-| WR2 | | | | | order with CZ1 / CZ3: |
+| WR2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 7 | APPROVE | See "From WR2" below. Order with CZ1 / CZ3: WR2 first (CZ not started). Full suite on the integrated tree: 2799 passed, 1 skipped. Ownership extended by the coordinator to `ledger.ts` (two optional members), `router.ts` (quote binding on the timed path) and eight lines of the C2 resume test |
 | WR3 | | | | | order with CZ2: |
 | WT1 | | | | | order with CZ1 / CZ3: |
 | WD1 | | | | | |
@@ -1648,3 +1648,50 @@ exception for a run-root entry whose name cannot be recorded), listed in 18.7.
   (quote pacing shared by ENS hires), and `tests/requester-remote/requester-executor-transport.test.ts` ("a
   prover still running at the deadline is stopped then"). Each passed alone. The coordinator now runs at most two
   full suites at a time.
+
+### From WR2 (binding for WR3, WT1, WD1, WE1, CZ1, CR2 and the fix task named below; reviews `specs/reviews/worker-executor-wr2-review{1..7}.md`)
+
+- **Deviation from 4A, accepted:** `types.ts` imports nothing from `execution-grant.ts` (that import produced a
+  module-initialization cycle that crashed real processes). The caller passes the mode's lines:
+  `verdictNonClaims(kind, payment)` and `modeNonClaims(kind)` in `agents/requester/src/verdict.ts`.
+  `callNonClaims("worker-executor")` without lines throws by design.
+- **Texts by body-privacy state (WD-7):** the requester-executor and worker-executor disclosures and non-claims
+  follow the state; "demonstrated" gives the committed strings byte for byte. A saved verdict of either mode made
+  under another state, or a requester-executor verdict saved before this change, fails validation; accepted
+  because nothing is deployed. **Still unconditional:** `WITNESS_NON_CLAIMS` (WD1), the llms.txt text (WD1), and
+  the local-worker path `verifyTask` in `task-verdict.ts` (WR3; then the override in `hire.ts` goes).
+- **The mode of a call is recorded before anything else:** `call.json` gains `planned: { transport:
+  "worker-executor", witnessOrigin }` and the ledger's reservation line `planned: "worker-executor"`, for this
+  mode only (records and lines of the three existing kinds are unchanged). Read the mode with `callKindOf(call)`
+  and `callWitnessOriginOf(call)`, never `call.execution?.transport`. A reservation line that disagrees with the
+  record, or a record that disagrees with its own execution request, gives `call_record_inconsistent` in
+  verification and a finding in the audit. A fixture of this mode must carry both members.
+- **When an ending may be recorded (all kinds):** `recordUnverified` records only for a call with its
+  reservation line AND a purchase-outcome line; otherwise `call_not_reserved` or `call_still_being_planned`, and
+  nothing is written. So no NEW inbound signature or purchase request follows a recorded ending (a request
+  already sent may still settle remotely after an unknown outcome). Every planner path after the reservation ends
+  with a purchase-outcome line; a resume adds it for an interrupted call. No lock is involved; the planner holds
+  only `plan.lock`, recorders take `verify.lock` through the one helper `tryDecisionLock` (the place CR2 swaps).
+- **Verification reads the call under the lock** (also for requester-executor: C2 had the same stale read).
+  `execution_not_requested` is not an ending; it records nothing and may be asked again.
+- **Money:** the credential floor and the reservation-expiry check sit right after the quote check and cost no
+  budget; the early lifetime check gives the terminal purchase outcome `not_finalized`; `privatePurchase` takes
+  `executeTimeoutMs`, and on that timed path the port refuses a changed quote, another request id, and a quote it
+  did not issue or no longer remembers (`quote_not_issued_by_client`) before anything is sent. A
+  worker-executor purchase must use a quote from the same port instance.
+- **Attribution:** every verdict of the mode carries `attribution`; never true while not verified; stricter than
+  design 8.3 (also the payer's signature on the grant and a v2 acceptance for this witness origin, signed by the
+  pinned address); recomputed from the files on every saved verdict and in the audit. The ledger's verdict line
+  has `attributed`.
+- **For WR3:** store `hire.json` and `hire-input.json` as the audit rebuilds them (see the writer's notes in the
+  reviews); pass `workerSeq`; use `recordUnverifiedThenCleanUp` with the hire's transport; the
+  interrupted-reservation repair in `hire.ts` appends the reservation line without `planned` (unreachable in S1;
+  to be fixed before sub-hires in this mode).
+- **OPEN, a separate fix task (protocol and transport files, after this commit):** "bundle valid, statement
+  missing" must end verified and not attributed (design 10; verification must not require attribution). Today
+  `parseExecutionStateOutput` refuses a ready bundle without a statement, so the call ends not verified. A test
+  documents today's outcome and names this item.
+- **Open, small:** the audit's v1 hire branch (`suppliedFromTexts`) still throws on a malformed row; design 2/9's
+  second-client text is to be amended (the timed path now keeps the quote binding).
+- **Not shown by WR2:** a real hire; real process kills; a real two-process race for the recording rule; the
+  Router checkout's real client with `executeTimeoutMs`; a body-privacy state change; zUSDC in this mode.

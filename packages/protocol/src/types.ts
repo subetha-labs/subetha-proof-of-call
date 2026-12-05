@@ -3,7 +3,13 @@
  * See specs/proof-of-call-design.md section 3. Amounts are decimal strings in the asset's smallest unit.
  */
 
-import type { ProofCheck } from "./witness.js";
+// Types only, and NOTHING from `execution-grant.ts` at run time. This module is loaded by `validate.ts`, which
+// `witness.ts` loads; `execution-grant.ts` loads `verifier-session.ts`, which needs `witness.ts` complete. A run-time
+// import of `execution-grant.ts` here would therefore run `verifier-session.ts` before `witness.ts` has finished
+// whenever `witness.ts` is the first protocol module a process loads (the witness's own files load it first), and the
+// process would stop at start. So the texts that follow the body-privacy state are PASSED IN by the caller
+// (`modeLines` below); the requester's `verdict.ts` builds them from `execution-grant.ts`.
+import type { ExecutionTransportKind, ProofCheck } from "./witness.js";
 
 export const MANDATE_VERSION = "subetha-mandate-v1";
 export const TASK_VERSION = "subetha-task-v1";
@@ -137,6 +143,13 @@ export interface Verdict {
   readonly proofCheck?: ProofCheck;
   /** The payment record of a call paid in zUSDC (requester-executor design 6, 14.3); absent for a USDC call. */
   readonly inboundPayment?: InboundRecord;
+  /**
+   * Worker-executor mode only (worker-executor design 8.3, 8.4; absent in every other mode): the second predicate of
+   * a call, "worker attributed", with the result of each of its three pieces of evidence — (a) the grant, (b) the
+   * witness's session record, (c) the worker's statement. `attributed` is true only for a verified call with all
+   * three; `reason` names what failed. It never changes `verified`.
+   */
+  readonly attribution?: { readonly attributed: boolean; readonly grant: boolean; readonly sessionRecord: boolean; readonly statement: boolean; readonly reason?: string };
 }
 
 /** What a "verified" verdict does not say (requirements section 7). Printed with every verdict. */
@@ -314,8 +327,14 @@ export const WITNESS_CALL_NON_CLAIMS: readonly string[] = Object.freeze([...NON_
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * Added to every verdict of a call executed in requester-executor mode (requester-executor design 8.2), in place of
+ * The non-claims of requester-executor mode as requester-executor design 8.2 words them, in place of
  * `WITNESS_NON_CLAIMS`. The fourth line is `WITNESS_NON_CLAIMS[2]` unchanged.
+ *
+ * Its first line states body privacy unconditionally ("the execution protocol does not disclose the response body
+ * ..."), so this is the list of the DEMONSTRATED body-privacy state only (worker-executor requirements WM-7, WD-7).
+ * The list for the release's state is built where `execution-grant.ts` can be loaded (the requester's `verdict.ts`,
+ * `modeNonClaims`) and handed to `callNonClaims` / `taskNonClaims` as `modeLines`; in the demonstrated state it is
+ * this very array.
  */
 export const REQUESTER_EXECUTOR_NON_CLAIMS: readonly string[] = Object.freeze([
   "that the request stayed private from SubEtha: SubEtha's Verifier sees the full request, including its payment header, and the status line and receipt header, and the request with that header remains on the witness host; the execution protocol does not disclose the response body to the Verifier or the front",
@@ -325,8 +344,31 @@ export const REQUESTER_EXECUTOR_NON_CLAIMS: readonly string[] = Object.freeze([
   "that the worker is run independently of SubEtha, which runs the witness (gateway, Verifier front, Router and Verifier)",
 ]);
 
-/** `NON_CLAIMS` followed by `REQUESTER_EXECUTOR_NON_CLAIMS`: the list of a call verdict in requester-executor mode. */
+/**
+ * `NON_CLAIMS` followed by `REQUESTER_EXECUTOR_NON_CLAIMS`: the list of a call verdict in requester-executor mode in
+ * the DEMONSTRATED body-privacy state (see `REQUESTER_EXECUTOR_NON_CLAIMS`).
+ */
 export const REQUESTER_EXECUTOR_CALL_NON_CLAIMS: readonly string[] = Object.freeze([...NON_CLAIMS, ...REQUESTER_EXECUTOR_NON_CLAIMS]);
+
+/**
+ * The lines a mode adds, as a caller passes them (`modeLines`). Rule: 1 to 16 non-empty strings; anything else throws
+ * `TypeError` — a verdict is never written with a list that is not one.
+ */
+function checkedModeLines(lines: readonly string[]): readonly string[] {
+  if (!Array.isArray(lines) || lines.length < 1 || lines.length > 16 || !lines.every((line) => typeof line === "string" && line.length > 0)) throw new TypeError("mode non-claims: 1 to 16 non-empty lines");
+  return lines;
+}
+
+/**
+ * The lines of a mode for a verdict (see `callNonClaims`). `witness-executor` (kind `witness`) and `local` have fixed
+ * lists and take none. `requester-executor`: the lines given, else the design's own list. `worker-executor`: the
+ * lines given; that mode has no list in this module, so calling without them throws.
+ */
+function modeLinesOf(mode: "requester-executor" | "worker-executor", modeLines: readonly string[] | undefined): readonly string[] {
+  if (modeLines !== undefined) return checkedModeLines(modeLines);
+  if (mode === "worker-executor") throw new TypeError("worker-executor non-claims are built by the caller and passed as modeLines");
+  return REQUESTER_EXECUTOR_NON_CLAIMS;
+}
 
 /** The discriminator. Always under the key `asset` in the new shapes; never an address. */
 export type InboundAsset = "usdc" | "zusdc";
@@ -388,9 +430,26 @@ export const ZUSDC_VERIFIED_NON_CLAIMS: readonly string[] = Object.freeze([ZUSDC
  * (`payment.asset === "zusdc"`) the two zUSDC lines follow, the second in its verified form exactly when
  * `payment.recipientCheck` is `coordinator_verified`. Without `payment`, or for USDC, the list is the transport's own
  * (the same frozen array as before this parameter existed).
+ *
+ * `modeLines` (optional): the lines of the call's mode as the CALLER built them for the release's body-privacy state
+ * (worker-executor requirements WD-7) — this module cannot load the module that knows that state (see the note at
+ * the imports).
+ *  - `worker-executor` (worker-executor design 8.4, 11.2): required — the local list plus those lines, in place of
+ *    the witness lines; without them the call throws, never falling back to another mode's list.
+ *  - `requester-executor`: the local list plus those lines. WITHOUT them, the design's own list
+ *    (`REQUESTER_EXECUTOR_CALL_NON_CLAIMS`, exactly as before this parameter existed), which states body privacy
+ *    unconditionally: a caller that writes or checks a verdict passes the state's lines.
+ *  - `local`, `witness`: fixed lists; passing lines for them throws.
  */
-export function callNonClaims(transport: "local" | "witness" | "requester-executor", payment?: Pick<InboundRecord, "asset" | "recipientCheck">): readonly string[] {
-  const base = transport === "requester-executor" ? REQUESTER_EXECUTOR_CALL_NON_CLAIMS : transport === "witness" ? WITNESS_CALL_NON_CLAIMS : NON_CLAIMS;
+export function callNonClaims(transport: ExecutionTransportKind, payment?: Pick<InboundRecord, "asset" | "recipientCheck">, modeLines?: readonly string[]): readonly string[] {
+  let base: readonly string[];
+  if (transport === "worker-executor" || transport === "requester-executor") {
+    const lines = modeLinesOf(transport, modeLines);
+    base = lines === REQUESTER_EXECUTOR_NON_CLAIMS ? REQUESTER_EXECUTOR_CALL_NON_CLAIMS : Object.freeze([...NON_CLAIMS, ...lines]);
+  } else {
+    if (modeLines !== undefined) throw new TypeError("this transport kind has a fixed list of non-claims");
+    base = transport === "witness" ? WITNESS_CALL_NON_CLAIMS : NON_CLAIMS;
+  }
   if (payment === undefined || payment.asset !== "zusdc") return base;
   return Object.freeze([...base, ...(payment.recipientCheck === "coordinator_verified" ? ZUSDC_VERIFIED_NON_CLAIMS : ZUSDC_NON_CLAIMS)]);
 }
@@ -400,15 +459,21 @@ export function callNonClaims(transport: "local" | "witness" | "requester-execut
  * absent or `witness-executor`, the requester-executor lines otherwise), then the ENS and common-operator lines, then
  * — for a task paid in zUSDC — `ZUSDC_NON_CLAIMS` (the unverified form: a task has many calls and no single
  * recipient check). Without `inboundAsset`, or for USDC, the list is exactly the one before that member existed.
+ *
+ * `modeLines` and mode `worker-executor`: as in `callNonClaims` — the lines of the task's mode for the release's
+ * body-privacy state, built by the caller; required for `worker-executor`, optional for `requester-executor` (without
+ * them the design's own list), refused for `witness-executor`.
  */
 export function taskNonClaims(witness?: {
   readonly ensWorker: boolean;
   readonly commonOperator?: boolean;
-  readonly mode?: "witness-executor" | "requester-executor";
+  readonly mode?: "witness-executor" | "requester-executor" | "worker-executor";
   readonly inboundAsset?: InboundAsset;
+  readonly modeLines?: readonly string[];
 }): readonly string[] {
   if (witness === undefined) return TASK_NON_CLAIMS;
-  const modeLines = witness.mode === "requester-executor" ? REQUESTER_EXECUTOR_NON_CLAIMS : WITNESS_NON_CLAIMS;
+  if (witness.mode !== "worker-executor" && witness.mode !== "requester-executor" && witness.modeLines !== undefined) throw new TypeError("this mode has a fixed list of non-claims");
+  const modeLines = witness.mode === "worker-executor" || witness.mode === "requester-executor" ? modeLinesOf(witness.mode, witness.modeLines) : WITNESS_NON_CLAIMS;
   return Object.freeze([
     ...TASK_NON_CLAIMS,
     ...modeLines,

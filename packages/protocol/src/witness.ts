@@ -1399,8 +1399,9 @@ export interface LocalHandoffInput {
 /**
  * What a call record stores as its transport (requester-executor design 6). Not the user's execution mode: mode
  * `witness-executor` is kind `witness`, mode `requester-executor` is kind `requester-executor`, and `local` has no mode.
+ * `worker-executor` (worker-executor design 9, an additive member): the hired worker runs the session and the proof.
  */
-export type ExecutionTransportKind = "local" | "witness" | "requester-executor";
+export type ExecutionTransportKind = "local" | "witness" | "requester-executor" | "worker-executor";
 
 export interface ExecutionCallRef {
   readonly taskId: string;
@@ -1413,7 +1414,13 @@ export interface ExecutionCallRef {
   readonly execution?: { readonly transport: ExecutionTransportKind; readonly idempotencyKey: string; readonly witnessOrigin?: string };
 }
 
-export type TransportReserveResult = { readonly ok: true; readonly slotId?: string } | { readonly ok: false; readonly reason: string; readonly retryAfterMs?: number };
+/**
+ * `expiresAtMs` (worker-executor design 9, optional; ms since the epoch): until when the capacity that was reserved
+ * can still be used. A transport that never returns it behaves exactly as before the member existed.
+ */
+export type TransportReserveResult =
+  | { readonly ok: true; readonly slotId?: string; readonly expiresAtMs?: number }
+  | { readonly ok: false; readonly reason: string; readonly retryAfterMs?: number };
 export type TransportStartResult = { readonly outcome: "started" | "exists" | "unknown" } | { readonly outcome: "refused"; readonly reason: string };
 export type TransportCollectResult =
   | { readonly bundle: Buffer; readonly bundleSha256: string; readonly result?: WorkResult }
@@ -1421,8 +1428,11 @@ export type TransportCollectResult =
 
 /** 6.1. `plan-call` and `verify` depend only on this. */
 export interface ExecutionTransport<C extends ExecutionCallRef = ExecutionCallRef> {
-  /** Before the quote. Local transport: always ok. */
-  reserve(input: { readonly profileId: string; readonly requestId: string }): Promise<TransportReserveResult>;
+  /**
+   * Before the quote. Local transport: always ok. `worker` (worker-executor design 9, optional): the hire's seq this
+   * call answers; a transport that does not need it ignores it.
+   */
+  reserve(input: { readonly profileId: string; readonly requestId: string; readonly worker?: { readonly seq: number } }): Promise<TransportReserveResult>;
   /** After finalize. Starts (or re-finds) the one execution of this purchase. Never throws on ambiguity: returns "unknown". */
   start(
     call: C,

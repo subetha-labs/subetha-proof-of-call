@@ -4,16 +4,40 @@ import path from "node:path";
 
 import { recoverMessageAddress } from "viem";
 
-import { acceptanceText, answerSha256, answerTextFor, canonicalJson, claimsSha256, MAX_BUNDLE_BYTES, parseAgentAnswer, parseProofCheck, routerBundleBound, sha256Hex, type AgentAnswer, type HireRecord, type SuppliedEntry, type SupplyOutcome } from "../../../packages/protocol/src/index.js";
+import {
+  acceptanceExecutorOf,
+  acceptanceSha256V2,
+  acceptanceText,
+  acceptanceTextV2,
+  answerSha256,
+  answerTextFor,
+  answerTextV2,
+  suppliedRowsSha256V2,
+  canonicalJson,
+  claimsSha256,
+  MAX_BUNDLE_BYTES,
+  parseAgentAnswer,
+  parseProofCheck,
+  parseTaskBodyV2,
+  routerBundleBound,
+  sha256Hex,
+  TASK_BODY_V2_VERSION,
+  type AgentAnswer,
+  type HireRecord,
+  type SuppliedEntry,
+  type SupplyOutcome,
+  type Verdict,
+} from "../../../packages/protocol/src/index.js";
 import { privateDir, readBounded, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { hireFile, readHire } from "./hire.js";
 import { readLedger, type LedgerLine } from "./ledger.js";
-import { callDirOf, loadMandate, type CallRecord } from "./plan-call.js";
+import { callDirOf, callKindOf, callModeConsistent, callWitnessOriginOf, loadMandate, type CallRecord } from "./plan-call.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
 import { readExecution } from "./transport-local.js";
 import { LOCAL_BUNDLE_FILE } from "./transport-requester-executor.js";
-import { failedRouterCheck, proofCheckFailure, routerChecksOf } from "./verdict.js";
+import { attributionMember, failedRouterCheck, proofCheckFailure, routerChecksOf } from "./verdict.js";
+import { workerAttributionOf, workerBundleRecord } from "./verify.js";
 
 /**
  * Witness design 6.5: the read-only evidence audit. Validity is DERIVED from the saved evidence first — the Router
@@ -32,6 +56,11 @@ export interface CallAudit {
   readonly savedVerified?: boolean;
   readonly ledgerVerified?: boolean;
   readonly checks: Readonly<Record<string, boolean>>;
+  /**
+   * Worker-executor calls only (worker-executor design 8.4): "worker attributed" recomputed from the saved files —
+   * each piece of evidence revalidated, not trusted — for the derived validity above. Absent in the other modes.
+   */
+  readonly attribution?: NonNullable<Verdict["attribution"]>;
   readonly disagreements: readonly string[];
 }
 
@@ -83,6 +112,47 @@ async function freshDecrypt(lab: Lab, home: string, dir: string, call: CallRecor
   }
 }
 
+/**
+ * Worker-executor mode: the hire's v2 acceptance text REBUILT from R's own inputs (`hire-input.json`: the hire
+ * binding, the task body and the hire's own API targets) and the call's witness origin. The one value R's inputs do
+ * not hold — the worker's binary digest — is read from the saved text, so the comparison the caller makes covers
+ * every line but that digest (whose check against the published pins is the hire's, at acceptance). `undefined` when
+ * the inputs do not yield a v2 text: the acceptance is then not reconstructible.
+ */
+export function rebuiltAcceptanceV2(home: string, witnessOrigin: string): string | undefined {
+  try {
+    const input = readJson(path.join(home, "hire-input.json"), 256 * 1024);
+    const saved = readHire(home)?.acceptance?.text;
+    if (!isRecord(input) || typeof saved !== "string") return undefined;
+    const commitment = acceptanceExecutorOf(saved);
+    if (!commitment.ok) return undefined;
+    const body = input["task"];
+    if (!isRecord(body)) return undefined;
+    let task: unknown = body;
+    if (body["version"] !== TASK_BODY_V2_VERSION) {
+      // A v1 body kept with the hire's own targets beside it: the v2 body the hire sent is those two together.
+      const apis = Array.isArray(input["apis"]) ? (input["apis"] as readonly unknown[]) : [];
+      const entries = Array.isArray(body["apis"]) ? (body["apis"] as readonly unknown[]) : [];
+      task = {
+        version: TASK_BODY_V2_VERSION,
+        taskId: body["taskId"],
+        instruction: body["instruction"],
+        apis: entries.map((entry) => {
+          const own = apis.find((api) => isRecord(api) && isRecord(entry) && api["id"] === entry["id"]);
+          const target = isRecord(own) && isRecord(own["target"]) ? own["target"] : {};
+          return { id: isRecord(entry) ? entry["id"] : undefined, description: isRecord(entry) ? entry["description"] : undefined, target: { scheme: "https", host: target["host"], port: 443, path: target["path"], method: target["method"] } };
+        }),
+        maxCalls: body["maxCalls"],
+      };
+    }
+    const parsed = parseTaskBodyV2(task);
+    if (!parsed.ok) return undefined;
+    return acceptanceTextV2(input["hire"] as never, parsed.value, { deliverySha256: commitment.value.deliverySha256, witnessOrigin });
+  } catch {
+    return undefined;
+  }
+}
+
 export async function auditCall(lab: Lab, home: string, reservation: Extract<LedgerLine, { type: "call_reserved" }>, ledger: readonly LedgerLine[]): Promise<Derived> {
   const callNumber = reservation.callNumber;
   const dir = callDirOf(home, callNumber);
@@ -100,6 +170,14 @@ export async function auditCall(lab: Lab, home: string, reservation: Extract<Led
     return { audit: { ...base, derivedVerified: false, checks: { callRecordPresent: false }, disagreements: savedVerified === true || ledgerVerified === true ? ["call_record_missing_or_malformed"] : [] } };
   }
   checks["callMatchesReservation"] = call.paymentId === reservation.paymentId && call.orderId === reservation.orderId && call.intentSha256 === reservation.intentSha256;
+  // What the records say about the call's mode must agree (the call record's `planned`, the reservation line, the
+  // execution request). A disagreement is a finding of its own, and such a call is not derived as verified: no mode's
+  // rules are applied to it by choice.
+  const modeConsistent = callModeConsistent(call, reservation);
+  if (!modeConsistent) {
+    checks["callModeConsistent"] = false;
+    out.push("call_record_inconsistent");
+  }
   const intent = readBounded(path.join(dir, "intent.json"), 1024 * 1024);
   checks["intentMatchesCall"] = intent !== undefined && sha256Hex(intent) === call.intentSha256;
 
@@ -133,6 +211,14 @@ export async function auditCall(lab: Lab, home: string, reservation: Extract<Led
     checks["bundleBoundToRouterAttest"] = bundle !== undefined && localSha !== undefined && routerBundleBound({ paymentId: statusRecord["paymentId"], status: statusRecord["status"], attest: priv["attest"] }, { paymentId: call.paymentId, bundleBytes: bundle, gatewaySha256: localSha }).ok;
     checks["sessionRecordIsThisCall"] =
       record !== undefined && record.transport === "requester-executor" && record.idempotencyKey === call.execution.idempotencyKey && record.witnessOrigin !== undefined && record.witnessOrigin === call.execution.witnessOrigin && session?.state === "bundle_ready";
+  } else if (callKindOf(call) === "worker-executor") {
+    // Worker-executor design 8.2, 8.4: the saved bundle is the one this requester received from the worker for THIS
+    // call (the digest R computed of those bytes when they arrived, in its own record), and the Router attested
+    // exactly that digest (required). Nothing the worker said is an input.
+    const own = workerBundleRecord(dir, call);
+    checks["bundleMatchesWorkerRecord"] = bundleSha !== undefined && own.bundleSha256 === bundleSha;
+    checks["bundleBoundToRouterAttest"] = bundle !== undefined && own.bundleSha256 !== undefined && routerBundleBound({ paymentId: statusRecord["paymentId"], status: statusRecord["status"], attest: priv["attest"] }, { paymentId: call.paymentId, bundleBytes: bundle, gatewaySha256: own.bundleSha256 }).ok;
+    checks["executionRecordIsThisCall"] = own.isThisCall;
   } else if (isRecord(priv["attest"])) {
     checks["bundleMatchesRouterAttest"] = bundleSha !== undefined && priv["attest"]["bundleSha256"] === bundleSha && priv["attest"]["result"] === "delivered_private";
   }
@@ -170,7 +256,39 @@ export async function auditCall(lab: Lab, home: string, reservation: Extract<Led
   if (derivedVerified !== true && (savedVerified === true || ledgerVerified === true)) {
     for (const [key, value] of Object.entries(checks)) if (!value) out.push(`failed:${key}`);
   }
-  return { audit: { ...base, derivedVerified, checks, disagreements: out }, ...(derivedVerified && fresh.plaintext !== undefined ? { plaintext: fresh.plaintext } : {}) };
+  // Worker-executor (design 8.4): the second predicate, recomputed from the saved files for the DERIVED validity and
+  // revalidated rather than trusted — the grant's text, digest and payer signature; the acceptance rebuilt from R's
+  // own hire inputs, its digest and the worker's signature; the saved grant view; the worker's statement over the
+  // exact saved bundle bytes. A missing or inconsistent file fails the piece of evidence it belongs to. Only then is
+  // the result compared with the saved verdict and the ledger line.
+  let attribution: NonNullable<Verdict["attribution"]> | undefined;
+  // The call's own record says the mode: its execution request, or — a call that ended before one existed — the mode
+  // it was planned in. Such a call is never derived as verified, so its attribution is the not-verified one; a saved
+  // verdict that states anything else is reported like any other.
+  if (callKindOf(call) === "worker-executor") {
+    const origin = callWitnessOriginOf(call);
+    // An acceptance that cannot be rebuilt is not replaced by the saved text: the empty text equals no acceptance.
+    const rebuiltAcceptance = (origin === undefined ? undefined : rebuiltAcceptanceV2(home, origin)) ?? "";
+    attribution = attributionMember(derivedVerified, workerAttributionOf({ home, dir, call, verified: derivedVerified, rebuiltAcceptance }));
+    const saved = isRecord(verdict) ? verdict["attribution"] : undefined;
+    if (isRecord(verdict) && !isRecord(saved)) out.push("saved_attribution_missing");
+    else if (isRecord(saved)) {
+      if (saved["attributed"] === true && !attribution.attributed) out.push("saved_verdict_attributed_but_evidence_does_not_support");
+      else if (!sameJson(saved, attribution)) out.push("saved_attribution_differs");
+    }
+    const lineAttributed = ledgerLine?.attributed;
+    if (ledgerLine !== undefined && lineAttributed !== attribution.attributed) out.push(lineAttributed === true ? "ledger_verdict_attributed_but_evidence_does_not_support" : "ledger_attribution_differs");
+  }
+  return { audit: { ...base, derivedVerified, checks, ...(attribution === undefined ? {} : { attribution }), disagreements: out }, ...(derivedVerified && fresh.plaintext !== undefined ? { plaintext: fresh.plaintext } : {}) };
+}
+
+/** Equal as saved JSON (absent members dropped, key order irrelevant). */
+function sameJson(left: unknown, right: unknown): boolean {
+  try {
+    return canonicalJson(JSON.parse(JSON.stringify(left)) as unknown) === canonicalJson(JSON.parse(JSON.stringify(right)) as unknown);
+  } catch {
+    return false;
+  }
 }
 
 /** Supplied entries rebuilt from the stored TEXTS (digests recomputed), plus whether the stored digests agree. */
@@ -196,6 +314,69 @@ export function suppliedFromTexts(record: HireRecord): { entries: SuppliedEntry[
  */
 export function answerOptionFor(home: string, handoffDir: string): { readonly answerFile?: string } {
   return existsSync(hireFile(home)) ? {} : { answerFile: path.join(handoffDir, "answer.json") };
+}
+
+/**
+ * The hire section of a worker-executor hire (worker-executor design 3.5: acceptance, supply and answer v2), from R's
+ * own records only:
+ *  - the acceptance text is rebuilt from the hire inputs (`rebuiltAcceptanceV2`) and the worker's signature checked
+ *    over the rebuilt text;
+ *  - the supplied rows `[seq, outcome, callNumber|null, responseSha256|null]` are rebuilt from the hire record's
+ *    outcomes and, for a `verified` row, the sha256 of the bytes THIS audit freshly decrypted for that call — never a
+ *    saved digest; a `verified` row whose call the audit does not derive as verified makes the rows not reconstructible;
+ *  - the answer's signature is checked over the v2 answer text built from those.
+ */
+async function auditHireV2(home: string, record: HireRecord, workerAddress: string, answer: AgentAnswer | undefined, derived: ReadonlyMap<number, Derived>): Promise<NonNullable<AuditReport["hire"]>> {
+  const out: string[] = [];
+  const saved = record.acceptance!;
+  const commitment = acceptanceExecutorOf(saved.text);
+  const acceptance = commitment.ok ? rebuiltAcceptanceV2(home, commitment.value.witnessOrigin) : undefined;
+  if (acceptance === undefined) out.push("hire_input_missing_or_invalid");
+  else if (saved.text !== acceptance) out.push("acceptance_text_differs");
+  const acceptanceValid = acceptance !== undefined && (await signedBy(acceptance, saved.signature, workerAddress));
+  if (acceptanceValid !== (saved.valid === true)) out.push("acceptance_validity_differs");
+
+  // The rows of R's own record are evidence like any other file: read as data, never assumed to have their shape.
+  // A row that is not `{ seq, outcome, callNumber? }` of the right types is reported, and the rows are then not
+  // reconstructible; nothing of a malformed row is used.
+  const suppliedRaw: readonly unknown[] = record.supplied;
+  const wellFormedRow = (item: unknown): item is { readonly seq: number; readonly outcome: string; readonly callNumber?: number } =>
+    isRecord(item) && Number.isSafeInteger(item["seq"]) && typeof item["outcome"] === "string" && (item["callNumber"] === undefined || Number.isSafeInteger(item["callNumber"]));
+  const supplied = suppliedRaw.filter(wellFormedRow);
+  const malformed = supplied.length !== suppliedRaw.length;
+  if (malformed) out.push("supplied_rows_malformed");
+  const built: (readonly [number, string, number | null, string | null])[] = [];
+  let reconstructible = !malformed;
+  for (const item of malformed ? [] : [...supplied].sort((left, right) => left.seq - right.seq)) {
+    let digest: string | null = null;
+    if (item.outcome === "verified") {
+      const entry = item.callNumber === undefined ? undefined : derived.get(item.callNumber);
+      if (entry?.audit.derivedVerified !== true || entry.plaintext === undefined) {
+        reconstructible = false;
+        break;
+      }
+      digest = sha256Hex(entry.plaintext);
+    }
+    built.push([item.seq, item.outcome, item.callNumber ?? null, digest]);
+  }
+  const rows = reconstructible ? built : undefined;
+  if (rows === undefined) out.push("supplied_response_not_reconstructible");
+
+  let answerSignatureValid = false;
+  if (record.result !== undefined && !isRecord(record.result)) out.push("hire_result_malformed");
+  else if (record.result !== undefined) {
+    if (answer === undefined) out.push("worker_answer_missing_or_invalid");
+    else if (rows !== undefined && acceptance !== undefined) {
+      try {
+        const text = answerTextV2({ acceptanceSha256: acceptanceSha256V2(acceptance), taskId: answer.taskId, answerSha256: answerSha256(answer.answer), claimsSha256: claimsSha256(answer.claims), suppliedSha256: suppliedRowsSha256V2(rows) });
+        answerSignatureValid = answer.taskId === record.taskId && answerSha256(answer.answer) === record.result.answerSha256 && claimsSha256(answer.claims) === record.result.claimsSha256 && (await signedBy(text, record.result.signature, workerAddress));
+      } catch {
+        answerSignatureValid = false;
+      }
+    }
+    if (answerSignatureValid !== record.result.valid) out.push("answer_validity_differs");
+  }
+  return { acceptanceValid, answerSignatureValid, suppliedDigestsMatch: rows !== undefined, disagreements: out };
 }
 
 /** `answerFile`: where the worker's answer is (the hire's `worker-answer.json` by default; a local task's `answer.json`). */
@@ -230,7 +411,11 @@ export async function auditTask(deps: { readonly lab: Lab }, options: { readonly
   const input = readJson(path.join(home, "hire-input.json"), 256 * 1024);
   const hireWellFormed = record !== undefined && isRecord(record.worker) && Array.isArray(record.supplied) && Array.isArray(record.seqs);
   if (record !== undefined && !hireWellFormed) hire = { acceptanceValid: false, answerSignatureValid: false, suppliedDigestsMatch: false, disagreements: ["hire_record_malformed"] };
-  else if (record !== undefined && record.worker.kind === "ens") {
+  // A hire whose saved acceptance is a v2 text is a worker-executor hire: its acceptance, supply rows and answer are
+  // the v2 forms. Every other hire takes the branch below, unchanged.
+  else if (record !== undefined && record.worker.kind === "ens" && isRecord(record.acceptance) && acceptanceExecutorOf(record.acceptance.text).ok) {
+    hire = await auditHireV2(home, record, record.worker.address, answer, derived);
+  } else if (record !== undefined && record.worker.kind === "ens") {
     const out: string[] = [];
     let acceptance: string | undefined;
     try {

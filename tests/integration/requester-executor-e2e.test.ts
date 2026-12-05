@@ -35,7 +35,8 @@ import { readLedger, type LedgerLine } from "../../agents/requester/src/ledger.j
 import { callDirOf, loadMandate } from "../../agents/requester/src/plan-call.js";
 import { signPersonalWithKey } from "../../agents/requester/src/router.js";
 import { LOCAL_BUNDLE_FILE, RequesterExecutorTransport } from "../../agents/requester/src/transport-requester-executor.js";
-import { callNonClaims, isChecksumAddress, isWitnessOrigin, sha256Hex, type TreeEvent } from "../../packages/protocol/src/index.js";
+import { isChecksumAddress, isWitnessOrigin, sha256Hex, type TreeEvent } from "../../packages/protocol/src/index.js";
+import { verdictNonClaims } from "../../agents/requester/src/verdict.js";
 import { configFile } from "../../packages/toolkit/src/config.js";
 import { transportForHome, type ModeDeps } from "../../packages/toolkit/src/mode.js";
 import { ACCEPTANCE_REFUSAL, setup } from "../../packages/toolkit/src/setup.js";
@@ -131,7 +132,7 @@ describe("one call in requester-executor mode, end to end (real gateway and fron
     const verified = await w.verify(transport);
     expect(verified).toMatchObject({ ok: true, recorded: "now", verdict: { verified: true, unverifiedReason: null, proofCheck: { by: "requester", verifiedBundleBeforeDecrypt: true } } });
     if (!verified.ok) return;
-    expect(verified.verdict.nonClaims).toEqual([...callNonClaims("requester-executor")]);
+    expect(verified.verdict.nonClaims).toEqual([...verdictNonClaims("requester-executor")]);
     expect(logged).toEqual([]);
 
     // Money: one quote, one inbound payment signed, one purchase.
