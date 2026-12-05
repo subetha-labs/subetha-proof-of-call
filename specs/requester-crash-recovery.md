@@ -25,8 +25,10 @@ to the last one, DS-5 to `delegated-d.md`. This document amends exactly two exis
   reported, as today. After a takeover the **existing** resume table runs; nothing about purchases, counters or
   deadlines changes.
 - **Not covered: these stay blocked and reported; a person acts as today.** A dead owner that is still a zombie,
-  an owner whose identity could not be read, a pid reused by a process started in the same clock tick or second, a
-  restart inside a new container on the same boot, a home shared between hosts, lock files of older builds, and
+  an owner whose identity could not be read, **every reused pid** — a live process that now has the dead owner's
+  pid, whatever its start value: no platform has the start-value evidence of L-9 yet, so the pid-reuse rows are off
+  on macOS and Linux (3.2) *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review); before: only a
+  pid reused in the same clock tick or second)* — a restart inside a new container on the same boot, a home shared between hosts, lock files of older builds, and
   the two leftover states of C1's own `session.lock` / `prove.lock` (1.3).
 - **Owner decision pending (OQ-2).** After a takeover, a script that runs `plan-call` again buys the **next** call
   each time, bounded only by the mandate. Default: no refusal is added.
@@ -110,7 +112,7 @@ E-4, E-5 and E-6 are unchanged; CR-6 says how that is kept.
 
 | Id | Requirement |
 |---|---|
-| CR-1 | **Automatic progress, qualified.** On a supported file system (3.1), after a requester process is killed at any point and started again on the same machine (same boot or after a reboot), each of `owner.lock`, `hire.lock`, `plan.lock`, `verify.lock` whose owner the decision table of 3.2 calls **dead** is taken over without a person, and the restarted requester reaches the resume table of requester-executor design 5.5 (witness design 6.1 for the other transports) and the saved-verdict validation. **Not promised:** the rows of 3.2 that answer `blocked` (zombie owner, required identity unknown, pid reused with an equal start value, another pid namespace or machine), old-format files, and C1's two leftover states (1.3). These stay as CR-7 says. |
+| CR-1 | **Automatic progress, qualified.** On a supported file system (3.1), after a requester process is killed at any point and started again on the same machine (same boot or after a reboot), each of `owner.lock`, `hire.lock`, `plan.lock`, `verify.lock` whose owner the decision table of 3.2 calls **dead** is taken over without a person, and the restarted requester reaches the resume table of requester-executor design 5.5 (witness design 6.1 for the other transports) and the saved-verdict validation. **Not promised:** the rows of 3.2 that answer `blocked` (zombie owner, required identity unknown, a reused pid — with an equal start value on any platform, and with any start value on a platform without L-9's evidence, which at CR1 is every platform *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review))* —, another pid namespace or machine), old-format files, and C1's two leftover states (1.3). These stay as CR-7 says. |
 | CR-2 | **Owner identity.** A lock names its owner by pid, process start value, boot id, machine id, pid-namespace id and a random token. The identity is complete at the instant the lock becomes visible. No process reports a lock as held before that same process has made the lock directory and its name durable (3.1). |
 | CR-3 | **Confirmed dead** = a row of the decision table of 3.2 that answers `dead`, with every piece of evidence that row requires present and well-formed. Nothing weaker permits a takeover. The table has one precedence order; boot identity is judged before pid and start value. |
 | CR-4 | **Never** (each has a discriminating test, 5.1): (a) take over a lock whose owner is alive, or for which evidence a row requires is missing, unreadable or contradictory; (b) use the lock's age or any clock value as evidence — age is reported only; (c) remove, rename or replace an entry other than the exact one that was judged, in particular a replacement owner's; (d) take over or change a lock of the old formats. |
@@ -122,7 +124,7 @@ E-4, E-5 and E-6 are unchanged; CR-6 says how that is kept.
 | CR-10 | Moved to `requester-quarantine-resolve.md`. |
 | CR-11 | Moved to `requester-quarantine-resolve.md`. |
 | CR-12 | **Reported, not silent.** A block is logged once per process for each distinct lock entry; a takeover is logged once, by the process whose rename succeeded. `poc serve` lists at start what is *eligible for takeover* and what stays blocked. |
-| CR-13 | **Bounded latency.** One acquisition takes at most 3 s, one inspection at most 1 s, on a monotonic clock, including every process lookup and wait; when the budget ends the answer is `blocked`, never `dead`. |
+| CR-13 | **Bounded latency.** One acquisition takes at most 3 s, one inspection at most 1 s, on a monotonic clock, including every process lookup and wait; when the budget ends the answer is `blocked`, never `dead`. *Amended 2026-12-06 (coordinator decision, accepted in the CR1 review):* the bound covers what the module can stop — process lookups, waits and retries — and the module starts none of them in the last 250 ms of a budget. Synchronous file-system calls (`rename`, `fsync`, `readdir`, `mkdir`) cannot be interrupted and are **not** bounded; the 250 ms reserve is an allowance for them, not a hard guarantee, and an acquisition whose own fsync was slow still answers `held`. Of the sweep of leftover `*.init-*` directories, the checks and removals are bounded by a count per acquisition; the one listing of the parent directory and the selection over its names are not — they grow with the number of entries in that directory. |
 
 ### 2.3 Out of scope
 
@@ -148,7 +150,9 @@ holds exactly one entry, the baton:
   `u`. `pidns`: the digits of `readlink /proc/self/ns/pid` on Linux, `0` on macOS, `u` unknown. `bootId`:
   `readBootId()` of `gated-exec.ts`, or `u`. `machineId`: `/etc/machine-id` (Linux), `kern.uuid` (macOS), or `u`.
   `atMs`: wall clock at acquisition, **reported only**. `token`: 128 random bits.
-- The process reads its own identity once and caches it. The module is synchronous (`takePlanLock`,
+- The process reads its own identity once and caches it — once it is complete: an identity with a field that
+  could not be read (a lookup failed or was cut off) is used for that call only and read again by the next
+  *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review))*. The module is synchronous (`takePlanLock`,
   `recordUnverified` and `HireBudget.open` are): file reads on Linux; on macOS `execFileSync` with a fixed `PATH`
   and a timeout that is the rest of CR-13's budget, at most 1 s.
 - **First use** (the path does not exist):
@@ -157,13 +161,23 @@ holds exactly one entry, the baton:
      name);
   3. `rename(<lock>.init-<token>, <lock>)`. The initializer syncs nothing more: the rule below does.
 
-  A failure of step 1 or 2 removes the temporary directory and answers `blocked: lock_io_error`. A failure of step
+  A failure of step 1 or 2 removes the temporary directory and reads the path again if a lock path exists by then
+  (a holder of a lock directory another initializer published meanwhile may have cleared this temporary directory
+  away); only if the path is still absent is the answer `blocked: lock_io_error` *(amended 2026-12-06 (coordinator
+  decision, accepted in the CR1 review); before: `lock_io_error` unconditionally)*. A failure of step
   3 (the path exists and is not an empty directory: another initializer won, or a regular file is there) removes
   the temporary directory and reads the path again. `rename` **replaces an existing empty directory**; the protocol does not
   rely on it failing: an empty directory is never produced here (step 2), it is `blocked` when found (3.2), and if
   one appears between the look and the rename the result is a well-formed lock and every later initializer's
   rename fails on the non-empty destination. Leftover `*.init-*` directories of a dead initializer are removed by
-  a later holder; `HireBudget`'s "directory already used" check ignores them.
+  a later holder; `HireBudget`'s "directory already used" check ignores them. *Amended 2026-12-06 (coordinator
+  decision, accepted in the CR1 review):* a candidate (`<lock>.init-<32 hex>`) is removed only after its whole shape
+  was checked — a real directory, not a symbolic link, that is empty or holds exactly `free`, itself a real empty
+  directory; anything else is left untouched, nothing is removed recursively. One acquisition checks at most a
+  fixed number of candidates (8); the same holder's later acquisitions go on with the rest. **Boundary:** the
+  protocol protects against cooperating processes. If a checked initializer directory is replaced by a symbolic
+  link between the check and the removal, the removal of its `free` child is redirected to the link's target;
+  closing that needs removal relative to an open directory handle, which Node's synchronous API does not offer.
 - **Acquire**: `rename(<lock>/free, <lock>/owner.<mine>)`. **Release**: `rename(<lock>/owner.<mine>, <lock>/free)`;
   `ENOENT` here is logged as `lock_lost` and never repaired. **Held?** = the entry with my token exists.
 - **Durability rule (every acquirer, not the initializer).** After its acquiring or takeover rename succeeded and
@@ -191,13 +205,32 @@ holds exactly one entry, the baton:
 `blocked` or `eligible` (the owner is dead by the table; a later acquisition takes it over).
 
 1. `lstat(lockPath)`. Absent → first use (3.1), then 2. Not a directory → `blocked: old_format`.
-2. `readdir`. Not exactly one entry (none, two or more) → `blocked: not_a_lock_directory`.
+2. `readdir`. Not exactly one entry (none, two or more) → `blocked: not_a_lock_directory`. A listing taken while
+   another process renames the baton is not guaranteed to show exactly one entry, so this answer can also be a
+   transient refusal during valid contention: blocked, nothing taken over, and the next call reads again *(amended
+   2026-12-06 (coordinator decision, accepted in the CR1 review))*.
 3. `free` → rename it to my owner name: success → the durability rule of 3.1, then `held`; `ENOENT` → 2.
 4. `owner.X…` → the table below, **first matching row, top to bottom**. `dead` →
    `rename(<lock>/owner.X…, <lock>/owner.<mine>)`: success → the durability rule, then `held` and one log line;
    `ENOENT` → 2.
 5. Steps 2–4 repeat until CR-13's budget ends, then `busy` if the last entry seen was `free` or a live owner, else
    `blocked: budget_exhausted`.
+
+*Amended 2026-12-06 (coordinator decision, accepted in the CR1 review) — lookups that run out of time.* A lookup of
+the **owner** (its state and start value) that does not answer within its time (the rest of the budget, at most 1 s)
+answers `blocked: budget_exhausted` at once, also when the acquisition's budget has time left: nothing is concluded
+from it and no further lookup is made. (While an acquisition waits for an exiting owner under T9, the existence
+check `kill(pid, 0)` is repeated to the end of the budget, so `ESRCH` inside the budget is always seen; only the
+state lookup is no longer started in the last 200 ms, where it could only be cut off.) A lookup of the process's
+**own identity** that does not answer leaves that field unknown for this call, and the next call reads the identity
+again. An unknown own field matters **only to the rows that need it as evidence**, in the table's order:
+
+- own boot id unknown → T2, for every entry that parses;
+- own machine id unknown → only where the boot ids differ (T4 in place of T3); where they are equal it is not
+  needed (T5 requires both machine ids to be known and different) and the later rows judge as usual;
+- own pid-namespace id unknown → T6, for every entry of the same boot;
+- own start value unknown → only where the recorded pid is this process's own (T7: `start_unknown`); it does not
+  keep T8…T13 from judging another pid, which compare the recorded value with the one read for that pid.
 
 | # | Condition (evaluated in this order) | Evidence the row needs | Answer |
 |---|---|---|---|
@@ -207,21 +240,29 @@ holds exactly one entry, the baton:
 | T4 | Boot ids differ; a machine id unknown or different | — | `blocked: other_machine_or_unknown` |
 | T5 | Boot ids equal; both machine ids well-formed and different | — | `blocked: conflicting_identity` |
 | T6 | Boot ids equal; recorded or current pid-namespace id unknown, or they differ | — | `blocked: other_pid_namespace` |
-| T7 | Recorded pid is this process's pid | own start value | recorded and own start well-formed, same method: equal → `busy` (this process); different → **dead** (`pid reused`); otherwise `blocked: start_unknown` |
+| T7 | Recorded pid is this process's pid | own start value | recorded and own start well-formed, same method: equal → `busy` (this process); different → **dead** (`pid reused`) on a platform with L-9's evidence, `blocked: start_unknown` on one without; otherwise `blocked: start_unknown` *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review))* |
 | T8 | `kill(pid, 0)` answers `ESRCH` | boot ids, pid namespace (T2, T6) | **dead** (`no such process`). The start value is not needed and may be `u` |
 | T9 | The process exists and is a zombie | — | `acquire` waits for it to be reaped within the budget, then T8 again; still a zombie → `blocked: owner_exiting`. `inspect` → `blocked: owner_exiting` at once |
 | T10 | The process exists; its start value cannot be read because it ended meanwhile | — | T8 once more; otherwise as T11 |
 | T11 | The process exists; the recorded start is `u`, the read fails, or the methods differ | — | `blocked: start_unknown`. An unreadable start is never read as death |
 | T12 | The process exists; start values well-formed, same method, **equal** | both start values | `busy`. A pid reused within the same tick or second lands here and stays blocked: an availability limit, never a theft |
-| T13 | The process exists; start values well-formed, same method, **different** | both start values | **dead** (`pid reused`) |
+| T13 | The process exists; start values well-formed, same method, **different** | both start values, and L-9's evidence for the platform | **dead** (`pid reused`) on a platform with L-9's evidence; `blocked: start_unknown` on one without *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review))* |
 
 Machine identity is required only where the boot ids differ (T3): equal well-formed boot ids already name one
 running kernel. CR-4 (a) is the table read row by row; "another machine" is T4/T5, "another namespace" is T6 and
 applies only within one boot.
 
 The danger in T13 is a start value that changes for the **same live process**; precision only costs availability
-(T12). CR1 must show the value's stability (5.1, L-9) before T13 and T7's `dead` are enabled on a platform; where
-it is not shown, that platform records `u` and T11 applies.
+(T12). CR1 must show the value's stability (5.1, L-9) before T13 and T7's `dead` are enabled on a platform.
+
+*Amended 2026-12-06 (coordinator decision, accepted in the CR1 review; before: "where it is not shown, that platform
+records `u` and T11 applies").* A readable start value is **always recorded and compared**, on every platform. The
+per-platform gate disables only the answers that conclude a **death** from a start value — T7's `dead` and T13: on a
+platform without L-9's evidence, equal values are `busy` (T7, T12) and different or unreadable values are `blocked:
+start_unknown`; neither grants ownership. T3 and T8 do not depend on the gate. This keeps a live owner `busy` there;
+it cannot promise `busy` on a platform whose value really changes (that owner is `blocked`, never taken over).
+Entries already written with `u` stay `blocked` (T11) while their pid exists. **State at CR1: the gate is off on
+macOS and on Linux** (L-9), so a reused pid stays blocked on both until a platform is enabled.
 
 There is no second lock, no temporary file and no delete in a takeover: the one `rename` names the entry judged.
 
@@ -229,7 +270,7 @@ There is no second lock, no temporary file and no delete in a takeover: the one 
 
 | Case | What happens |
 |---|---|
-| Two restarted processes judge the same dead owner X | Both call `rename(owner.X, owner.<own>)`. The source exists once: one succeeds, the other gets `ENOENT`, reads again, finds a live owner → `busy` |
+| Two restarted processes judge the same dead owner X | Both call `rename(owner.X, owner.<own>)`. The source exists once: one succeeds, the other gets `ENOENT`, reads again, finds a live owner → `busy` — or, if its listing was taken while the winner's rename was under way and did not show exactly one entry, `blocked: not_a_lock_directory` for that one call (step 2); never `held` *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review))* |
 | A takeover while the original owner is alive | Not attempted: T12 is `busy`, T9–T11 are `blocked`. `dead` is a fact of the same kernel and pid namespace (T8, T13) or of a reboot of the same machine (T3). Where those facts can be wrong: 3.8 |
 | A replacement owner's lock | A's takeover turned `owner.X` into `owner.A`. B, which judged X earlier, renames `owner.X`: `ENOENT`. B cannot move `owner.A` without judging A. No step names an entry other than the one judged (CR-4 c) |
 | An owner whose lock was taken over releases | Its `rename(owner.<own>, free)` fails with `ENOENT`: `lock_lost`; the replacement's entry is untouched |
@@ -241,17 +282,17 @@ There is no second lock, no temporary file and no delete in a takeover: the one 
 | Power loss after an acquisition or a release | An earlier entry reappears: `free`, or an owner of the previous boot → T3 (T2/T4 if identity was unreadable: blocked) |
 | An older build starts while the new one holds or has released | Its exclusive creation fails on the directory: it reports a lock, as today |
 | An older build's file appears before the new build's first use | Step 3 of first use fails on the file; read again → `old_format` |
-| The same process asks twice | T7 → `busy`; in-process queues (`verify.ts` `inProcess`) stay as they are |
+| The same process asks twice | T7 → `busy` when no earlier row answers first and the recorded and the own start value are well-formed, of the same method and equal. What an unreadable own field does follows from the evidence each row needs: boot id unknown → T2 `blocked`; pid-namespace id unknown → T6 `blocked`; start value unknown → T7 `blocked: start_unknown`; machine id unknown → no effect here (the boot ids are equal, so no row needs it) and the answer is still `busy`. Never `held` *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review))*; in-process queues (`verify.ts` `inProcess`) stay as they are |
 
 ### 3.3 Where it runs
 
 | File | Change |
 |---|---|
 | `agents/requester/src/plan-call.ts` | `takePlanLock` (`:165-183`) calls `acquire(<home>/plan.lock)`. `held` → as today. `busy` and `blocked` → `undefined`, so `planCall` (`:201-202`) and `resumeCall` (`:634-635`) answer `another_call_is_being_planned` unchanged; the row is logged. Nothing else in the file changes |
-| `agents/requester/src/verify.ts` | `recordUnverified` (`:67-73`): `acquire` once; not `held` → `verification_in_progress`. `verifyExclusive` (`:363-383`): `busy` is polled as today but the whole wait, acquisitions included, ends after 10 s on a monotonic clock; `blocked` answers `verification_in_progress` at once. The comment at `:296-301` is replaced |
+| `agents/requester/src/verify.ts` | `recordUnverified` (`:67-73`): `acquire` once; not `held` → `verification_in_progress`. `verifyExclusive` (`:363-383`): `busy` is polled as today but the whole wait, acquisitions included, ends after 10 s on a monotonic clock, subject to CR-13's exception: a synchronous file-system call that is under way when the time ends cannot be cut short *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review))*; `blocked` answers `verification_in_progress` at once. The comment at `:296-301` is replaced |
 | `agents/requester/src/hire.ts` | `run` (`:383-399`): `acquire(<home>/hire.lock)`; not `held` → `hire_in_progress`. `child-runner.ts` is not edited |
 | `agents/requester-mcp/src/budget.ts` | `HireBudget.open` (`:61-91`) uses `acquire(<data>/owner.lock)`; `close` (`:165-175`) releases. `data_directory_in_use` keeps `ownerPid` / `ownerAlive` and gains the row. `#load` ignores `owner.lock.init-*` |
-| `agents/requester-mcp/src/core.ts` | `homeLocksOf` (`:180-201`) uses `inspect` and separates `eligible` from `busy` / `blocked`, within 5 s per task (locks not inspected in time count as blocked). Only `busy` / `blocked` locks give `stale_lock` (`:748-756`); with only `eligible` ones the task is queued and the takeover happens when the hire acquires. `staleLockNote` (`:1020`) is reworded |
+| `agents/requester-mcp/src/core.ts` | `homeLocksOf` (`:180-201`) uses `inspect` and separates `eligible` from `busy` / `blocked`, within 5 s per task (locks not inspected in time count as blocked; the 5 s are subject to CR-13's file-system exception *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review))*). Only `busy` / `blocked` locks give `stale_lock` (`:748-756`); with only `eligible` ones the task is queued and the takeover happens when the hire acquires. `staleLockNote` (`:1020`) is reworded |
 | `packages/toolkit/src/serve.ts`, `agents/requester-mcp/src/tools.ts` | The start report and `lockMessage` use the texts of 3.7 |
 
 ### 3.4 What happens after a takeover
@@ -296,7 +337,9 @@ After a person removed the file, the next acquisition initializes the directory.
 The resolver itself is specified in `requester-quarantine-resolve.md` and is not part of this document's approval.
 What it relies on from the lock module, all of it already stated above:
 
-- `acquire(lockPath)` answers `held`, `busy` or `blocked` within CR-13's budget and never waits beyond it. The
+- `acquire(lockPath)` answers `held`, `busy` or `blocked` within CR-13's budget and never waits beyond it — as
+  CR-13 qualifies it: lookups, waits and retries are bounded, synchronous file-system calls are not *(amended
+  2026-12-06 (coordinator decision, accepted in the CR1 review))*. The
   resolver calls it once per lock, as a try-lock, on `owner.lock`, `hire.lock`, `plan.lock` and `verify.lock`.
 - `acquire` can be called on `owner.lock` directly, without `HireBudget.open`.
 - First use, acquisition, takeover and release change only lock directories.
@@ -333,9 +376,13 @@ What it relies on from the lock module, all of it already stated above:
 - **An owner that lost its lock** to a wrong judgement in one of the cases above learns it only at release
   (`lock_lost`); what it did meanwhile is not undone.
 - **An older build running at the same time** as a new one in a home the new build has never initialized.
-- **Not verified yet**, acceptance conditions of CR1: on macOS, that `lstart` of a live process is the same across
-  `exec`, a clock adjustment and a change of the caller's time zone or locale, and that `kern.uuid` is the same
-  across reboots; on Linux the same for field 22 and `/etc/machine-id`.
+- **Verified and not verified at CR1** *(amended 2026-12-06 (coordinator decision, accepted in the CR1 review);
+  before: all of it "not verified yet")*. Run on macOS (macOS 26.1, Darwin 25.1.0; tests L-9): `lstart` of one live
+  process is the same before and after `exec` (a shell that execs node, and node replacing itself), read by the
+  process itself and by others, and the same for readers started with other `TZ`, `LANG` and `LC_ALL`. **Not run:**
+  a clock adjustment on macOS (no clock-step test; hence the pid-reuse rows stay off there), that `kern.uuid` is
+  the same across reboots, and everything on Linux (field 22 across `exec` and reader environments, a clock step,
+  `/etc/machine-id` across reboots).
 
 ## 4. Alternatives considered
 
@@ -388,7 +435,7 @@ build in which takeover never happens fails.
 | L-6 | Malformed directories | Empty, two entries, a foreign name → `blocked`, nothing renamed or removed | CR1 |
 | L-7 | Pid-lookup exit races | The owner exits between `kill` and the start read (injected, and with a real short-lived process) → T10: `dead` only through `ESRCH`, else `blocked`; never `dead` from a failed read | CR1 |
 | L-8 | Start-value collisions | A different process with the same pid and an equal start value (injected) → `busy` (T12) | CR1 |
-| L-9 | Start-value stability (gate for T7/T13 per platform) | The value of one live process read before and after it calls `exec`; read by the process itself and by another, and by readers run with different `TZ`, `LANG`, `LC_ALL`; on each supported platform version in CI. **Clock adjustment:** either a real test (the system clock stepped forward and back while the process lives, on a runner or virtual machine that permits it), or platform evidence recorded in the task's evidence that the value does not derive from the adjustable clock — for Linux, that field 22 counts ticks since boot (the kernel's documentation of `/proc/<pid>/stat`). A changed reader time zone is **not** such evidence. Repeated plain reads alone do not pass. Without this, T7's and T13's `dead` stay disabled on that platform (it records `u`) | CR1 |
+| L-9 | Start-value stability (gate for T7/T13 per platform) | The value of one live process read before and after it calls `exec`; read by the process itself and by another, and by readers run with different `TZ`, `LANG`, `LC_ALL`; on each supported platform version in CI. **Clock adjustment:** either a real test (the system clock stepped forward and back while the process lives, on a runner or virtual machine that permits it), or platform evidence recorded in the task's evidence that the value does not derive from the adjustable clock — for Linux, that field 22 counts ticks since boot (the kernel's documentation of `/proc/<pid>/stat`). A changed reader time zone is **not** such evidence. Repeated plain reads alone do not pass. Without this, T7's and T13's `dead` stay disabled on that platform. *Amended 2026-12-06 (coordinator decision, accepted in the CR1 review):* a disabled platform still records and compares the start value (3.2); only the death answers are off. **What enables a platform:** a recorded real clock-step test on that platform, or a version-matched proof that the reported value of a live process is immutable, accepted by a later amendment of this document — together with every other part of this row run on that platform, none skipped or left to do (the test suite fails if a platform is enabled while a part was skipped). **State at CR1: macOS disabled** — exec and reader TZ/locale parts pass, no clock-step test; the value is a wall-clock sample stored at fork, which is not "does not derive from the adjustable clock", and the source reading offered (summarized, not matched to the running kernel, not exhaustive) is partial evidence only. **Linux disabled** — not run | CR1 |
 | L-10 | Initialization and release crashes | A kill at each step of first use, and between acquire/release renames → next process proceeds without a person. Sync order asserted through the fsync seam: new directory before the rename; lock directory and parent by **each** process before its first `held`. **Concurrent initializers:** A paused after its rename, B acquires → B has synced both before `held`; then A. **Failed parent sync:** for the initializer and for a later acquirer → `lock_io_error`, baton back to `free`, and the next acquirer syncs again. A simulated loss of everything not synced, at every point at which some process had reported `held`, leaves a lock directory with one baton | CR1 |
 | L-11 | Old and new build contention | The old exclusive-create code (kept in the test) against the new module in every order: file first → new is `old_format`, file byte-identical; directory first → old gets `EEXIST`; both at once → one owner | CR1 |
 | L-12 | Budgets | A reader that hangs → `blocked: budget_exhausted` within 3 s (`acquire`) and 1 s (`inspect`); never `dead` | CR1 |
@@ -423,3 +470,23 @@ task's failure modes, then APPROVE or REQUEST_CHANGES; outputs kept under
 | OQ-1 | Include `owner.lock` and `hire.lock`? | **Decided: yes** (engineering necessity; 1.1) |
 | OQ-2 | Add a refusal in `planCall` while an earlier call of the home is undecided, in place of the brake the leftover file used to be? | **Owner decision pending; the default applies unless the owner decides otherwise.** Default: no refusal is added (it would change the two existing transports; the mandate bounds the spending; the hire flow is unaffected). Consequence and test: 3.4, L-20 |
 | OQ-3 | (the resolver's override) | Moved to `requester-quarantine-resolve.md` (decided: no) |
+
+## 8. Amendments
+
+Each is marked in place with "amended 2026-12-06 (coordinator decision, accepted in the CR1 review)".
+
+- 3.2 (T7, T13 and the paragraph after the table), L-9: a readable start value is always recorded and compared; the platform gate disables only the start-based death answers; entries written with `u` stay blocked while their pid exists; what enables a platform; macOS and Linux are disabled at CR1.
+- 3.1, first use: a failure of step 1 or 2 reads the path again when a lock path exists by then; `lock_io_error` only when it is still absent.
+- CR-13: synchronous file-system calls are not bounded and the 250 ms reserve is not a hard guarantee; repeated work is bounded by a count.
+- 3.2, after step 5: a timed-out owner lookup answers `budget_exhausted` at once; a timed-out identity lookup leaves the field unknown for that call, which matters only to the rows that need that field as evidence (listed there); under T9 the existence check runs to the end of the budget and only the state lookup stops 200 ms before it.
+- 3.2, step 2: a directory listing taken during another process's rename may transiently give `not_a_lock_directory` (blocked, no takeover).
+
+Review round 2:
+
+- 0 ("not covered") and CR-1's exclusions: every reused pid stays blocked while no platform has L-9's evidence.
+- 3.1, identity: an incomplete identity is not cached; it is read again by the next call.
+- 3.1, leftover `*.init-*` directories: the shape check, the per-acquisition bound, and the boundary (a symbolic link put in place between check and removal).
+- CR-13: of the sweep, the checks and removals are bounded; the parent listing and the selection over it are not.
+- 3.2, race table: the loser of a takeover may transiently get `not_a_lock_directory`; "the same process asks twice → busy" unless an earlier row answers first (own boot id or pid-namespace id unknown → `blocked`) or the own start value is unknown (T7 `start_unknown`); an unknown machine id does not change it.
+- 3.3 (`verify.ts` 10 s, `core.ts` 5 s) and 3.6 (`acquire` within the budget): subject to CR-13's file-system exception.
+- 3.8: what was run on macOS for the start value (exec, reader TZ/locale) and what was not (clock step, `kern.uuid` across reboots, everything on Linux).

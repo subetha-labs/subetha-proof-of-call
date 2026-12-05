@@ -1334,3 +1334,28 @@ wrongly granted fresh wait fails the test).
 - **`/hire`:** a new view key `executionMode` (the existing `mode` means nested); at F2 task S replaces the
   toolkit sentence of the `mode` disclosure (design 8.4).
 - **Not shown by D1:** the page in a browser.
+
+### From CR1 (the lock module of `specs/requester-crash-recovery.md`; binding for CR2, CR3, CR4; reviews `specs/reviews/requester-crash-recovery-cr1-review{1..4}.md`)
+
+- **What exists:** `packages/runtime/src/owner-lock.ts` with `tests/runtime/owner-lock.test.ts` and
+  `owner-lock-daemon.ts` (118 tests; real SIGKILL of separate processes). No existing file was changed; nothing
+  uses the module yet. CR2 wires it into the four locks.
+- **API for CR2:** `acquire(lockPath)` is a try-lock (a live owner answers busy at once; callers poll);
+  `inspect(lockPath)` reports free, busy, blocked or eligible without changing anything; a held lock offers
+  `isHeld()` and `release()`. The block, takeover and eligible log texts are exported. `HireBudget#load` must
+  ignore names of the form (lock name).init-(32 hex).
+- **What takes over, on macOS and Linux alike:** an owner whose process no longer exists (table row T8) and an
+  owner written before the last boot (T3). A live owner is busy. **A reused pid stays blocked on both
+  platforms:** the start-value death answers (T7 different, T13) are disabled until a real clock-step test is
+  recorded for the platform (specification, L-9; the qualification test fails if a platform is enabled while any
+  part of L-9 is skipped). Nothing was run on Linux.
+- **Specification amended in review** (each passage marked, listed in its section 8): the start value is always
+  recorded and compared, the gate applies only to death answers; first-use steps re-read an existing path; what
+  the time budget does and does not bound; a timed-out owner lookup answers budget_exhausted at once; the
+  zombie wait keeps the existence check to the end of the budget; transient not_a_lock_directory under a
+  concurrent rename; the leftover sweep's shape check, bound and boundary.
+- **Boundary, accepted in review:** the protocol protects cooperating processes. A symlink put in place of a
+  checked initializer directory between the check and the removal can redirect the removal of an empty entry;
+  closing it needs handle-relative removal, which the synchronous file API does not offer.
+- **Not shown by CR1:** a real clock step; anything on Linux; a real reboot, another machine or pid namespace; a
+  real pid reuse; real power loss; unsupported file systems.
