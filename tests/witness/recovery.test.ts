@@ -2,18 +2,24 @@
  * Restart recovery (design 5.3), owner lock (4.7), retention (4.7) and crash injection at the store's publication
  * boundaries (AT-5, S side, with doubles).
  */
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { parseGrantView } from "../../packages/protocol/src/execution-grant.js";
+import { parseVerifierSessionView } from "../../packages/protocol/src/verifier-session.js";
 import { parseExecutionView } from "../../packages/protocol/src/witness.js";
+import { SESSION_RECORD_VERSION } from "../../witness/src/session-store.js";
 import { recordKey, RECORD_VERSION, type ExecutionRecord } from "../../witness/src/store.js";
+import { grantHarness, newAccount, type FrontHarness } from "./front-harness.js";
 import { Harness, MARKER, type Purchase } from "./harness.js";
 
 const harnesses: Harness[] = [];
+const fronts: FrontHarness[] = [];
 afterEach(async () => {
   for (const h of harnesses.splice(0)) await h.scheduler?.drain();
+  for (const h of fronts.splice(0)) await h.cleanup();
 });
 function fresh(): Harness {
   const h = new Harness();
@@ -272,5 +278,51 @@ describe("retention (4.7)", () => {
     h.store.write(record(q, "admitted"));
     expect(h.gateway.evict()).toBe(1);
     expect(h.store.read(q.paymentId)?.state).toBe("admitted");
+  });
+  it("records are never evicted (amended 4.7, `recordsEvicted: false`): 91 days later by the gateway's clock, after a restart and an eviction pass, the terminal session record, the grant record and the execution tombstone are all still served", async () => {
+    const h = await grantHarness();
+    fronts.push(h);
+    // An execution that ends bundle_ready (its bundle is what eviction does remove).
+    const e = h.purchase();
+    await h.post(e, await h.request(e));
+    await h.scheduler.drain();
+    const executionFile = path.join(h.store.executionsDir, `${recordKey(e.paymentId)}.json`);
+    expect(existsSync(executionFile)).toBe(true);
+    // A terminal session record (a payer attach that ended).
+    const s = h.bought();
+    const endedAtMs = h.now() - 1_000;
+    h.sessions.write({ version: SESSION_RECORD_VERSION, paymentId: s.paymentId, nonce: "b".repeat(32), finalOrderSha256: s.finalOrderSha256, state: "closed", createdAtMs: endedAtMs - 2_000, attachedAtMs: endedAtMs - 1_500, endedAtMs, bytes: { toVerifier: 10, fromVerifier: 20 }, end: { reason: "verifier_closed" } });
+    // A grant registration (it holds the payer and the grantee addresses).
+    const g = h.bought();
+    const worker = newAccount();
+    const grant = await h.grant(g, worker.address, { expiresAtMs: h.now() + 30_000 });
+    expect((await h.register(g, grant)).status).toBe(201);
+    const files = [executionFile, h.recordFile(s), h.grantRecordFile(g)];
+    const bytes = files.map((file) => readFileSync(file));
+
+    // 91 days on (past `recordMinDays`), then a process restart (its start runs an eviction pass) and another pass.
+    h.offsetMs = 91 * 86_400_000;
+    const restarted = h.build();
+    const result = await restarted.start();
+    expect(result.ok).toBe(true);
+    expect(restarted.evict()).toBe(0);
+    const recordsLeft = files.map((file) => existsSync(file));
+    expect(recordsLeft).toEqual([true, true, true]);
+    // The bundle went (tombstone); the session and grant records are byte for byte as they were.
+    expect(h.files(h.store.bundlesDir)).toEqual([]);
+    expect(readFileSync(files[1]!).equals(bytes[1]!)).toBe(true);
+    expect(readFileSync(files[2]!).equals(bytes[2]!)).toBe(true);
+
+    const execution = parseExecutionView((await h.get(e)).body);
+    expect(execution.ok && execution.value).toMatchObject({ state: "bundle_ready", bundle: { kept: false } });
+    const session = await h.view(s);
+    expect(session.status).toBe(200);
+    expect(parseVerifierSessionView(session.body).ok && session.body).toMatchObject({ state: "closed", endedAtMs });
+    const granted = await h.grantView(g);
+    expect(granted.status).toBe(200);
+    const view = parseGrantView(granted.body);
+    expect(view.ok && view.value).toMatchObject({ status: "lapsed", grantee: worker.address });
+    // The description says what this test shows.
+    expect((restarted.describe().body as Record<string, unknown>)["retention"]).toMatchObject({ recordMinDays: 90, recordsEvicted: false });
   });
 });

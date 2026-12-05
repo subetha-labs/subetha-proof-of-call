@@ -356,7 +356,9 @@ session (its one accept).
 
 Session records: `<data>/sessions/<sha256(paymentId)>.json`, a store of their own (`witness/src/session-store.ts`;
 `witness/src/store.ts` is not edited). Never evicted while non-terminal; kept at least as long as tombstones (90
-days, witness 4.7) [O-3]. Restart recovery (after witness 5.3 step 1): every `attaching` or `attached` record
+days, witness 4.7) [O-3]. (Amended 2026-12-06 (coordinator decision): a minimum only; no maximum is promised and
+session records are not evicted today, as the description's `retention.recordMinDays` and `recordsEvicted: false`
+state, witness 4.7.) Restart recovery (after witness 5.3 step 1): every `attaching` or `attached` record
 becomes `failed{interrupted}`; nothing is re-dialed. The front holds no scheduler ticket and stores no credential.
 Logs: record key prefix, state, reason, byte counts, durations [F-7].
 

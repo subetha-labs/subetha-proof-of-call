@@ -214,6 +214,8 @@ describe("RT-13 (end to end): the real gateway's description at every stage", ()
       if (named === undefined) named = old.value;
       else expect(old.value).toEqual(named);
       const body = described.body as Record<string, unknown>;
+      // Witness design 4.7 (amended 2026-12-06): the real gateway's retention members, the same at every stage.
+      expect(body["retention"], stage).toEqual({ bundleDays: 7, bundleMaxBytes: 500 * 1024 * 1024, recordDays: 90, recordMinDays: 90, recordsEvicted: false, nonTerminalRecordsEvicted: false });
       expect(body["modes"], stage).toEqual(expected[stage].modes);
       expect("modesRestricted" in body, stage).toBe(stage === "restricted");
       expect("restricted" in body, stage).toBe(stage === "restricted");

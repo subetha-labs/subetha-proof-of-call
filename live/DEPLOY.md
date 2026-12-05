@@ -566,7 +566,8 @@ paid session, as that section says.)
 3. **Worker off:** `sudo systemctl disable --now proof-of-call-worker`. Its task store stays in
    `/var/lib/proof-of-call-worker`.
 4. **The witness gone from the service** (only after the retention period stated by `GET /v1/witness`: bundles 7 days,
-   tombstones 90 days): unset `WITNESS_PORT` (the gateway is no longer mounted; the demo runs as before, without the
+   records at least 90 days, `recordMinDays: 90`; the witness deletes no record, `recordsEvicted: false`, so the
+   records stay in the data directory after this step too): unset `WITNESS_PORT` (the gateway is no longer mounted; the demo runs as before, without the
    shared scheduler), restart; then remove the Caddy site. `/var/lib/proof-of-call-witness` is kept (archive it; never
    delete it as a fix).
 5. **The Router** (only with the prerequisites of "Before every Router restart" met: demo paid work and witness
@@ -1044,8 +1045,12 @@ below; that is stated by the toolkit's setup, not configured here.
 3. **No journal is restored and no session record is removed.** A purchase that had a session keeps its claim:
    after a restart, and after the mode is enabled again, a second attach or an execution for that purchase is
    refused (`409`). By the design, session records are kept at least 90 days after a session ends and are never
-   removed while one is open. The gateway publishes `recordDays: 90`, but published session records are not deleted by any
-   timer today (only temporary files are removed); retention enforcement is an open item. `/var/lib/proof-of-call-witness` is archived, never deleted as a fix.
+   removed while one is open; no maximum is promised. Session, execution and grant records are kept: the witness
+   deletes none of them (only temporary files are removed, and a bundle after 7 days), and its description says so
+   (`retention.recordMinDays: 90`, `retention.recordsEvicted: false`; `recordDays: 90` stays for older readers and
+   means the same minimum). What the data directory holds: execution records (ids, digests, states, times), their
+   bundles until evicted, session records (a grantee attach's also holds the grantee's address), and grant records,
+   which hold the **payer's and the grantee's addresses**. `/var/lib/proof-of-call-witness` is archived, never deleted as a fix.
 4. Going back from `1` to `restricted` is the same procedure with the list set (and the pause file removed at its
    end). The witness rollout's own rollback (`WITNESS_ENABLED=0` and its later steps) is separate;
    `WITNESS_ENABLED=0` alone does not switch this mode off, and each of its restarts and reloads follows the rule
@@ -1187,7 +1192,9 @@ A stage is never skipped. If the paid run is deferred, the mode ships switched o
    starts: the registration store (WS0, committed) never creates it, refuses to start without it, creates only
    `grants/` inside it, and syncs both directories at every start (it refuses to start if it cannot). The directory
    was provisioned in the witness rollout; check it is there and in the unit's `ReadWritePaths=`. After the start,
-   `grants/` exists inside it. It is kept like the other stores: archived, never deleted as a fix.
+   `grants/` exists inside it. It is kept like the other stores: archived, never deleted as a fix. Each record in
+   `grants/` holds the purchase's payer address and the grantee's address (with ids, digests and times); the witness
+   never deletes these records (`retention.recordsEvicted: false` in `GET /v1/witness`).
 5. Check (read-only): the journal shows no configuration refusal. `WITNESS_WORKER_EXECUTOR` is refused like
    `WITNESS_REQUESTER_EXECUTOR` — **the whole live service stops**, the public demo included: a value other than
    `0`, `restricted`, `1` (unset or empty is `0`) logs `live: witness: WITNESS_WORKER_EXECUTOR must be 0,

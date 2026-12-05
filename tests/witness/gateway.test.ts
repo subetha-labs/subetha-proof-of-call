@@ -321,6 +321,16 @@ describe("GET /v1/witness", () => {
     expect(body["admission"]).toBe("on");
     expect(Object.keys(body["disclosures"] as object).sort()).toEqual(["commonOperator", "permanentFailure", "plaintext", "requesterExecutor", "sessionOnce", "workerExecutor"]);
     expect((body["retention"] as Record<string, unknown>)["bundleDays"]).toBe(7);
+    // Witness design 4.7 (amended 2026-12-06): a minimum, no maximum; records are not evicted.
+    expect(body["retention"]).toEqual({ bundleDays: 7, bundleMaxBytes: 500 * 1024 * 1024, recordDays: 90, recordMinDays: 90, recordsEvicted: false, nonTerminalRecordsEvicted: false });
+  });
+  it("retention: a configured minimum is published as both `recordDays` and `recordMinDays`; `recordsEvicted` stays false", async () => {
+    const h = new Harness();
+    harnesses.push(h);
+    h.config = { retention: { bundleDays: 3, bundleMaxBytes: 1024, tombstoneDays: 120 } };
+    await h.started();
+    const body = h.gateway.describe().body as Record<string, unknown>;
+    expect(body["retention"]).toEqual({ bundleDays: 3, bundleMaxBytes: 1024, recordDays: 120, recordMinDays: 120, recordsEvicted: false, nonTerminalRecordsEvicted: false });
   });
 });
 

@@ -1128,9 +1128,12 @@ From B2 (reviews `specs/reviews/requester-executor-b2-review{1,2}.md`):
 Runbook after B2 (review `specs/reviews/requester-executor-runbook-b2-review1.md`: no MUST, four wording corrections,
 applied and not reviewed again):
 
-- **Open item, before F1 (O-4 / F-8):** the gateway publishes `recordDays: 90`, but nothing deletes published
-  session records (only temporary files are removed). Either add timed eviction of session records or change the
-  published statement. Owner: a small task after E1, reviewed like any other.
+- **Closed 2026-12-06 (was: open item before F1, O-4 / F-8):** the gateway published `recordDays: 90` while
+  nothing deletes session, execution or grant records. Owner decision: no upper bound; eviction of records is
+  not implemented. The description now also carries the minimum and the fact that records are not evicted;
+  requirements O-3 and RE-9, the witness design 4.7 and the runbook say that no maximum is promised and name the
+  addresses the records hold (review `specs/reviews/witness-retention-statement-review1.md`). Still unanswered:
+  whether the host logs' retention is to be stated in a document.
 - **Rollout risk recorded in the runbook:** a refused witness configuration (stage value, list entry,
   catalogue/list disagreement, relative pause path, byte cap) makes the whole live service exit with status 2,
   the demo included; an unreadable pause-file path counts as `pause`; an ordinary stop does not wait for sessions.

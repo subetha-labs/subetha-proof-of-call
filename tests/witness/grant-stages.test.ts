@@ -398,6 +398,8 @@ describe("GET /v1/witness at each stage: modes, the restriction contract, verifi
       expect(disclosures["requesterExecutor"]).toBe(requesterExecutorWitnessDisclosure());
       for (const [key, text] of Object.entries(DISCLOSURES)) expect(disclosures[key]).toBe(text);
       expect(body).toMatchObject({ version: "subetha-witness-v1", origin: ORIGIN, admission: "on", executorVersion: "fake-1", catalogue });
+      // Witness design 4.7 (amended 2026-12-06): the same retention members at every stage of this mode too.
+      expect(body["retention"]).toEqual({ bundleDays: 7, bundleMaxBytes: 500 * 1024 * 1024, recordDays: 90, recordMinDays: 90, recordsEvicted: false, nonTerminalRecordsEvicted: false });
 
       // The reader of the toolkit released before this increment reads every stage (named fields only), the JSON as
       // it goes on the wire, and keeps this mode's disclosure among the others.

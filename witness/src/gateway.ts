@@ -2602,7 +2602,17 @@ export class WitnessGateway {
           slotTtlMs: this.#config.slotTtlMs ?? 180_000,
           method: "GET",
         },
-        retention: { bundleDays: retention.bundleDays, bundleMaxBytes: retention.bundleMaxBytes, recordDays: retention.tombstoneDays, nonTerminalRecordsEvicted: false },
+        // Witness design 4.7 (amended 2026-12-06): `bundleDays` / `bundleMaxBytes` are enforced bounds (`evict`).
+        // Session, execution and grant records are kept AT LEAST `recordMinDays` and are not deleted by this code at
+        // all (`recordsEvicted: false`): no maximum is promised. `recordDays` (the same number) stays for older readers.
+        retention: {
+          bundleDays: retention.bundleDays,
+          bundleMaxBytes: retention.bundleMaxBytes,
+          recordDays: retention.tombstoneDays,
+          recordMinDays: retention.tombstoneDays,
+          recordsEvicted: false,
+          nonTerminalRecordsEvicted: false,
+        },
         modes: ["witness-executor", ...(offered && this.#stage === "on" ? ["requester-executor"] : []), ...(workerOffered && this.#workerStage === "on" ? ["worker-executor"] : [])],
         ...(restriction ? { modesRestricted: [...restrictedModes], restricted: { modes: [...restrictedModes], profiles: [...this.#restrictedProfiles], payers: [...this.#payers] } } : {}),
         verifierSessions: this.#sessionLimits(),
@@ -2806,7 +2816,8 @@ export class WitnessGateway {
   /**
    * Retention (4.7): a terminal record's bundle is evicted after `bundleDays`, or oldest first while the kept bundles
    * exceed `bundleMaxBytes`. The record stays as a tombstone (the replay latch outlives the bundle); records are not
-   * deleted by this code at all (so they outlive the stated minimum). Non-terminal records are never touched.
+   * deleted by this code at all (so they outlive the stated minimum `recordMinDays`, and the description says
+   * `recordsEvicted: false`). Non-terminal records are never touched. Session and grant records are not read here.
    */
   evict(): number {
     const { store } = this.#deps;

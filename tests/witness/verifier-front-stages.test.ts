@@ -337,6 +337,9 @@ describe("GET /v1/witness: modes, the restriction contract, the published limits
       expect(body).toMatchObject({ version: "subetha-witness-v1", origin: ORIGIN, admission: "on", executorVersion: "fake-1", catalogue });
       for (const key of ["limits", "retention", "routerRecipient"]) expect(Object.hasOwn(body, key)).toBe(true);
       for (const [key, text] of Object.entries(DISCLOSURES)) expect((body["disclosures"] as Record<string, string>)[key]).toBe(text);
+      // Witness design 4.7 (amended 2026-12-06): exactly these members at every stage. `recordDays` stays for older
+      // readers; records are kept at least `recordMinDays` and not deleted (`recordsEvicted: false`).
+      expect(body["retention"]).toEqual({ bundleDays: 7, bundleMaxBytes: 500 * 1024 * 1024, recordDays: 90, recordMinDays: 90, recordsEvicted: false, nonTerminalRecordsEvicted: false });
 
       // The reader of the toolkit released before this increment: named fields only, the JSON as it goes on the wire.
       const parsed = parseWitnessDescription(JSON.parse(JSON.stringify(body)) as unknown, ORIGIN);
