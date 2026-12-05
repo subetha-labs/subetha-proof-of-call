@@ -130,11 +130,11 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function makeService(brain: (task: TaskBody) => Brain, limits: Partial<WorkerLimits> = {}, sub = "main"): { service: WorkerService; store: TaskStore } {
+function makeService(brain: (task: TaskBody) => Brain, limits: Partial<WorkerLimits> = {}, sub = "main", now?: () => number): { service: WorkerService; store: TaskStore } {
   const store = new TaskStore(path.join(dir, sub));
   store.open();
   stores.push(store);
-  const service = new WorkerService({ store, signer, own, brainFor: brain, brainName: "test", limits: { ...DEFAULT_LIMITS, ...limits } });
+  const service = new WorkerService({ store, signer, own, brainFor: brain, brainName: "test", limits: { ...DEFAULT_LIMITS, ...limits }, ...(now === undefined ? {} : { now }) });
   services.push(service);
   return { service, store };
 }
@@ -443,8 +443,9 @@ describe("no deadlock while the child runs (DH-10, acceptance test 5)", () => {
     const plain = taskOf("d-wait-plain", ["eth-price"], 1);
     // (The sub-hire brain on a task without terms is the scripted brain: one call per API.)
     expect((await service.acceptTask({ hire: hireOf(plain, Date.now(), 5000), task: plain, taskSecret: secretOf("d-wait-plain") })).accepted).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(store.get("d-wait-plain")!.closing).toBe("supply_timeout");
+    // Closed by the 150 ms supply bound, well before the 4 s child wait a hire seq would get (the 3 s here only limits
+    // how long the test waits; it was 400 ms, which a loaded machine could miss).
+    expect(await until(() => store.get("d-wait-plain")!.closing, 3000)).toBe("supply_timeout");
   });
 
   it("a hire seq still times out at the child wait bound", async () => {
@@ -479,22 +480,39 @@ describe("restart with a pending hire (design 9 restart rule, unchanged)", () =>
   });
 
   it("after a restart the hire keeps its original wait bound (from its publication), not a fresh one", async () => {
-    const limits = { supplyTimeoutMs: 50, taskWallMs: 50, childWaitMs: 900 };
+    // The restarted services read the bound on their own (injected) clock, so no assertion here depends on how quickly
+    // this machine fires a timer, signs and writes the store: the wait is long, and each restart's clock is placed
+    // before or after the persisted bound.
+    // A restart schedules min(bound, task.deadlineAtMs), both ending `supply_timeout`. The wall deadline is placed far
+    // out (hire expiry 10 min + taskWallMs 10 min), so only the child wait bound can end the task in this test: a wrong
+    // fresh wait from the late restart would end at min(atMs + 60_001 + 60_000, deadline) = atMs + 120_001, i.e. 60 s
+    // after that restart, not inside the 10 s window below.
+    const limits = { supplyTimeoutMs: 50, taskWallMs: 10 * 60_000, childWaitMs: 60_000 };
     const first = makeService(() => subHireBrain(), limits);
     const task = taskOf("d-restart-bound", ["eth-price"], 1);
-    await acceptDelegated(first.service, task, rootTerms(task), hireOf(task, Date.now(), 2000));
+    await acceptDelegated(first.service, task, rootTerms(task), hireOf(task, Date.now(), 10 * 60_000));
     await pendingHire(first.service, "d-restart-bound");
     const atMs = first.store.get("d-restart-bound")!.requests[0]!.atMs;
+    expect(first.store.get("d-restart-bound")!.deadlineAtMs).toBeGreaterThan(atMs + 60_001 + 60_000);
     first.service.stop();
     first.store.close();
-    while (Date.now() < atMs + 400) await new Promise((resolve) => setTimeout(resolve, 20));
-    const second = makeService(() => subHireBrain(), limits);
-    await second.service.start();
-    // A fresh wait would end at about now + 900 (> atMs + 1300); the persisted one ends at atMs + 900.
-    await until(() => second.store.get("d-restart-bound")?.result, 3000);
-    expect(Date.now()).toBeLessThan(atMs + 1300);
-    expect(Date.now()).toBeGreaterThanOrEqual(atMs + 900);
-    expect(resultOf(second.service, "d-restart-bound").answer).toBe(RESTART_ANSWER);
+
+    // Restarted 400 ms after the publication: the persisted bound (atMs + 60 s) has not passed, nothing ends.
+    const early = makeService(() => subHireBrain(), limits, "main", () => atMs + 400);
+    await early.service.start();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(early.store.get("d-restart-bound")?.result).toBeUndefined();
+    expect(early.store.get("d-restart-bound")?.closing).toBeUndefined();
+    early.service.stop();
+    early.store.close();
+
+    // Restarted 1 ms after the persisted bound: it ends at once. A fresh wait from this restart would end 60 s later,
+    // long after the wait below (which only bounds how long the test waits for a timer of 0 ms).
+    const late = makeService(() => subHireBrain(), limits, "main", () => atMs + 60_001);
+    await late.service.start();
+    await until(() => late.store.get("d-restart-bound")?.result, 10_000);
+    expect(late.store.get("d-restart-bound")?.closing).toBe("supply_timeout");
+    expect(resultOf(late.service, "d-restart-bound").answer).toBe(RESTART_ANSWER);
   });
 });
 

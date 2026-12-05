@@ -1131,9 +1131,17 @@ describe("resume rows this transport decides (design 5.5)", () => {
     expect(await waitFor(() => starts("executor-session").length === 1)).toBe(true);
     const identity = session(prepared.dir)!.supervisor!;
     expect(session(prepared.dir)?.state).toBe("gate_opened");
+    // The binary is frozen first, so it stays alive (with its token) until the recovery check stops it. Without this
+    // it ends by itself (exit 7) when the dying requester closes the forwarder, racing that check's first `ps`
+    // listing: a node process in the middle of its own exit is listed with state "Ss" and command "(node)" (no
+    // token), which the check rightly answers `ambiguous` -> `cleanup_unconfirmed`.
+    const binary = (await listProcesses()).filter((entry) => entry.pgid === identity.pgid && entry.pid !== identity.pgid && entry.command.includes(identity.token));
+    expect(binary).toHaveLength(1);
+    process.kill(binary[0]!.pid, "SIGSTOP");
     process.kill(identity.pgid, "SIGKILL");
     // The dying requester's own start ends failed; what matters is the next one.
     expect(await pending).toEqual({ outcome: "refused", reason: "executor_session_failed" });
+    // A stopped process cannot end by itself: it is gone because the recovery check killed it.
     expect(await bearers(identity.token)).toBe(0);
     expect(runDirs(prepared.dir)).toEqual([]);
     expect(await resumeSession(world.home, 1, transportFor())).toEqual({ ended: "executor_session_failed" });

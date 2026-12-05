@@ -1255,3 +1255,20 @@ From C3 (reviews `specs/reviews/requester-executor-c3-review{1,2,3}.md`):
 - **Old transport:** `session_exists` is terminal before any further request, also after a restart.
 - **Not shown by C2:** real process kills; a real Router's late attestation; the Router's actual attest deadline
   governs, not `returnBundleBy + 60 s`.
+
+### Test stabilisation, third round (reviews `specs/reviews/flaky-tests-review{4,5}.md`)
+
+Three intermittent tests diagnosed and fixed in test code only: the C1 test "a live process of a recorded run is
+stopped…" (the fake binary exited by itself and could be listed mid-exit without its token; the test now stops
+the binary first, so the recovery check really kills a live member), the gateway double's keep-alive timeout
+(a starved event loop sent the next request on a closing socket), and a wall-clock bound in
+`tests/worker-service/delegated-service.test.ts` (now the injected clock; the wall deadline moved out so a
+wrongly granted fresh wait fails the test).
+
+**Open production items found by the diagnosis (fail safe; not changed):**
+- `confirmGroupGone` answers `ambiguous` for a process listed in the middle of exiting, which blocks the home
+  (`cleanup_unconfirmed`) without need. Review's opinion: a bounded second listing is sound if every identity
+  check is kept, no unidentified member is signalled, and cleanup stays refused while ambiguity persists.
+- A reserve request on a stale keep-alive socket fails as `witness_unreachable` and the call is refused without
+  need. A retry is NOT safe today: the slot endpoint answers `no_capacity` for an outstanding reservation
+  instead of returning it. Replay semantics on the witness come first.
