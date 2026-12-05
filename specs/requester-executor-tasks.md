@@ -524,6 +524,25 @@ existing-record check, never on retrieval; [F-8] the published limits equal the 
 description is exactly design 7's schema at each stage, also a restricted profile at mode `0`; [O-2] flag off during
 a session: it finishes, new attaches refused, views served, claims kept across restart and re-enable; [F-6] idle,
 deadline, the over-cap chunk not forwarded, forwarding within 100 ms and full close within 1 s measured.
+**Added after B4's review (2026-12-05), binding:** [O-2] needs a **runtime** admission stop, because the env switch
+is read at start and a restart interrupts attached sessions. B2 provides an operator trigger that needs no restart
+(a signal or a flag file re-read per admission; the writer chooses and documents it, with the list formats of the
+two list variables, in the header of `witness/src/main.ts`): after it, new sessions are refused with
+`mode_unavailable`, state reads and already-admitted streams (including an attach in progress) continue, and the
+number of attached sessions is observable so an operator can verify zero before a restart. RT-26 covers it.
+**Fixed after B4's second review:** the trigger is a **pause file** (path from env `WITNESS_SESSION_PAUSE_FILE`,
+checked at every admission; it therefore survives restarts and is lifted only by removing the file), so an
+intermediate restart cannot re-open admission. While paused, `GET /v1/witness` does not offer the mode (published
+as at stage off, so new toolkits do not buy for it). The gateway exposes a **drain-complete** condition on the
+loopback listener only: paused AND zero admissions in progress (from the first byte of an accepted upgrade request,
+i.e. before a session record or capacity slot exists, through authentication and dial) AND zero active sessions.
+**Two steps (after B4's third pass):** the file's content selects the step. `withdraw`: the description stops
+offering the mode, but sessions of purchases already made are still admitted. `pause` (also any other or empty
+content, fail closed): as `withdraw`, and new sessions are refused. An operator withdraws, waits out the session
+deadlines of purchases already made, then pauses. Callers that never read the description are not covered by
+`withdraw`; the runbook says so.
+Tests: withdraw then attach succeeds; pause during authentication and during dial (the admitted attach completes; drain-complete is false until
+it ends); pause surviving a restart; resume by removing the file.
 Assume: A1; B1 merged. Tests: RT-5, RT-13 (witness part: the 0.1.2 description parser still reads it), RT-26,
 RT-28 server side with its table **copied from design 7's matrix**. Focused: `npx vitest run tests/witness`.
 
