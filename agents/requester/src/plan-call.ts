@@ -1,13 +1,15 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
-import { closeSync, copyFileSync, chmodSync, existsSync, openSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, chmodSync } from "node:fs";
 import path from "node:path";
 
-import { deriveOrderId, HANDOFF_VERSION, parseMandate, type HandoffPackage, type Mandate, type TlsMode, type Trust } from "../../../packages/protocol/src/index.js";
-import { privateDir, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
+import { canonicalFinalOrder, deriveOrderId, MAX_FINAL_ORDER_BYTES, MIN_SESSION_MS, parseMandate, witnessRequestId, type Mandate, type TlsMode, type Trust } from "../../../packages/protocol/src/index.js";
+import { fsHooks, privateDir, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { testPausePoint } from "../../../packages/runtime/src/test-pause.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { checkQuote, expiryRefusal, precheck, profileOf, type IntentFacts } from "./policy.js";
 import type { Handover, PrivateQuote, RouterPort } from "./router.js";
+import { EXECUTION_RECORD_VERSION, LocalHandoffTransport, localHandoffFile, readExecution, readLocalHandoff, updateExecution, writeExecution, type RequesterTransport } from "./transport-local.js";
 
 /** What the requester tells the human before it signs anything (requirements FR-D9). */
 export const DISCLOSURES: readonly string[] = Object.freeze([
@@ -33,11 +35,16 @@ export interface CallRecord {
   readonly tls: { readonly mode: TlsMode; readonly trust: Trust };
   readonly amounts: { readonly total: string; readonly upstream: string; readonly routerFee: string; readonly asset: string; readonly network: string };
   readonly deadlines?: { readonly credentialExpiresAt: number; readonly sessionBy: number; readonly returnBundleBy: number };
+  /** sha256 of the canonical final-order bytes (design 4.4); set when the final order is published. */
+  readonly finalOrderSha256?: string;
+  readonly execution?: { readonly transport: "local" | "witness"; readonly idempotencyKey: string; readonly witnessOrigin?: string };
 }
 
 export interface PlanCallDeps {
   readonly router: RouterPort;
   readonly lab: Lab;
+  /** Design 6.1. Default: the local hand-off to a worker on this machine (`options.handoffDir`). */
+  readonly transport?: RequesterTransport;
   readonly now?: () => number;
   readonly randomBytes?: (size: number) => Uint8Array;
   readonly log?: (line: string) => void;
@@ -46,15 +53,27 @@ export interface PlanCallDeps {
 export interface PlanCallOptions {
   /** The requester's private home (0700): mandate.json, ledger.jsonl, calls/. */
   readonly home: string;
-  /** The directory shared with the worker. */
+  /** The directory shared with the worker (local transport). */
   readonly handoffDir: string;
   readonly target: { readonly method: string; readonly host: string; readonly path: string };
   readonly trust: Trust;
+  /** The hire orchestrator's persisted `planning.callNumber` (design 6.2): asserted under the plan lock before any reservation. */
+  readonly expectCallNumber?: number;
+  /**
+   * Delegated mode only (specs/delegated-d.md DB-2, DB-5): the budget-tree check of this quoted call against every
+   * ancestor and its fsynced `tree_reserved` line, in one synchronous call. It runs after the node's own `checkQuote`
+   * and immediately before the per-home `call_reserved` (order: tree_reserved → call_reserved → sign). A refusal
+   * ends the call before anything is reserved or signed; a throw (the journal could not be written or is corrupt)
+   * propagates and nothing is signed. Absent: the default path, unchanged.
+   */
+  readonly treeReserve?: (call: { readonly callNumber: number; readonly orderId: string; readonly intentSha256: string; readonly quoteId: string; readonly paymentId: string; readonly total: string }) => { readonly ok: true } | { readonly ok: false; readonly reason: string };
 }
 
+export type PlanCallStage = "mandate" | "lock" | "internal" | "policy" | "capacity" | "keygen" | "quote" | "sign" | "purchase" | "finalize" | "execution";
+
 export type PlanCallResult =
-  | { readonly ok: true; readonly callNumber: number; readonly paymentId: string; readonly handoffCallDir: string; readonly call: CallRecord }
-  | { readonly ok: false; readonly stage: "mandate" | "lock" | "policy" | "keygen" | "quote" | "sign" | "purchase" | "finalize"; readonly reason: string; readonly signed: boolean; readonly callNumber?: number; readonly paymentId?: string };
+  | { readonly ok: true; readonly callNumber: number; readonly paymentId: string; readonly handoffCallDir: string; readonly call: CallRecord; readonly execution: "started" | "exists" | "unknown" }
+  | { readonly ok: false; readonly stage: PlanCallStage; readonly reason: string; readonly signed: boolean; readonly callNumber?: number; readonly paymentId?: string };
 
 const ATTEST_MARGIN_MS = 60_000;
 
@@ -71,30 +90,21 @@ export function callDirOf(home: string, callNumber: number): string {
   return path.join(home, "calls", String(callNumber));
 }
 
-/**
- * Steps 1–5 of one API call (design section 6): keygen, intent, quote, mandate check, ledger reservation, signing the
- * inbound payment, purchase, final order, hand-off package. Nothing is retried. After the ledger reservation exists
- * the amount stays spent on every path.
- */
-export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Promise<PlanCallResult> {
-  const now = deps.now ?? Date.now;
-  const log = deps.log ?? (() => undefined);
-  const random = deps.randomBytes ?? ((size: number) => nodeRandomBytes(size));
-  const ledgerFile = path.join(options.home, "ledger.jsonl");
+export function transportOf(deps: { readonly transport?: RequesterTransport }, options: { readonly home: string; readonly handoffDir: string }): RequesterTransport {
+  return deps.transport ?? new LocalHandoffTransport({ home: options.home, handoffDir: options.handoffDir });
+}
 
-  const mandate = loadMandate(options.home);
-  if (mandate === undefined) return { ok: false, stage: "mandate", reason: "mandate_missing_or_invalid", signed: false };
-
-  // One planner at a time: reserve -> sign must not race another call on the same budget.
-  privateDir(options.home);
-  const lockFile = path.join(options.home, "plan.lock");
+/** Takes the planner lock (exclusive creation; never taken over automatically). */
+function takePlanLock(home: string): (() => void) | undefined {
+  privateDir(home);
+  const lockFile = path.join(home, "plan.lock");
   let lockFd: number;
   try {
     lockFd = openSync(lockFile, "wx", 0o600);
   } catch {
-    return { ok: false, stage: "lock", reason: "another_call_is_being_planned", signed: false };
+    return undefined;
   }
-  const unlock = (): void => {
+  return (): void => {
     closeSync(lockFd);
     try {
       unlinkSync(lockFile);
@@ -102,6 +112,26 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       // The lock file is only an in-use marker; a failed removal is reported by the next run.
     }
   };
+}
+
+/**
+ * Steps 1–8 of one API call (design section 6, witness design 6.1): keygen, intent, capacity, quote, mandate check,
+ * ledger reservation, signing the inbound payment, purchase, final order, execution start. Nothing is retried. After
+ * the ledger reservation exists the amount stays spent on every path, and the purchase is never repeated.
+ */
+export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Promise<PlanCallResult> {
+  const now = deps.now ?? Date.now;
+  const log = deps.log ?? (() => undefined);
+  const random = deps.randomBytes ?? ((size: number) => nodeRandomBytes(size));
+  const transport = transportOf(deps, options);
+  const ledgerFile = path.join(options.home, "ledger.jsonl");
+
+  const mandate = loadMandate(options.home);
+  if (mandate === undefined) return { ok: false, stage: "mandate", reason: "mandate_missing_or_invalid", signed: false };
+
+  // One planner at a time: reserve -> sign must not race another call on the same budget.
+  const unlock = takePlanLock(options.home);
+  if (unlock === undefined) return { ok: false, stage: "lock", reason: "another_call_is_being_planned", signed: false };
 
   try {
     // 0. Checks that need no I/O at all: expiry, the API allowlist, exhausted count or total.
@@ -114,6 +144,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     }
     const api = pre.api;
     const callNumber = before.calls + 1;
+    if (options.expectCallNumber !== undefined && options.expectCallNumber !== callNumber) return { ok: false, stage: "internal", reason: "call_number_mismatch", signed: false };
     const callDir = privateDir(callDirOf(options.home, callNumber));
     const keys = path.join(callDir, "keys");
     const discard = (): void => rmSync(callDir, { recursive: true, force: true });
@@ -133,10 +164,20 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     const intentBytes = deps.router.envelopeBytes(order, api.upstream, { network: mandate.inbound.network, asset: mandate.inbound.asset, maxTotal: mandate.perCallMaxTotal });
     const intentSha256 = sha256Hex(intentBytes);
     writePrivate(path.join(callDir, "intent.json"), intentBytes);
-    const requestId = `dlg-${mandate.taskId}-${callNumber}-${Buffer.from(random(4)).toString("hex")}`;
+    // The witness principal is shared (C6) and the Router keys quotes by principal and request id: 128 random bits.
+    const requestId = transport.kind === "witness" ? witnessRequestId(mandate.taskId, callNumber, random(16)) : `dlg-${mandate.taskId}-${callNumber}-${Buffer.from(random(4)).toString("hex")}`;
+    const profileId = profileOf(mandate, api);
+
+    // 2a. Executor capacity before buying (design 4.5). Nothing has been quoted or signed.
+    const capacity = await transport.reserve({ profileId, requestId });
+    if (!capacity.ok) {
+      discard();
+      appendLedger(ledgerFile, { type: "call_refused", reason: `execution_capacity:${capacity.reason}`, host: api.host, path: api.path }, now);
+      return { ok: false, stage: "capacity", reason: `execution_capacity:${capacity.reason}`, signed: false };
+    }
 
     // 3. Quote. The Router reads the upstream price without paying.
-    const quoted = await deps.router.privateQuote({ profileId: profileOf(mandate, api), requestId, intentB64: intentBytes.toString("base64") });
+    const quoted = await deps.router.privateQuote({ profileId, requestId, intentB64: intentBytes.toString("base64") });
     if (!quoted.ok) {
       discard();
       appendLedger(ledgerFile, { type: "call_refused", reason: `quote_failed:${quoted.error}`, host: api.host, path: api.path }, now);
@@ -159,6 +200,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     const { ownerKey, ...subject } = quote;
     writePrivateJson(path.join(callDir, "quote.json"), subject);
     writePrivateJson(path.join(callDir, "owner.json"), { ownerKey });
+    if (capacity.slotId !== undefined) writePrivateJson(path.join(callDir, "slot.json"), { slotId: capacity.slotId });
     const call: CallRecord = {
       version: "subetha-call-v1",
       taskId: mandate.taskId,
@@ -175,8 +217,21 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     };
     writePrivateJson(path.join(callDir, "call.json"), call);
 
+    // 4a. Delegated mode: every ancestor's budget, checked and journaled in one synchronous step (DB-2).
+    if (options.treeReserve !== undefined) {
+      const tree = options.treeReserve({ callNumber, orderId, intentSha256, quoteId: quote.quoteId, paymentId: quote.paymentId, total: decision.total });
+      if (!tree.ok) {
+        discard();
+        appendLedger(ledgerFile, { type: "call_refused", reason: tree.reason, host: api.host, path: api.path }, now);
+        log(`requester: refused before any payment: ${tree.reason}`);
+        return { ok: false, stage: "policy", reason: tree.reason, signed: false };
+      }
+      testPausePoint("after_tree_reserved");
+    }
+
     // 5. Reserve in the ledger (durable) BEFORE signing. From here on the amount is spent.
     appendLedger(ledgerFile, { type: "call_reserved", callNumber, orderId, intentSha256, quoteId: quote.quoteId, paymentId: quote.paymentId, total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee }, now);
+    testPausePoint("after_call_reserved");
 
     // 6. Sign the inbound payment with the funding key (environment only) and purchase. No retry on any outcome.
     // The deadlines are read again here, as the last thing before the signer: time passed since the policy check
@@ -195,6 +250,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       return { ok: false, stage: "sign", reason: "inbound_payment_not_signed", signed: false, callNumber, paymentId: quote.paymentId };
     }
     appendLedger(ledgerFile, { type: "call_signed", callNumber }, now);
+    testPausePoint("after_call_signed");
 
     let handover: Handover;
     try {
@@ -210,37 +266,173 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "response_lost" }, now);
       return { ok: false, stage: "purchase", reason: "purchase_response_lost", signed: true, callNumber, paymentId: quote.paymentId };
     }
-    appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "awaiting_session" }, now);
 
-    // 7. The requester builds the final order itself; the worker never sees the intent tooling or the release.
-    const headerFile = path.join(callDir, "payment_header.json");
-    const orderFinal = path.join(callDir, "order_final.json");
-    writePrivate(headerFile, JSON.stringify(handover.headerFile));
-    writePrivate(path.join(callDir, "release.json"), Buffer.from(handover.releaseB64, "base64"));
-    const finalize = await deps.lab.run(["payer-finalize-order", "--intent", path.join(callDir, "intent.json"), "--payment-header-file", headerFile, "--out", orderFinal], 60_000, path.join(callDir, "lab-finalize.log"));
-    if (finalize.code !== 0 || !existsSync(orderFinal)) {
-      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "finalize_failed" }, now);
-      return { ok: false, stage: "finalize", reason: "payer_finalize_order_failed", signed: true, callNumber, paymentId: handover.paymentId };
-    }
-    chmodSync(orderFinal, 0o600);
+    testPausePoint("after_purchase_returned");
 
-    // 8. Hand-off package: the final order (with the bearer header), the Verifier address and the deadlines. Nothing else.
+    // 6a. Hand-over artifacts first (each fsynced), and only then the ledger line (design 6.1 write order): the
+    // Router returns the header and the Verifier address once (C8), so a resume must find them on disk.
     const policy = isRecord(quote.private["policy"]) ? quote.private["policy"] : {};
     const attestWindow = typeof policy["attestTimeoutMs"] === "number" && policy["attestTimeoutMs"] > ATTEST_MARGIN_MS ? policy["attestTimeoutMs"] - ATTEST_MARGIN_MS : 0;
     const deadlines = { credentialExpiresAt: handover.deadlines.credentialExpiresAt, sessionBy: handover.deadlines.sessionBy, returnBundleBy: handover.deadlines.sessionBy + attestWindow };
-    const handoffCallDir = privateDir(path.join(options.handoffDir, `call-${callNumber}`));
-    const pkg: HandoffPackage = { version: HANDOFF_VERSION, taskId: mandate.taskId, callNumber, api: call.api, tls: call.tls, verifier: { address: handover.verifier.address }, finalOrderFile: "order_final.json", deadlines };
-    copyFileSync(orderFinal, path.join(handoffCallDir, "order_final.json"));
-    chmodSync(path.join(handoffCallDir, "order_final.json"), 0o600);
-    writePrivateJson(path.join(handoffCallDir, "handoff.json"), pkg);
+    writePrivate(path.join(callDir, "payment_header.json"), JSON.stringify(handover.headerFile));
+    writePrivate(path.join(callDir, "release.json"), Buffer.from(handover.releaseB64, "base64"));
+    writePrivateJson(localHandoffFile(callDir), { verifierAddress: handover.verifier.address, deadlines });
     const withDeadlines: CallRecord = { ...call, paymentId: handover.paymentId, deadlines };
     writePrivateJson(path.join(callDir, "call.json"), withDeadlines);
-    appendLedger(ledgerFile, { type: "call_handed_over", callNumber }, now);
-    log(`requester: call ${callNumber} handed over (paymentId=${handover.paymentId}, sessionBy=${new Date(deadlines.sessionBy).toISOString()})`);
-    return { ok: true, callNumber, paymentId: handover.paymentId, handoffCallDir, call: withDeadlines };
+    appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "awaiting_session" }, now);
+    testPausePoint("after_purchase");
+
+    // 7. The requester builds the final order itself and publishes it atomically.
+    const finalized = await finalizeOrder(deps.lab, callDir, withDeadlines);
+    if (!finalized.ok) {
+      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "finalize_failed", reason: finalized.reason }, now);
+      return { ok: false, stage: "finalize", reason: finalized.reason, signed: true, callNumber, paymentId: handover.paymentId };
+    }
+
+    // 8. Start the execution through the transport.
+    return await startExecution({ transport, now, random, log, ledgerFile }, options, callDir, finalized.call, ownerKey, finalized.bytes, capacity.slotId);
   } finally {
     unlock();
   }
+}
+
+/**
+ * Finalize through a staging file and publish atomically (design 6.1): the lab writes `order_final.staging.json`
+ * (removed first: the lab refuses to overwrite); R checks the exit code, parses the output strictly, checks order id
+ * and target against its own call, computes the canonical bytes and `finalOrderSha256` (4.4), renames the staging file
+ * to `order_final.json` (fsync file and directory), then records the digest in `call.json`.
+ */
+export async function finalizeOrder(lab: Lab, callDir: string, call: CallRecord): Promise<{ ok: true; call: CallRecord; bytes: Buffer } | { ok: false; reason: string }> {
+  const staging = path.join(callDir, "order_final.staging.json");
+  const orderFinal = path.join(callDir, "order_final.json");
+  rmSync(staging, { force: true });
+  const finalize = await lab.run(["payer-finalize-order", "--intent", path.join(callDir, "intent.json"), "--payment-header-file", path.join(callDir, "payment_header.json"), "--out", staging], 60_000, path.join(callDir, "lab-finalize.log"));
+  if (finalize.code !== 0 || !existsSync(staging)) {
+    rmSync(staging, { force: true });
+    return { ok: false, reason: "payer_finalize_order_failed" };
+  }
+  const checked = checkedFinalOrder(staging, call);
+  if (!checked.ok) {
+    rmSync(staging, { force: true });
+    return checked;
+  }
+  chmodSync(staging, 0o600);
+  const fd = openSync(staging, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(staging, orderFinal);
+  fsHooks.fsyncDir(callDir);
+  const updated: CallRecord = { ...call, finalOrderSha256: checked.sha256 };
+  writePrivateJson(path.join(callDir, "call.json"), updated);
+  return { ok: true, call: updated, bytes: checked.bytes };
+}
+
+/** The lab's output, parsed strictly and checked against R's own call record. */
+function checkedFinalOrder(file: string, call: CallRecord): { ok: true; bytes: Buffer; sha256: string } | { ok: false; reason: string } {
+  const raw = readBounded(file, MAX_FINAL_ORDER_BYTES + 1);
+  if (raw === undefined) return { ok: false, reason: "final_order_unreadable" };
+  const canonical = canonicalFinalOrder(raw, "lab");
+  if (!canonical.ok) return { ok: false, reason: canonical.reason };
+  const order = canonical.value.order;
+  if (order.order_id !== call.orderId || order.target.host !== call.api.host || order.target.path !== call.api.path || order.target.port !== 443) return { ok: false, reason: "final_order_mismatch" };
+  return { ok: true, bytes: canonical.value.bytes, sha256: canonical.value.sha256 };
+}
+
+/**
+ * The published final order of a call (`order_final.json`, never the staging file), re-checked. If the digest is
+ * missing from `call.json` (a crash between the rename and the record update) it is written now; a different digest
+ * is refused.
+ */
+export function publishedFinalOrder(callDir: string, call: CallRecord): { ok: true; call: CallRecord; bytes: Buffer } | { ok: false; reason: string } {
+  const orderFinal = path.join(callDir, "order_final.json");
+  if (!existsSync(orderFinal)) return { ok: false, reason: "final_order_missing" };
+  const checked = checkedFinalOrder(orderFinal, call);
+  if (!checked.ok) return checked;
+  if (call.finalOrderSha256 !== undefined && call.finalOrderSha256 !== checked.sha256) return { ok: false, reason: "final_order_digest_mismatch" };
+  if (call.finalOrderSha256 === undefined) {
+    const updated: CallRecord = { ...call, finalOrderSha256: checked.sha256 };
+    writePrivateJson(path.join(callDir, "call.json"), updated);
+    return { ok: true, call: updated, bytes: checked.bytes };
+  }
+  return { ok: true, call, bytes: checked.bytes };
+}
+
+interface ExecutionDeps {
+  readonly transport: RequesterTransport;
+  readonly now: () => number;
+  readonly random: (size: number) => Uint8Array;
+  readonly log: (line: string) => void;
+  readonly ledgerFile: string;
+}
+
+/**
+ * Builds and persists the execution request (`execution.json`, idempotency key chosen once) BEFORE anything is sent,
+ * then starts (or re-finds) the one execution of this purchase. The witness transport records `call_execution`
+ * ledger events (`requested` before sending, the outcome after); the local transport keeps `call_handed_over`.
+ */
+async function startExecution(deps: ExecutionDeps, options: { readonly home: string; readonly handoffDir: string }, callDir: string, callIn: CallRecord, ownerKey: string, finalOrder: Buffer, slotIdIn?: string): Promise<PlanCallResult> {
+  const { transport, now, ledgerFile } = deps;
+  let call = callIn;
+  let record = readExecution(callDir);
+  if (record === undefined) {
+    const idempotencyKey = Buffer.from(deps.random(16)).toString("hex");
+    record = {
+      version: EXECUTION_RECORD_VERSION,
+      transport: transport.kind,
+      ...(transport.witnessOrigin === undefined ? {} : { witnessOrigin: transport.witnessOrigin }),
+      idempotencyKey,
+      ...(slotIdIn === undefined ? {} : { slotId: slotIdIn }),
+      lastState: "requested",
+      updatedAt: new Date(now()).toISOString(),
+    };
+    call = { ...call, execution: { transport: transport.kind, idempotencyKey, ...(transport.witnessOrigin === undefined ? {} : { witnessOrigin: transport.witnessOrigin }) } };
+    writePrivateJson(path.join(callDir, "call.json"), call);
+    writeExecution(callDir, record);
+  } else {
+    // Found on resume: whatever happened before, the transport must read before it may send (6.1 row 5).
+    if (record.recovered !== true) record = updateExecution(callDir, { recovered: true }, now);
+    if (call.execution === undefined || call.execution.idempotencyKey !== record.idempotencyKey) {
+      call = { ...call, execution: { transport: record.transport, idempotencyKey: record.idempotencyKey, ...(record.witnessOrigin === undefined ? {} : { witnessOrigin: record.witnessOrigin }) } };
+      writePrivateJson(path.join(callDir, "call.json"), call);
+    }
+  }
+  if (record.transport !== transport.kind || (transport.kind === "witness" && record.witnessOrigin !== transport.witnessOrigin)) {
+    return { ok: false, stage: "execution", reason: "execution_transport_mismatch", signed: true, callNumber: call.callNumber, paymentId: call.paymentId };
+  }
+  const witness = transport.kind === "witness";
+  if (witness) appendLedger(ledgerFile, { type: "call_execution", callNumber: call.callNumber, outcome: "requested", idempotencyKey: record.idempotencyKey }, now);
+  const local = readLocalHandoff(callDir);
+  let started;
+  try {
+    started = await transport.start(call, { ownerKey, finalOrder, idempotencyKey: record.idempotencyKey, ...(record.slotId === undefined ? {} : { slotId: record.slotId }), ...(local === undefined ? {} : { local }) });
+  } catch {
+    // The transports never throw on ambiguity; anything thrown anyway is treated as ambiguous (GET later, never re-bought).
+    started = { outcome: "unknown" as const };
+  }
+  if (witness) {
+    appendLedger(ledgerFile, { type: "call_execution", callNumber: call.callNumber, outcome: started.outcome, idempotencyKey: record.idempotencyKey, ...(started.outcome === "refused" ? { reason: started.reason } : {}) }, now);
+  } else {
+    updateExecution(callDir, { lastState: started.outcome }, now);
+  }
+  if (started.outcome === "refused") {
+    deps.log(`requester: call ${call.callNumber} execution refused: ${started.reason}`);
+    return { ok: false, stage: "execution", reason: `execution_refused:${started.reason}`, signed: true, callNumber: call.callNumber, paymentId: call.paymentId };
+  }
+  const handoffCallDir = transport instanceof LocalHandoffTransport ? transport.handoffCallDir(call.callNumber) : path.join(options.handoffDir, `call-${call.callNumber}`);
+  if (!witness) {
+    appendLedger(ledgerFile, { type: "call_handed_over", callNumber: call.callNumber }, now);
+    log(deps, `requester: call ${call.callNumber} handed over (paymentId=${call.paymentId}, sessionBy=${call.deadlines === undefined ? "?" : new Date(call.deadlines.sessionBy).toISOString()})`);
+  } else {
+    log(deps, `requester: call ${call.callNumber} execution ${started.outcome} (paymentId=${call.paymentId})`);
+  }
+  return { ok: true, callNumber: call.callNumber, paymentId: call.paymentId, handoffCallDir, call, execution: started.outcome };
+}
+
+function log(deps: { readonly log: (line: string) => void }, line: string): void {
+  deps.log(line);
 }
 
 /** Reads the requester's record of a call (used by `verify`). */
@@ -251,4 +443,108 @@ export function loadCall(home: string, callNumber: number): { call: CallRecord; 
   if (!isRecord(call) || call["version"] !== "subetha-call-v1" || !isRecord(owner) || typeof owner["ownerKey"] !== "string") return undefined;
   if (!existsSync(path.join(dir, "intent.json")) || sha256Hex(readFileSync(path.join(dir, "intent.json"))) !== call["intentSha256"]) return undefined;
   return { call: call as unknown as CallRecord, ownerKey: owner["ownerKey"], dir };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Resume (design 6.1 table). The purchase is never repeated in any state.
+// ---------------------------------------------------------------------------------------------------------------
+
+export type ResumeOutcome =
+  /** `call_verdict` present: nothing to do. */
+  | { readonly action: "decided" }
+  /** The call ended without an execution; `unverified` means the caller records a not-verified verdict with that reason. */
+  | { readonly action: "ended"; readonly reason: string; readonly recordVerdict: boolean }
+  /** An execution was started or re-found (or is ambiguous); the caller verifies next. */
+  | { readonly action: "verify"; readonly execution: "started" | "exists" | "unknown" }
+  /** The execution was refused; the caller verifies (which records a not-verified verdict). */
+  | { readonly action: "verify"; readonly execution: "refused"; readonly reason: string }
+  | { readonly action: "error"; readonly reason: string };
+
+export interface ResumeDeps {
+  readonly router: RouterPort;
+  readonly lab: Lab;
+  readonly transport?: RequesterTransport;
+  readonly now?: () => number;
+  readonly randomBytes?: (size: number) => Uint8Array;
+  readonly log?: (line: string) => void;
+}
+
+/**
+ * Resumes one call after a crash, from the ledger and the files only (design 6.1 resume table). Runs under the plan
+ * lock. Rows: reservation only → `not_signed (interrupted)`; signed without outcome → read the status and record
+ * `uncertain`; confirmed but not finalized → finalize again locally (deterministic, no network); finalized without an
+ * execution request → start it if the session deadline is still ahead; execution request present → GET, then POST the
+ * same request on an authoritative `execution_not_found`; verdict present → nothing.
+ */
+export async function resumeCall(deps: ResumeDeps, options: { readonly home: string; readonly handoffDir: string; readonly callNumber: number }): Promise<ResumeOutcome> {
+  const now = deps.now ?? Date.now;
+  const random = deps.randomBytes ?? ((size: number) => nodeRandomBytes(size));
+  const logLine = deps.log ?? (() => undefined);
+  const transport = transportOf(deps, options);
+  const ledgerFile = path.join(options.home, "ledger.jsonl");
+  const unlock = takePlanLock(options.home);
+  if (unlock === undefined) return { action: "error", reason: "another_call_is_being_planned" };
+  try {
+    const lines = readLedger(ledgerFile).filter((line) => "callNumber" in line && line.callNumber === options.callNumber);
+    if (lines.some((line) => line.type === "call_verdict")) return { action: "decided" };
+    if (!lines.some((line) => line.type === "call_reserved")) return { action: "error", reason: "call_not_reserved" };
+    const purchases = lines.filter((line): line is Extract<typeof line, { type: "call_purchase" }> => line.type === "call_purchase");
+    const signed = lines.some((line) => line.type === "call_signed");
+
+    if (!signed) {
+      if (purchases.length === 0) appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: "not_signed", reason: "interrupted" }, now);
+      return { action: "ended", reason: "not_signed", recordVerdict: false };
+    }
+    const loaded = loadCall(options.home, options.callNumber);
+    if (loaded === undefined) return { action: "error", reason: "call_record_missing_or_modified" };
+    const { ownerKey, dir } = loaded;
+    let call = loaded.call;
+
+    if (purchases.length === 0) {
+      // Signed, outcome unknown. The Router offers no re-read of the hand-over material (C8): never bought again.
+      let seen = "status_unreadable";
+      try {
+        const status = await deps.router.status(call.paymentId, ownerKey);
+        seen = status.found && isRecord(status.projection) && typeof status.projection["status"] === "string" ? status.projection["status"] : status.found ? "status_unreadable" : status.reason;
+      } catch {
+        seen = "status_unreadable";
+      }
+      appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: "uncertain", reason: `interrupted:${seen}` }, now);
+      return { action: "ended", reason: "payment_uncertain", recordVerdict: false };
+    }
+    if (!purchases.some((line) => line.outcome === "awaiting_session")) return { action: "ended", reason: `purchase_${purchases[purchases.length - 1]!.outcome}`, recordVerdict: false };
+    if (purchases.some((line) => line.outcome === "finalize_failed") && !existsSync(path.join(dir, "order_final.json"))) return { action: "ended", reason: "payer_finalize_order_failed", recordVerdict: true };
+
+    // Confirmed: the hand-over artifacts must be there (write order). A damaged directory ends uncertain.
+    const artifacts = ["payment_header.json", "release.json", "local-handoff.json"].every((name) => existsSync(path.join(dir, name)));
+    if (!artifacts || call.deadlines === undefined) return { action: "ended", reason: "handover_artifacts_missing", recordVerdict: true };
+
+    let finalOrder: Buffer;
+    const published = existsSync(path.join(dir, "order_final.json")) ? publishedFinalOrder(dir, call) : undefined;
+    if (published === undefined) {
+      const finalized = await finalizeOrder(deps.lab, dir, call);
+      if (!finalized.ok) {
+        appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: "finalize_failed", reason: finalized.reason }, now);
+        return { action: "ended", reason: finalized.reason, recordVerdict: true };
+      }
+      call = finalized.call;
+      finalOrder = finalized.bytes;
+    } else if (!published.ok) {
+      return { action: "ended", reason: published.reason, recordVerdict: true };
+    } else {
+      call = published.call;
+      finalOrder = published.bytes;
+    }
+
+    const existing = readExecution(dir);
+    if (existing === undefined && (call.deadlines === undefined || now() >= call.deadlines.sessionBy - MIN_SESSION_MS)) return { action: "ended", reason: "session_deadline_passed", recordVerdict: true };
+    const slot = readJson(path.join(dir, "slot.json"));
+    const slotId = isRecord(slot) && typeof slot["slotId"] === "string" ? slot["slotId"] : undefined;
+    const started = await startExecution({ transport, now, random, log: logLine, ledgerFile }, options, dir, call, ownerKey, finalOrder, slotId);
+    if (started.ok) return { action: "verify", execution: started.execution };
+    if (started.stage === "execution") return { action: "verify", execution: "refused", reason: started.reason };
+    return { action: "error", reason: started.reason };
+  } finally {
+    unlock();
+  }
 }

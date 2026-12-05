@@ -18,14 +18,20 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-import { MANDATE_VERSION, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type Trust } from "../../../packages/protocol/src/index.js";
+import { MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { auditAnyTask } from "../../requester/src/audit-children.js";
+import { isDelegatedVerdict, type TaskVerdictDelegated } from "../../requester/src/child-verdict.js";
+import { BudgetTree, childHomeOf, readHireSeqs, TreeCorruptError } from "../../requester/src/budget-tree.js";
+import { childPortsOf, type EnsHireSeam } from "../../requester/src/hire-ens.js";
+import { readHire, rootTermsOf, unfinishedHire, type EnsWorker, type HireApi, type HireDelegation } from "../../requester/src/hire.js";
 import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
 import type { ReportParties } from "../../requester/src/report.js";
 import type { RouterPort } from "../../requester/src/router.js";
 import { agentTaskOf, serveTask, type ServeEvent } from "../../requester/src/serve-task.js";
 import { readTrace, renderTaskReport } from "../../requester/src/task-report.js";
+import type { RequesterTransport } from "../../requester/src/transport-local.js";
 import type { HireBudget } from "./budget.js";
 
 /** One paid API the operator's Router can reach, as the operator configured it. */
@@ -78,6 +84,17 @@ export interface CoreDeps {
   readonly trust: Trust;
   /** Starts the worker as its own process, given the two directories and nothing of the requester's environment. */
   readonly startWorker: (kind: WorkerKind, dirs: { readonly handoffDir: string; readonly workDir: string }) => WorkerHandle;
+  /**
+   * Witness design 6.1: where each paid call's session runs, given the task's requester home. Default: the local
+   * hand-off to the worker started here. The requester toolkit passes the witness transport.
+   */
+  readonly transportFor?: (home: string) => RequesterTransport;
+  /**
+   * Witness design 6.2/6.4: hiring an ENS-named worker (`ensHireSeam` from agents/requester/src/hire-ens.ts: lane W's
+   * resolver and pinned transport plugged into `hireWorker`). Absent when no ENS RPC is configured; `hireEns` then
+   * answers `ens_worker_not_available` and nothing is committed, started or spent.
+   */
+  readonly hireEns?: EnsHireSeam;
   /** Values that must never appear in a result (the requester's key, the Router token). */
   readonly secrets: readonly string[];
   readonly parties?: ReportParties;
@@ -88,7 +105,21 @@ export interface CoreDeps {
   readonly serve?: { readonly pollMs?: number; readonly idleTimeoutMs?: number; readonly resultTimeoutMs?: number };
   /** At most this many quotes per minute are asked of the Router (its own limit is 3). */
   readonly quotesPerMinute?: number;
+  /**
+   * Delegated mode (specs/delegated-d.md DH-1, DH-5): the configured ENS names a root task's workers may have hired
+   * as sub-workers. Absent or empty: a hire that asks for the delegated option is refused (nothing committed).
+   */
+  readonly childNames?: readonly string[];
 }
+
+/** The delegated option of one root task (DH-1): off unless given. */
+export interface DelegatedOption {
+  readonly maxChildren: number;
+  readonly childNames: readonly string[];
+}
+
+const TASK_RECORD_VERSION = "subetha-requester-task-v1";
+const API_ID = /^[a-z][a-z0-9-]{0,31}$/;
 
 export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string; readonly detail: string };
 
@@ -101,10 +132,22 @@ interface MandateTerms {
   readonly expiresAtMs: number;
 }
 
+/** An ENS-named worker's task: the snapshot resolved for it and the APIs it is offered. */
+interface EnsTask {
+  readonly snapshot: EnsWorker;
+  readonly apis: readonly HireApi[];
+  /** The hire's worker section of the verdict (signature checks), once the hire has ended. */
+  checks?: TaskVerdictWorker;
+  /** Delegated mode of this root task (DH-1); absent: the default path. */
+  readonly delegated?: DelegatedOption;
+}
+
 interface TaskState {
   readonly id: string;
   readonly mandateId: string;
-  readonly worker: WorkerKind;
+  /** A local worker kind, or `ens` (then `ens` holds the snapshot). */
+  readonly worker: WorkerKind | "ens";
+  readonly ens?: EnsTask;
   readonly instruction: string;
   readonly dirs: { readonly home: string; readonly handoffDir: string; readonly workDir: string; readonly reportFile: string };
   readonly mandate: Mandate;
@@ -117,6 +160,34 @@ interface TaskState {
   /** The task's per-call secrets as last read from the requester's home (final once the task has ended). */
   secrets?: readonly string[];
   reportWritten?: boolean;
+  /** Registered at a restart (DS-2) rather than hired by this process. */
+  resumed?: boolean;
+  /** Lock files a dead process left in the task's homes (DS-5: reported, never removed automatically). */
+  staleLocks?: readonly string[];
+}
+
+/** Per-home lock files (hire, planner, verification) under a task's requester home and its children's homes. */
+export function homeLocksOf(home: string): string[] {
+  const out: string[] = [];
+  const scan = (dir: string): void => {
+    for (const name of ["hire.lock", "plan.lock"]) if (existsSync(path.join(dir, name))) out.push(path.join(dir, name));
+    let calls: string[] = [];
+    try {
+      calls = readdirSync(path.join(dir, "calls"));
+    } catch {
+      calls = [];
+    }
+    for (const call of calls.slice(0, 64)) if (existsSync(path.join(dir, "calls", call, "verify.lock"))) out.push(path.join(dir, "calls", call, "verify.lock"));
+  };
+  scan(home);
+  let children: string[] = [];
+  try {
+    children = readdirSync(path.join(home, "children")).filter((name) => /^c-[0-9a-f]{32}$/.test(name));
+  } catch {
+    children = [];
+  }
+  for (const child of children.slice(0, 16)) scan(path.join(home, "children", child));
+  return out;
 }
 
 const DIGITS = /^[1-9][0-9]{0,17}$/;
@@ -149,6 +220,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The ENS snapshot a hire records, as shown to the client (the worker's own agent-context text is left out). */
+function snapshotView(worker: EnsWorker): Record<string, unknown> {
+  return { ensName: worker.ensName, chainId: worker.chainId, blockNumber: worker.blockNumber, blockHash: worker.blockHash, address: worker.address, endpoint: worker.endpoints.mcp, pinnedAddress: worker.pinnedAddress };
+}
+
 /** The values under names that mean a private key (`sk`, `secret…`, `private…`), at any depth of a key file. */
 function privateKeysOf(value: unknown, found: (value: string) => void, depth = 0): void {
   if (depth > 4 || !isRecord(value)) return;
@@ -165,15 +241,31 @@ function privateKeysOf(value: unknown, found: (value: string) => void, depth = 0
  * Public things (addresses, amounts, hosts, order ids, transaction hashes) are not in this list.
  */
 export function callSecretsOf(home: string): string[] {
+  const out = new Set<string>(ownCallSecretsOf(home));
+  // Delegated mode: the children's homes (one level) hold their own task secrets and call secrets.
+  let children: string[] = [];
+  try {
+    children = readdirSync(path.join(home, "children")).filter((name) => /^c-[0-9a-f]{32}$/.test(name));
+  } catch {
+    children = [];
+  }
+  for (const name of children.slice(0, 16)) for (const secret of ownCallSecretsOf(path.join(home, "children", name))) out.add(secret);
+  return [...out];
+}
+
+function ownCallSecretsOf(home: string): string[] {
   const out = new Set<string>();
   const add = (value: unknown, min: number): void => {
     if (typeof value === "string" && value.length >= min) out.add(value);
   };
+  // An ENS hire's task secret (what authenticates the requester to the worker for this task).
+  const hireInput = readJson(path.join(home, "hire-input.json"), 256 * 1024);
+  if (isRecord(hireInput)) add(hireInput["taskSecret"], 16);
   let calls: string[] = [];
   try {
     calls = readdirSync(path.join(home, "calls"));
   } catch {
-    return [];
+    return [...out];
   }
   for (const name of calls.slice(0, 64)) {
     const dir = path.join(home, "calls", name);
@@ -221,6 +313,36 @@ export function containsSecret(text: string, secrets: readonly string[]): boolea
   return false;
 }
 
+/**
+ * The child section of a delegated root's verdict as `get_result` shows it (DH-11): every child's identity,
+ * attribution, its own claims checked against the calls R verified, its calls and its budget, plus the tree's usage
+ * per node (the root node is charged every call of the tree) and the refused hires. Worker prose goes through `text`.
+ */
+export function delegatedResultView(section: TaskVerdictDelegated, text: (value: string) => string): Record<string, unknown> {
+  return {
+    rootTaskId: section.rootTaskId,
+    note: section.note,
+    tree: section.tree,
+    children: section.children.map((child) => ({
+      childTaskId: child.childTaskId,
+      parentSeq: child.parentSeq,
+      ensName: child.ensName,
+      snapshot: child.snapshot,
+      status: child.status,
+      reason: child.reason,
+      attribution: child.attribution,
+      answerFromSubWorker: { untrusted: true, present: child.answer.present, text: text(child.answer.text) },
+      quotes: child.claims.map((claim) => ({ claim: text(claim.text), quote: text(claim.quote), childTaskId: child.childTaskId, callNumber: claim.callNumber, status: claim.status, where: claim.where })),
+      reservedCalls: child.calls.map((call) => ({ callNumber: call.callNumber, zkTlsVerdict: call.verified ? "verified" : "not_verified", ...(call.unverifiedReason === null ? {} : { reason: call.unverifiedReason }), totalAtomic: call.total, paymentId: call.paymentId, ...(call.responseSha256 === undefined ? {} : { provenResponseSha256: call.responseSha256 }) })),
+      summary: child.summary,
+      budget: child.budget,
+      problems: child.problems,
+    })),
+    refusedHires: section.refusedHires,
+    problems: section.problems,
+  };
+}
+
 export const WORK_ORDER_NOTE =
   "Hiring an agent that runs on another machine is not built. A zkTLS verdict is about the TLS session of the paid call, and that session has to run where the Router's Verifier can be reached: today the Verifier listens on this host only. " +
   "So an outside agent cannot run the call itself. What can be offered without changing that: the outside agent asks this host to make each paid call on its behalf (it chooses the calls and writes the answer; the calls are made, paid and verified here). " +
@@ -264,6 +386,11 @@ export class RequesterCore {
   #guard<T>(result: Result<T>): Result<T> {
     if (containsSecret(JSON.stringify(result), this.#allSecrets())) return fail("withheld", "The requester withheld this result.");
     return result;
+  }
+
+  /** The same last check for a result built outside the core (`resolve_worker`: the ENS records are untrusted text). */
+  guarded<T>(result: Result<T>): Result<T> {
+    return this.#guard(result);
   }
 
   #id(prefix: string): string {
@@ -406,6 +533,332 @@ export class RequesterCore {
     });
   }
 
+  /** The ceiling and the queue, checked again right before anything is committed. */
+  #roomFor(terms: MandateTerms): { readonly ok: false; readonly error: string; readonly detail: string } | undefined {
+    const committed = this.#deps.budget.committed;
+    const total = BigInt(terms.totalMax);
+    if (committed + total > this.#deps.limits.maxTotalAtomic) return { ok: false, error: "over_ceiling", detail: `Hiring under this mandate would commit ${committed + total} in total, above this requester's ceiling of ${this.#deps.limits.maxTotalAtomic} for all hires.` };
+    if ([...this.#tasks.values()].filter((task) => task.state === "queued" || task.state === "running").length >= 4) return { ok: false, error: "busy", detail: "Four hires are already queued or running; wait for one to finish." };
+    return undefined;
+  }
+
+  /**
+   * Witness design 6.4: `hire_worker` with `worker: { kind: "ens", name }`. The mandate and the task are checked as for
+   * a local worker; the name is then resolved afresh and its endpoint pinned (a refusal commits nothing). Only then is
+   * the total cap committed and the task created; the hire runs in the background like a local one (one hire at a
+   * time) and the task id is returned at once.
+   */
+  async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string; readonly delegated?: DelegatedOption }): Promise<Result<Record<string, unknown>>> {
+    const off = this.#hiringOff();
+    if (off !== undefined) return off;
+    const terms = this.#mandates.get(input.mandateId);
+    if (terms === undefined) return fail("unknown_mandate", "No mandate with this id; create one with create_mandate.");
+    // Delegated mode (DH-1): checked before anything is resolved or committed.
+    let delegated: DelegatedOption | undefined;
+    if (input.delegated !== undefined) {
+      const configured = this.#deps.childNames ?? [];
+      const option = input.delegated;
+      if (configured.length === 0) return fail("delegation_not_configured", "This requester has no configured sub-worker names (poc setup --child-names). Nothing was committed, started or spent.");
+      if (!Number.isSafeInteger(option.maxChildren) || option.maxChildren < 1 || option.maxChildren > MAX_CHILDREN_PER_TASK) return fail("bad_delegation", `delegated.maxChildren must be between 1 and ${MAX_CHILDREN_PER_TASK}.`);
+      if (!Array.isArray(option.childNames) || option.childNames.length === 0 || option.childNames.length > 16 || new Set(option.childNames).size !== option.childNames.length || !option.childNames.every((name) => configured.includes(name))) {
+        return fail("bad_delegation", `delegated.childNames must be one or more of the configured sub-worker names: ${configured.join(", ")}.`);
+      }
+      if (!terms.providers.every((provider) => API_ID.test(provider.id))) return fail("bad_delegation", "A provider id of this mandate cannot be offered to a sub-worker (ids must start with a letter, at most 32 characters).");
+      delegated = { maxChildren: option.maxChildren, childNames: [...option.childNames] };
+    }
+    if (typeof input.name !== "string" || !/^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,8}$/.test(input.name)) return fail("bad_worker", "worker.name must be an ENS name such as research.subetha-agents.eth.");
+    const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
+    if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
+    if (this.#now() >= terms.expiresAtMs) return fail("mandate_expired", "This mandate has expired; create a new one.");
+    const seam = this.#deps.hireEns;
+    if (seam === undefined) return fail("ens_worker_not_available", "Hiring a worker by ENS name needs an ENS RPC (poc setup --ens-rpc-url, or ENS_RPC_URL). Nothing was committed, started or spent.");
+    const room = this.#roomFor(terms);
+    if (room !== undefined) return room;
+
+    let resolved: Awaited<ReturnType<EnsHireSeam["resolve"]>>;
+    try {
+      resolved = await seam.resolve(input.name);
+    } catch {
+      resolved = { ok: false, reason: "ens_unreachable" };
+    }
+    if (!resolved.ok) return this.#guard(fail(resolved.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120), "The worker could not be resolved and pinned for this hire. Nothing was committed, contacted or spent."));
+    // The resolution took time: everything that may have changed meanwhile is checked again, then the rest runs
+    // without a pause until the hire is queued.
+    const offNow = this.#hiringOff();
+    if (offNow !== undefined) return offNow;
+    if (this.#now() >= terms.expiresAtMs) return fail("mandate_expired", "This mandate has expired; create a new one.");
+    const roomNow = this.#roomFor(terms);
+    if (roomNow !== undefined) return roomNow;
+
+    const id = this.#id("task");
+    const first = terms.providers[0]!;
+    const parsed = parseMandate({
+      version: MANDATE_VERSION,
+      taskId: id,
+      worker: "ens-worker",
+      profileId: first.profileId,
+      inbound: this.#deps.inbound,
+      allow: terms.providers.map((provider) => ({ method: provider.method, host: provider.host, path: provider.path, upstream: provider.upstream, ...(provider.profileId === first.profileId ? {} : { profileId: provider.profileId }) })),
+      perCallMaxTotal: terms.perCallMax,
+      totalMax: terms.totalMax,
+      maxCalls: terms.maxCalls,
+      acceptTlsModes: ["proxy"],
+      createdAtMs: this.#now(),
+      expiresAtMs: terms.expiresAtMs,
+    });
+    if (!parsed.ok) return fail("bad_mandate", "The mandate could not be written for this task.");
+    // The hire's total cap is on disk before anything of the task exists and before the worker is contacted.
+    if (!this.#deps.budget.commit(id, BigInt(terms.totalMax))) return fail("budget_unavailable", "The hire could not be recorded; nothing was started.");
+    let dirs: TaskState["dirs"];
+    try {
+      const dir = privateDir(path.join(this.#deps.baseDir, id));
+      // No worker runs here: `workDir` is never created for an ENS hire.
+      dirs = { home: privateDir(path.join(dir, "requester-home")), handoffDir: privateDir(path.join(dir, "handoff")), workDir: path.join(dir, "worker-home"), reportFile: path.join(dir, "report.html") };
+      writePrivateJson(path.join(dirs.home, "mandate.json"), parsed.value);
+      appendLedger(path.join(dirs.home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, this.#now);
+    } catch {
+      return fail("task_not_created", "The task's files could not be written; nothing was started.");
+    }
+    const apis: HireApi[] = terms.providers.map((provider) => ({ id: provider.id, description: provider.description, target: { method: "GET", host: provider.host, path: provider.path } }));
+    // What a restarted requester needs to resume this task (DS-2): written before the task is queued.
+    try {
+      writePrivateJson(path.join(path.dirname(dirs.home), "task.json"), { version: TASK_RECORD_VERSION, taskId: id, instruction, apis, snapshot: resolved.worker, ...(delegated === undefined ? {} : { delegated }) });
+    } catch {
+      return fail("task_not_created", "The task's files could not be written; nothing was started.");
+    }
+    const task: TaskState = { id, mandateId: terms.id, worker: "ens", ens: { snapshot: resolved.worker, apis, ...(delegated === undefined ? {} : { delegated }) }, instruction, dirs, mandate: parsed.value, state: "queued", events: [] };
+    this.#tasks.set(id, task);
+    this.#chain = this.#chain.then(() => this.#runEns(task, seam)).catch(() => undefined);
+    return this.#guard({
+      ok: true,
+      value: {
+        taskId: id,
+        state: task.state,
+        worker: { kind: "ens", name: resolved.worker.ensName },
+        ...(delegated === undefined ? {} : { delegated: { maxChildren: delegated.maxChildren, childNames: delegated.childNames, note: "The worker may ask this requester to hire sub-workers from childNames. The requester resolves each by ENS, runs and pays its calls with its own key, and checks every payment against the child's budget and every ancestor's before signing." } }),
+        ensSnapshot: snapshotView(resolved.worker),
+        note: "The name was resolved for this hire at one pinned block and its endpoint pinned; the hire records this snapshot and every request to the worker goes to the pinned address. The worker must sign its acceptance with the snapshot's address before anything is paid. Wait with task_status (waitSeconds) until the state is done or failed, then call get_result. A paid call takes about 15 seconds or more.",
+      },
+    });
+  }
+
+  async #runEns(task: TaskState, seam: EnsHireSeam): Promise<void> {
+    const ens = task.ens!;
+    // A resumed task is reconciled even after its mandate expired (paid calls are finished and verified, results
+    // supplied); the hire itself refuses every new spending after expiry.
+    if (this.#stopping || this.#halted || (task.resumed !== true && this.#now() >= task.mandate.expiresAtMs)) {
+      task.state = "failed";
+      task.failure = this.#stopping ? "requester_stopping" : this.#halted ? "worker_cleanup_failed" : "mandate_expired_before_start";
+      return;
+    }
+    task.state = "running";
+    try {
+      // Shutdown stops the hire at its next safe point (a reserved call is finished first); quotes share the pacing
+      // of local hires.
+      // Delegated mode: the root's journal, its terms, and its children run inline through the same seam (DH-10:
+      // a child never waits in this queue behind its parent).
+      let delegation: HireDelegation | undefined;
+      if (ens.delegated !== undefined) {
+        delegation = { terms: rootTermsOf(task.mandate, ens.delegated), tree: BudgetTree.open(task.dirs.home, this.#now), allowedNames: ens.delegated.childNames, children: childPortsOf(seam, this.#deps.trust) };
+      }
+      const result = await seam.run({ home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, worker: ens.snapshot, instruction: task.instruction, apis: ens.apis, shouldStop: () => this.#stopping, beforeCall: () => this.#paceQuote(), ...(delegation === undefined ? {} : { delegation }) });
+      if (!result.ok) {
+        task.state = "failed";
+        task.failure = result.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+        return;
+      }
+      task.ended = result.ended;
+      if (result.verdict !== undefined) {
+        const { worker, ...verdict } = result.verdict;
+        ens.checks = worker;
+        task.verdict = verdict;
+        this.#writeReport(task, verdict);
+      }
+      if (result.ended === "done") task.state = "done";
+      else {
+        // Paid calls (if any) are in the verdict as always.
+        task.state = "failed";
+        task.failure = result.ended;
+      }
+    } catch (error) {
+      task.state = "failed";
+      // A journal that cannot be trusted stops this tree (DB-1); a restart refuses it again until the operator looked.
+      task.failure = error instanceof TreeCorruptError ? `budget_tree_stopped:${error.code.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 80)}` : "requester_error";
+    }
+  }
+
+  /**
+   * DS-2: registers every task of the data directory that has a task record, and queues each unfinished one for
+   * resumption (in creation order, one at a time, through the same queue as new hires). A resumed hire continues from
+   * its records: never a second purchase, reservation or child. Finished tasks are registered for task_status and
+   * get_result. Returns the ids queued.
+   */
+  resumeTasks(): string[] {
+    const seam = this.#deps.hireEns;
+    const queued: string[] = [];
+    let names: string[] = [];
+    try {
+      names = readdirSync(this.#deps.baseDir).filter((name) => /^task-[a-z0-9-]{1,64}$/.test(name)).sort();
+    } catch {
+      return queued;
+    }
+    const records = names
+      .map((name) => ({ name, record: readJson(path.join(this.#deps.baseDir, name, "task.json"), 256 * 1024) }))
+      .filter((entry): entry is { name: string; record: Record<string, unknown> } => isRecord(entry.record) && entry.record["version"] === TASK_RECORD_VERSION && entry.record["taskId"] === entry.name);
+    for (const { name, record } of records) {
+      if (this.#tasks.has(name)) continue;
+      const dir = path.join(this.#deps.baseDir, name);
+      const dirs = { home: path.join(dir, "requester-home"), handoffDir: path.join(dir, "handoff"), workDir: path.join(dir, "worker-home"), reportFile: path.join(dir, "report.html") };
+      const mandate = parseMandate(readJson(path.join(dirs.home, "mandate.json")));
+      const hire = readHire(dirs.home);
+      const snapshot = hire !== undefined && hire.worker.kind === "ens" ? hire.worker : (record["snapshot"] as EnsWorker | undefined);
+      if (!mandate.ok || snapshot === undefined || !isRecord(snapshot) || typeof record["instruction"] !== "string" || !Array.isArray(record["apis"])) continue;
+      const delegatedRaw = record["delegated"];
+      const delegated = isRecord(delegatedRaw) && typeof delegatedRaw["maxChildren"] === "number" && Array.isArray(delegatedRaw["childNames"]) ? { maxChildren: delegatedRaw["maxChildren"], childNames: delegatedRaw["childNames"] as string[] } : undefined;
+      const task: TaskState = { id: name, mandateId: "resumed", worker: "ens", ens: { snapshot, apis: record["apis"] as HireApi[], ...(delegated === undefined ? {} : { delegated }) }, instruction: record["instruction"], dirs, mandate: mandate.value, state: "queued", events: [], resumed: true };
+      this.#tasks.set(name, task);
+      const verdictMissing = hire?.result !== undefined && !existsSync(path.join(dirs.home, "task-verdict.json"));
+      if (unfinishedHire(dirs.home) || hire === undefined || verdictMissing) {
+        // Only the owner of the data directory gets here, so a per-home lock is left by a process that is gone:
+        // reported, never removed automatically (DS-5); the task waits for the operator.
+        const locks = homeLocksOf(dirs.home);
+        if (locks.length > 0) {
+          task.state = "failed";
+          task.failure = "stale_lock";
+          task.staleLocks = locks;
+          continue;
+        }
+        if (seam === undefined) {
+          task.state = "failed";
+          task.failure = "ens_worker_not_available";
+          continue;
+        }
+        queued.push(name);
+        this.#chain = this.#chain.then(() => this.#runEns(task, seam)).catch(() => undefined);
+        continue;
+      }
+      // Ended before this start: its saved verdict (if any) is shown as it was decided.
+      const saved = readJson(path.join(dirs.home, "task-verdict.json"), 4 * 1024 * 1024);
+      const input = readJson(path.join(dirs.home, "hire-input.json"), 256 * 1024);
+      const ended = isRecord(input) && typeof input["ended"] === "string" ? input["ended"] : undefined;
+      if (ended !== undefined) task.ended = ended;
+      if (isRecord(saved) && isRecord(saved["worker"])) {
+        const { worker, ...verdict } = saved as unknown as TaskVerdict & { worker: TaskVerdictWorker };
+        task.ens!.checks = worker;
+        task.verdict = verdict as TaskVerdict;
+      }
+      task.state = ended === "done" ? "done" : "failed";
+      if (task.state === "failed") task.failure = ended ?? "no_verdict";
+    }
+    return queued;
+  }
+
+  /** Stale per-home locks found at the last `resumeTasks`, by task (DS-5). */
+  staleLocks(): { readonly taskId: string; readonly locks: readonly string[] }[] {
+    return [...this.#tasks.values()].filter((task) => task.staleLocks !== undefined).map((task) => ({ taskId: task.id, locks: task.staleLocks! }));
+  }
+
+  /** The delegated part of an ENS task's view: its children (from R's own records). */
+  #delegationView(task: TaskState): Record<string, unknown> | undefined {
+    const option = task.ens?.delegated;
+    if (option === undefined) return undefined;
+    const clean = (value: string): string => value.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+    let records: ReturnType<typeof readHireSeqs>;
+    try {
+      records = readHireSeqs(task.dirs.home, task.id);
+    } catch {
+      return { maxChildren: option.maxChildren, childNames: option.childNames, error: "hire_seqs_unreadable" };
+    }
+    return {
+      maxChildren: option.maxChildren,
+      childNames: option.childNames,
+      hires: records.seqs.slice(0, 16).map((entry) => {
+        const last = entry.history[entry.history.length - 1]!;
+        const bound = entry.history.find((state) => state.state === "bound");
+        const refused = entry.history.find((state) => state.state === "refused");
+        const childTaskId = bound !== undefined && bound.state === "bound" ? bound.childTaskId : undefined;
+        let child: Record<string, unknown> | undefined;
+        if (childTaskId !== undefined) {
+          const home = childHomeOf(task.dirs.home, childTaskId);
+          const ledger = (() => {
+            try {
+              return readLedger(path.join(home, "ledger.jsonl"));
+            } catch {
+              return [];
+            }
+          })();
+          const result = readJson(path.join(home, "child-result.json"), 64 * 1024);
+          child = {
+            childTaskId,
+            paidCalls: ledger.filter((line) => line.type === "call_reserved").length,
+            verifiedCalls: ledger.filter((line) => line.type === "call_verdict" && line.verified).length,
+            ...(isRecord(result) ? { status: result["status"], ...(typeof result["reason"] === "string" ? { reason: clean(result["reason"]) } : {}), answerSignatureValid: result["answerSignatureValid"] === true } : { status: "running" }),
+          };
+        }
+        return { seq: entry.seq, ensName: entry.action.ensName, state: last.state, ...(refused !== undefined && refused.state === "refused" ? { refusedBecause: clean(refused.reason) } : {}), ...(child === undefined ? {} : { child }) };
+      }),
+    };
+  }
+
+  /** What the hire record of an ENS task says so far: snapshot, signature checks, and each request's last state. */
+  #hireView(task: TaskState): Record<string, unknown> | undefined {
+    const ens = task.ens;
+    if (ens === undefined) return undefined;
+    const record = readHire(task.dirs.home);
+    const worker = record !== undefined && record.worker.kind === "ens" ? record.worker : ens.snapshot;
+    const clean = (value: string): string => value.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+    const check = (entry: { readonly valid: boolean } | undefined): string => (entry === undefined ? "pending" : entry.valid ? "valid" : "invalid");
+    const delegation = this.#delegationView(task);
+    return {
+      ensSnapshot: snapshotView(worker),
+      ...(delegation === undefined ? {} : { delegation }),
+      signatureChecks: {
+        acceptance: check(record?.acceptance),
+        answer: check(record?.result),
+        ...(record?.result?.reason === undefined ? {} : { answerReason: clean(record.result.reason) }),
+        ...(ens.checks?.reason === undefined ? {} : { reason: clean(ens.checks.reason) }),
+        signer: worker.address,
+        note: "Both texts are rebuilt from the requester's own values and must be signed by the address resolved from ENS for this hire.",
+      },
+      requests: (record?.seqs ?? []).slice(0, 64).map((entry) => {
+        const last = entry.history[entry.history.length - 1];
+        return {
+          seq: entry.seq,
+          apiId: clean(entry.apiId),
+          state: last?.state ?? "received",
+          ...(last !== undefined && "callNumber" in last && typeof last.callNumber === "number" ? { callNumber: last.callNumber } : {}),
+          ...(last?.state === "call_ended" ? { verified: last.verified } : {}),
+          ...(last?.state === "refused" ? { reason: clean(last.reason) } : {}),
+          ...(last?.state === "supplied" ? { suppliedOutcome: clean(last.outcome) } : {}),
+        };
+      }),
+    };
+  }
+
+  /** The progress of an ENS task as events, derived from its hire record. */
+  #ensEvents(task: TaskState): Record<string, unknown>[] {
+    const record = readHire(task.dirs.home);
+    if (record === undefined) return [];
+    const clean = (value: string): string => value.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120);
+    const events: Record<string, unknown>[] = [];
+    if (record.acceptance !== undefined) events.push({ type: "worker_accepted", signatureValid: record.acceptance.valid });
+    for (const entry of record.seqs.slice(0, 64)) {
+      for (const state of entry.history) {
+        if (state.state === "received") events.push({ type: "worker_asked", seq: entry.seq, apiId: clean(entry.apiId) });
+        else if (state.state === "refused") events.push(state.reason.startsWith("failed:") ? { type: "failed_before_payment", seq: entry.seq, reason: clean(state.reason.slice("failed:".length)) } : { type: "refused_before_payment", seq: entry.seq, reason: clean(state.reason) });
+        else if (state.state === "call_ended") events.push({ type: "call_verdict", seq: entry.seq, callNumber: state.callNumber, verified: state.verified });
+        else if (state.state === "supplied") events.push({ type: "result_supplied_to_worker", seq: entry.seq, outcome: clean(state.outcome) });
+      }
+    }
+    if (record.result !== undefined) events.push({ type: "worker_answered", signatureValid: record.result.valid });
+    if (task.ended !== undefined) events.push({ type: "ended", why: task.ended });
+    return events;
+  }
+
+  #workerShown(task: TaskState): unknown {
+    return task.ens === undefined ? task.worker : { kind: "ens", name: task.ens.snapshot.ensName };
+  }
+
   async #paceQuote(): Promise<void> {
     const perMinute = this.#deps.quotesPerMinute ?? 3;
     for (;;) {
@@ -443,18 +896,24 @@ export class RequesterCore {
       task.failure = this.#stopping ? "requester_stopping" : this.#halted ? "worker_cleanup_failed" : "mandate_expired_before_start";
       return;
     }
+    if (task.worker === "ens") {
+      task.state = "failed";
+      task.failure = "requester_error";
+      return;
+    }
+    const kind = task.worker;
     task.state = "running";
     let worker: WorkerHandle | undefined;
     let gone = false;
     try {
-      worker = this.#deps.startWorker(task.worker, { handoffDir: task.dirs.handoffDir, workDir: task.dirs.workDir });
+      worker = this.#deps.startWorker(kind, { handoffDir: task.dirs.handoffDir, workDir: task.dirs.workDir });
       this.#current = worker;
       void worker.done.then((exit) => {
         gone = true;
         task.workerExitCode = exit.code;
       });
       const served = await serveTask(
-        { router: this.#deps.router, lab: this.#deps.lab, now: this.#now, sleep: this.#sleep, onEvent: (event) => void task.events.push(event), beforeCall: () => this.#paceQuote(), workerGone: () => gone },
+        { router: this.#deps.router, lab: this.#deps.lab, ...(this.#deps.transportFor === undefined ? {} : { transport: this.#deps.transportFor(task.dirs.home) }), now: this.#now, sleep: this.#sleep, onEvent: (event) => void task.events.push(event), beforeCall: () => this.#paceQuote(), workerGone: () => gone },
         { home: task.dirs.home, handoffDir: task.dirs.handoffDir, trust: this.#deps.trust, ...(this.#deps.serve ?? {}) },
       );
       // Everything the worker started is gone before its result is published or the next hire begins.
@@ -493,7 +952,7 @@ export class RequesterCore {
       const secrets = [...this.#deps.secrets, ...callSecretsOf(task.dirs.home)];
       const shown = this.#shown(verdict, secrets).verdict;
       const trace = readTrace(task.dirs.handoffDir).map((line) => (containsSecret(line, secrets) ? WITHHELD_TEXT : line));
-      const html = renderTaskReport({ mandate: task.mandate, verdict: shown, instruction: task.instruction, trace, brain: task.worker, ...(this.#deps.parties === undefined ? {} : { parties: this.#deps.parties }) });
+      const html = renderTaskReport({ mandate: task.mandate, verdict: shown, instruction: task.instruction, trace, brain: task.ens === undefined ? task.worker : `ens:${task.ens.snapshot.ensName}`, ...(this.#deps.parties === undefined ? {} : { parties: this.#deps.parties }) });
       // The page is checked as a whole before it exists as a file: a report that would carry a secret is not written.
       if (containsSecret(html, secrets)) return;
       writePrivate(task.dirs.reportFile, html);
@@ -521,8 +980,9 @@ export class RequesterCore {
       value: {
         taskId: task.id,
         state: task.state,
-        worker: task.worker,
-        events: task.events.map((event) => {
+        worker: this.#workerShown(task),
+        ...(task.ens === undefined ? {} : { hire: this.#hireView(task) }),
+        events: task.ens !== undefined ? this.#ensEvents(task) : task.events.map((event) => {
           if (event.type === "request") return { type: "worker_asked", api: `https://${event.host}${event.path}`.slice(0, 200) };
           if (event.type === "refused") return { type: event.signed ? "call_failed_after_payment" : "refused_before_payment", reason: event.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120) };
           if (event.type === "handed_over") return { type: "paid_and_handed_to_worker", callNumber: event.callNumber, totalAtomic: event.total };
@@ -531,9 +991,25 @@ export class RequesterCore {
           return { type: "ended", why: event.why };
         }),
         ...(task.failure === undefined ? {} : { failure: task.failure }),
+        ...(task.staleLocks === undefined ? {} : { staleLocks: task.staleLocks, staleLockNote: "A requester process that is gone left these lock files. Make sure no requester runs on this data directory, remove them by hand, and restart: the task then resumes from its records." }),
         ...(task.state === "done" || task.state === "failed" ? { next: "Call get_result." } : { next: "Wait again with waitSeconds." }),
       },
     });
+  }
+
+  /**
+   * Witness design 6.5: the read-only evidence audit of a finished task. It re-derives every check from the saved
+   * evidence (bypassing saved verdicts), asks no network service, appends nothing to the ledger, and writes only
+   * `audit.json` in the task's requester home.
+   */
+  async auditTask(taskId: string): Promise<Result<Record<string, unknown>>> {
+    const task = this.#tasks.get(taskId);
+    if (task === undefined) return fail("unknown_task", "No task with this id.");
+    if (task.state === "queued" || task.state === "running") return fail("not_finished", "The task is still running; wait with task_status.");
+    // A delegated root is audited with its child graph (auditDelegated); every other task as before (auditTask).
+    const audited = await auditAnyTask({ lab: this.#deps.lab }, { home: task.dirs.home, handoffDir: task.dirs.handoffDir });
+    if (!audited.ok) return fail("audit_failed", audited.reason);
+    return this.#guard({ ok: true, value: { taskId: task.id, ...audited.view, note: "Re-derived from the requester's saved evidence only; nothing was asked of the Router or the worker, and nothing was added to the ledger." } });
   }
 
   getResult(taskId: string): Result<Record<string, unknown>> {
@@ -549,21 +1025,35 @@ export class RequesterCore {
     } catch {
       return fail("books_unreadable", "The requester's ledger of this task could not be read.");
     }
-    const spent = { consumedAtomic: consumed, consumed: `${units6(consumed)} test USDC`, totalMaxAtomic: task.mandate.totalMax, perCallMaxAtomic: task.mandate.perCallMaxTotal, paidCalls: calls, maxCalls: task.mandate.maxCalls };
-    if (task.verdict === undefined) return this.#guard({ ok: true, value: { taskId: task.id, state: task.state, worker: task.worker, failure: task.failure ?? "no_verdict", spent, note: "No verdict could be decided for this task. Amounts come from the requester's ledger." } });
-    const { verdict, withheld } = this.#shown(task.verdict, [...this.#deps.secrets, ...this.#secretsOf(task)]);
-    const tx = (hash: string | undefined): string | undefined => (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? `https://sepolia.basescan.org/tx/${hash}` : undefined);
+    const spent = {
+      consumedAtomic: consumed,
+      consumed: `${units6(consumed)} test USDC`,
+      totalMaxAtomic: task.mandate.totalMax,
+      perCallMaxAtomic: task.mandate.perCallMaxTotal,
+      reservedCalls: calls,
+      maxCalls: task.mandate.maxCalls,
+      // Delegated root: these figures are the root's own ledger; `delegated.tree` charges every call of the tree
+      // (the children's included) to the root node too.
+      ...(task.ens?.delegated === undefined ? {} : { scope: "root_ledger_only" }),
+    };
+    const hire = task.ens === undefined ? {} : { hire: this.#hireView(task) };
+    if (task.verdict === undefined) return this.#guard({ ok: true, value: { taskId: task.id, state: task.state, worker: this.#workerShown(task), failure: task.failure ?? "no_verdict", ...hire, spent, note: "No verdict could be decided for this task. Amounts come from the requester's ledger." } });
+    const secrets = [...this.#deps.secrets, ...this.#secretsOf(task)];
+    const { verdict, withheld } = this.#shown(task.verdict, secrets);
+    const delegatedView = isDelegatedVerdict(task.verdict) ? delegatedResultView(task.verdict.delegated, (value) => (containsSecret(value, secrets) ? WITHHELD_TEXT : value)) : undefined;
+    const tx =(hash: string | undefined): string | undefined => (typeof hash === "string" && /^0x[0-9a-fA-F]{64}$/.test(hash) ? `https://sepolia.basescan.org/tx/${hash}` : undefined);
     const report = task.reportWritten === true && existsSync(task.dirs.reportFile) ? { reportFile: path.relative(this.#deps.baseDir, task.dirs.reportFile), reportFileAbsolute: task.dirs.reportFile } : {};
     return this.#guard({
       ok: true,
       value: {
         taskId: task.id,
         state: task.state,
-        worker: task.worker,
+        worker: this.#workerShown(task),
         endedBecause: task.ended,
         ...(task.failure === undefined ? {} : { failure: task.failure }),
+        ...hire,
         answerFromWorker: { untrusted: true, present: verdict.answer.present, text: verdict.answer.text },
-        paidCalls: verdict.calls.map((call) => ({
+        reservedCalls: verdict.calls.map((call) => ({
           callNumber: call.callNumber,
           api: `${call.api.method} https://${call.api.host}${call.api.path}`,
           zkTlsVerdict: call.verified ? "verified" : "not_verified",
@@ -575,7 +1065,13 @@ export class RequesterCore {
           ...(call.responseSha256 === undefined ? {} : { provenResponseSha256: call.responseSha256 }),
         })),
         refusedBeforePayment: verdict.refusals.map((refusal) => ({ ...(refusal.host === undefined ? {} : { api: `https://${refusal.host}${refusal.path ?? ""}`.slice(0, 200) }), reason: refusal.reason })),
-        quotes: verdict.claims.map((claim) => ({ claim: claim.text, quote: claim.quote, callNumber: claim.callNumber, status: claim.status, where: claim.where })),
+        // A claim citing a sub-worker's call keeps its composite identity (childTaskId, callNumber): call 1 of a child
+        // is not the root's call 1.
+        quotes: verdict.claims.map((claim) => {
+          const childTaskId = (claim as { readonly childTaskId?: unknown }).childTaskId;
+          return { claim: claim.text, quote: claim.quote, ...(typeof childTaskId === "string" ? { childTaskId } : {}), callNumber: claim.callNumber, status: claim.status, where: claim.where };
+        }),
+        ...(delegatedView === undefined ? {} : { delegated: delegatedView }),
         summary: verdict.summary,
         uncheckedSentences: verdict.uncheckedSentences,
         notChecked: verdict.notChecked,
@@ -583,7 +1079,7 @@ export class RequesterCore {
         spent,
         ...(withheld === 0 ? {} : { withheldTexts: withheld, withheldNote: "Text handed in by the worker contained a payment credential of this task and was replaced. The verdict was decided on the original text." }),
         ...report,
-        note: "paidCalls comes from the requester's own ledger, not from the worker. A verified call means the named API was called in a session the Router's Verifier witnessed. A matched quote means the quoted value is a whole value of the response the requester decrypted itself; it does not mean the worker's sentence is true. reportFile is relative to the requester's data directory.",
+        note: "reservedCalls lists every call the requester reserved budget for, from its own ledger, not from the worker; a reserved call may not have been signed or paid (the Router's payment state is not shown here), and summary.paidCalls counts the same reservations. consumed is conservative: it is the sum of the reserved totals, and a reservation is never returned. A verified call means the named API was called in a session the Router's Verifier witnessed. A matched quote means the quoted value is a whole value of the response the requester decrypted itself; it does not mean the worker's sentence is true. reportFile is relative to the requester's data directory.",
       },
     });
   }
@@ -617,7 +1113,11 @@ export class RequesterCore {
 
   /** Reads the providers file: a JSON array of providers. Anything that is not exactly a provider is refused. */
   static providersFrom(file: string): Result<Provider[]> {
-    const raw = readJson(file, 256 * 1024);
+    return RequesterCore.providersOf(readJson(file, 256 * 1024));
+  }
+
+  /** The same rule for an already parsed array (the operator file, or the profiles of the witness's catalogue). */
+  static providersOf(raw: unknown): Result<Provider[]> {
     if (!Array.isArray(raw) || raw.length === 0 || raw.length > 32) return fail("bad_providers_file", "The providers file must be a JSON array of 1 to 32 providers.");
     const out: Provider[] = [];
     for (const entry of raw) {

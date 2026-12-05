@@ -1,0 +1,590 @@
+{
+  "title": "Variant D gate: real nested hire research.subetha-agents.eth -> worker-01.subetha-agents.eth",
+  "utc": "20261204T214337Z",
+  "code": "task/delegated-d 578b85a + quote-id fix (this commit)",
+  "setup": {
+    "requester": "poc serve on the owner's Mac (macOS arm64), data dir ~/.subetha-proof-of-call-d1, payer 0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D",
+    "commanderSession": "closed: the hire was submitted with `poc serve submit` (a CLI client that exited after 2 s); status, result and audit were read later with fresh CLI calls",
+    "witness": "https://witness.subethalabs.com (Router recipient 0x72c3dE7fE16DF7f2462fC724e0b42db79F0C7689, executor c902b3a9..., catalogue 2026-12-05.2)",
+    "W1": "research.subetha-agents.eth, host /srv/poc/poc-worker-d1 at 578b85a, WORKER_BRAIN=sub-hire",
+    "W2": "worker-01.subetha-agents.eth, host /srv/poc/poc-worker-d at a1102e3, WORKER_BRAIN=scripted",
+    "mandate": "apis [hello], perCall 3000, total 6000, maxCalls 2, 30 min, delegated maxChildren 1, childNames [worker-01.subetha-agents.eth]"
+  },
+  "verdicts": {
+    "w1AcceptanceSignature": "valid",
+    "w1AnswerSignature": "valid",
+    "child": {
+      "acceptanceValid": true,
+      "answerSignatureValid": true,
+      "status": "answered"
+    },
+    "childCall": {
+      "callNumber": 1,
+      "zkTlsVerdict": "verified",
+      "totalAtomic": "2000",
+      "paymentId": "0fab6f53-989b-495f-a299-15cb7b31a61b",
+      "provenResponseSha256": "e3c6b3f08aecfc70be69753fec8e7d248f4d8b76d26369e3e5288fb8040db926"
+    },
+    "quotes": [
+      {
+        "claim": "hello reports message = hello, agent",
+        "quote": "hello, agent",
+        "childTaskId": "c-9f57ca58bf0e8760acc3f430a4626b89",
+        "callNumber": 1,
+        "status": "backed",
+        "where": [
+          "data.message"
+        ]
+      }
+    ],
+    "auditDisagreements": 0
+  },
+  "timings": {
+    "submit_cli_start": "2026-12-04T21:43:37Z",
+    "submit_cli_exit": "2026-12-04T21:43:39Z (commander CLI exited; poc serve continued)",
+    "accepted_by_daemon": "2026-12-04T21:43:38.998Z",
+    "child_bound": "2026-12-04T21:43:41.315Z",
+    "child_call_execution_started": "2026-12-04T21:43:46.576Z",
+    "child_call_verified": "2026-12-04T21:44:12.096Z",
+    "child_ended": "2026-12-04T21:44:13.848Z",
+    "status_done_observed_by": "2026-12-04T21:44:15Z",
+    "total_seconds_approx": 36
+  },
+  "ens": {
+    "pre": {
+      "research": {
+        "ok": true,
+        "snapshot": {
+          "ensName": "research.subetha-agents.eth",
+          "chainId": 11155111,
+          "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+          "blockNumber": "12271957",
+          "blockHash": "0x020fc2fed9b3fb5881dbc727d15b294708e75bf18b7b13c94d29dd4da7baf89a",
+          "agentContext": "SubEtha research worker agent. Hire it through SubEtha Proof of Call; it signs results with the ETH address record of this name. protocol: subetha-hire/1",
+          "endpoints": {
+            "mcp": "https://witness.subethalabs.com/worker/mcp",
+            "web": "https://demo.subethalabs.com"
+          }
+        }
+      },
+      "worker-01": {
+        "ok": true,
+        "snapshot": {
+          "ensName": "worker-01.subetha-agents.eth",
+          "chainId": 11155111,
+          "address": "0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609",
+          "blockNumber": "12271957",
+          "blockHash": "0x020fc2fed9b3fb5881dbc727d15b294708e75bf18b7b13c94d29dd4da7baf89a",
+          "agentContext": "SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1",
+          "endpoints": {
+            "mcp": "https://witness.subethalabs.com/worker-01/mcp",
+            "web": "https://demo.subethalabs.com/hire"
+          }
+        }
+      }
+    },
+    "post": {
+      "research": {
+        "ok": true,
+        "snapshot": {
+          "ensName": "research.subetha-agents.eth",
+          "chainId": 11155111,
+          "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+          "blockNumber": "12272004",
+          "blockHash": "0x671e5658a34d771b6497e5f309b24335c64521220d76cb67390f259f209a96a8",
+          "agentContext": "SubEtha research worker agent. Hire it through SubEtha Proof of Call; it signs results with the ETH address record of this name. protocol: subetha-hire/1",
+          "endpoints": {
+            "mcp": "https://witness.subethalabs.com/worker/mcp",
+            "web": "https://demo.subethalabs.com"
+          }
+        }
+      },
+      "worker-01": {
+        "ok": true,
+        "snapshot": {
+          "ensName": "worker-01.subetha-agents.eth",
+          "chainId": 11155111,
+          "address": "0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609",
+          "blockNumber": "12272004",
+          "blockHash": "0x671e5658a34d771b6497e5f309b24335c64521220d76cb67390f259f209a96a8",
+          "agentContext": "SubEtha sub-worker agent. Hired by other agents through SubEtha Proof of Call; signs results with the ETH address record of this name. protocol: subetha-hire/1",
+          "endpoints": {
+            "mcp": "https://witness.subethalabs.com/worker-01/mcp",
+            "web": "https://demo.subethalabs.com/hire"
+          }
+        }
+      }
+    }
+  },
+  "hire": {
+    "taskId": "task-626bbe337430",
+    "submit": {
+      "taskId": "task-626bbe337430",
+      "state": "queued",
+      "worker": {
+        "kind": "ens",
+        "name": "research.subetha-agents.eth"
+      },
+      "delegated": {
+        "maxChildren": 1,
+        "childNames": [
+          "worker-01.subetha-agents.eth"
+        ],
+        "note": "The worker may ask this requester to hire sub-workers from childNames. The requester resolves each by ENS, runs and pays its calls with its own key, and checks every payment against the child's budget and every ancestor's before signing."
+      },
+      "ensSnapshot": {
+        "ensName": "research.subetha-agents.eth",
+        "chainId": 11155111,
+        "blockNumber": "12271998",
+        "blockHash": "0x3390d185c455f28a32b44c3ba02751409edf07e8d4ad13c012c3083b6a8ae221",
+        "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+        "endpoint": "https://witness.subethalabs.com/worker/mcp",
+        "pinnedAddress": "54.209.82.135"
+      },
+      "note": "The name was resolved for this hire at one pinned block and its endpoint pinned; the hire records this snapshot and every request to the worker goes to the pinned address. The worker must sign its acceptance with the snapshot's address before anything is paid. Wait with task_status (waitSeconds) until the state is done or failed, then call get_result. A paid call takes about 15 seconds or more."
+    },
+    "status": {
+      "taskId": "task-626bbe337430",
+      "state": "done",
+      "worker": {
+        "kind": "ens",
+        "name": "research.subetha-agents.eth"
+      },
+      "hire": {
+        "ensSnapshot": {
+          "ensName": "research.subetha-agents.eth",
+          "chainId": 11155111,
+          "blockNumber": "12271998",
+          "blockHash": "0x3390d185c455f28a32b44c3ba02751409edf07e8d4ad13c012c3083b6a8ae221",
+          "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+          "endpoint": "https://witness.subethalabs.com/worker/mcp",
+          "pinnedAddress": "54.209.82.135"
+        },
+        "delegation": {
+          "maxChildren": 1,
+          "childNames": [
+            "worker-01.subetha-agents.eth"
+          ],
+          "hires": [
+            {
+              "seq": 1,
+              "ensName": "worker-01.subetha-agents.eth",
+              "state": "supplied",
+              "child": {
+                "childTaskId": "c-9f57ca58bf0e8760acc3f430a4626b89",
+                "paidCalls": 1,
+                "verifiedCalls": 1,
+                "status": "answered",
+                "answerSignatureValid": true
+              }
+            }
+          ]
+        },
+        "signatureChecks": {
+          "acceptance": "valid",
+          "answer": "valid",
+          "signer": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+          "note": "Both texts are rebuilt from the requester's own values and must be signed by the address resolved from ENS for this hire."
+        },
+        "requests": []
+      },
+      "events": [
+        {
+          "type": "worker_accepted",
+          "signatureValid": true
+        },
+        {
+          "type": "worker_answered",
+          "signatureValid": true
+        },
+        {
+          "type": "ended",
+          "why": "done"
+        }
+      ],
+      "next": "Call get_result."
+    },
+    "result": {
+      "taskId": "task-626bbe337430",
+      "state": "done",
+      "worker": {
+        "kind": "ens",
+        "name": "research.subetha-agents.eth"
+      },
+      "endedBecause": "done",
+      "hire": {
+        "ensSnapshot": {
+          "ensName": "research.subetha-agents.eth",
+          "chainId": 11155111,
+          "blockNumber": "12271998",
+          "blockHash": "0x3390d185c455f28a32b44c3ba02751409edf07e8d4ad13c012c3083b6a8ae221",
+          "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+          "endpoint": "https://witness.subethalabs.com/worker/mcp",
+          "pinnedAddress": "54.209.82.135"
+        },
+        "delegation": {
+          "maxChildren": 1,
+          "childNames": [
+            "worker-01.subetha-agents.eth"
+          ],
+          "hires": [
+            {
+              "seq": 1,
+              "ensName": "worker-01.subetha-agents.eth",
+              "state": "supplied",
+              "child": {
+                "childTaskId": "c-9f57ca58bf0e8760acc3f430a4626b89",
+                "paidCalls": 1,
+                "verifiedCalls": 1,
+                "status": "answered",
+                "answerSignatureValid": true
+              }
+            }
+          ]
+        },
+        "signatureChecks": {
+          "acceptance": "valid",
+          "answer": "valid",
+          "signer": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+          "note": "Both texts are rebuilt from the requester's own values and must be signed by the address resolved from ENS for this hire."
+        },
+        "requests": []
+      },
+      "answerFromWorker": {
+        "untrusted": true,
+        "present": true,
+        "text": "Sub-worker worker-01.subetha-agents.eth answered: hello reports message = hello, agent."
+      },
+      "reservedCalls": [],
+      "refusedBeforePayment": [],
+      "quotes": [
+        {
+          "claim": "hello reports message = hello, agent",
+          "quote": "hello, agent",
+          "childTaskId": "c-9f57ca58bf0e8760acc3f430a4626b89",
+          "callNumber": 1,
+          "status": "backed",
+          "where": [
+            "data.message"
+          ]
+        }
+      ],
+      "delegated": {
+        "rootTaskId": "task-626bbe337430",
+        "note": "A sub-worker's signed answer is attribution, not verification: its signature says only that the key its ENS name resolved to when hired wrote that answer. Only calls the requester paid for and verified itself back a claim.",
+        "tree": {
+          "nodes": [
+            {
+              "taskId": "task-626bbe337430",
+              "parentTaskId": null,
+              "depth": 0,
+              "caps": {
+                "total": "6000",
+                "perCall": "3000",
+                "maxCalls": 2,
+                "expiresAtMs": 1796422418654
+              },
+              "used": {
+                "consumed": "2000",
+                "calls": 1,
+                "children": 1
+              }
+            },
+            {
+              "taskId": "c-9f57ca58bf0e8760acc3f430a4626b89",
+              "parentTaskId": "task-626bbe337430",
+              "depth": 1,
+              "caps": {
+                "total": "3000",
+                "perCall": "3000",
+                "maxCalls": 1,
+                "expiresAtMs": 1796422418654
+              },
+              "used": {
+                "consumed": "2000",
+                "calls": 1,
+                "children": 0
+              }
+            }
+          ]
+        },
+        "children": [
+          {
+            "childTaskId": "c-9f57ca58bf0e8760acc3f430a4626b89",
+            "parentSeq": 1,
+            "ensName": "worker-01.subetha-agents.eth",
+            "snapshot": {
+              "address": "0x20e2E26979aE32Eb7836C6C35c95FDE04BE26609",
+              "block": "12271998",
+              "blockHash": "0x3390d185c455f28a32b44c3ba02751409edf07e8d4ad13c012c3083b6a8ae221"
+            },
+            "status": "answered",
+            "reason": null,
+            "attribution": {
+              "acceptanceValid": true,
+              "answerSignatureValid": true
+            },
+            "answerFromSubWorker": {
+              "untrusted": true,
+              "present": true,
+              "text": "hello reports message = hello, agent."
+            },
+            "quotes": [
+              {
+                "claim": "hello reports message = hello, agent",
+                "quote": "hello, agent",
+                "childTaskId": "c-9f57ca58bf0e8760acc3f430a4626b89",
+                "callNumber": 1,
+                "status": "backed",
+                "where": [
+                  "data.message"
+                ]
+              }
+            ],
+            "reservedCalls": [
+              {
+                "callNumber": 1,
+                "zkTlsVerdict": "verified",
+                "totalAtomic": "2000",
+                "paymentId": "0fab6f53-989b-495f-a299-15cb7b31a61b",
+                "provenResponseSha256": "e3c6b3f08aecfc70be69753fec8e7d248f4d8b76d26369e3e5288fb8040db926"
+              }
+            ],
+            "summary": {
+              "paidCalls": 1,
+              "verifiedCalls": 1,
+              "consumed": "2000"
+            },
+            "budget": {
+              "caps": {
+                "total": "3000",
+                "perCall": "3000",
+                "maxCalls": 1,
+                "expiresAtMs": 1796422418654
+              },
+              "used": {
+                "consumed": "2000",
+                "calls": 1
+              }
+            },
+            "problems": []
+          }
+        ],
+        "refusedHires": [],
+        "problems": []
+      },
+      "summary": {
+        "paidCalls": 0,
+        "verifiedCalls": 0,
+        "claims": 1,
+        "backedClaims": 1,
+        "consumed": "0",
+        "totalMax": "6000",
+        "quotes": "all_matched",
+        "uncheckedSentences": 0
+      },
+      "uncheckedSentences": [],
+      "notChecked": [
+        "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+        "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+      ],
+      "nonClaims": [
+        "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+        "what a claim means: a claim can quote a value the API really returned and still say something false about it",
+        "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
+        "that the worker used no other source of information, or made no unpaid request elsewhere",
+        "that the worker chose the best API for the task",
+        "that the worker used no other API",
+        "who ran the executor",
+        "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+        "isolation of the requester's keys from a malicious process of the same user on the same host",
+        "that the upstream executed exactly once",
+        "that the worker showed the response to no one",
+        "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
+        "chain finality",
+        "anything to a third party who does not trust the Router",
+        "that the request or the response stayed private from SubEtha: SubEtha's executor runs the TLS client and sees both in plaintext (removing that plaintext after each execution is an operational control, not a cryptographic guarantee)",
+        "that the Verifier saw nothing of the call: it sees the full request, including its payment header, and the status line and receipt header; it does not see the response body through the protocol",
+        "anything to a party who does not trust SubEtha as the witness and, in proxy mode, its provider-facing network path: the verification is a statement to a requester who trusts SubEtha, not a portable or trustless proof",
+        "that the worker is run independently of SubEtha, which runs the witness (gateway, executor, Router and Verifier)",
+        "who the worker is, who owns its ENS name, who ran the TLS session, or that the answer is correct: the ENS signature says only that the key the name resolved to when hired accepted this task and signed this answer"
+      ],
+      "spent": {
+        "consumedAtomic": "0",
+        "consumed": "0 test USDC",
+        "totalMaxAtomic": "6000",
+        "perCallMaxAtomic": "3000",
+        "reservedCalls": 0,
+        "maxCalls": 2,
+        "scope": "root_ledger_only"
+      },
+      "reportFile": "task-626bbe337430/report.html",
+      "reportFileAbsolute": "~/.subetha-proof-of-call-d1/tasks/task-626bbe337430/report.html",
+      "note": "reservedCalls lists every call the requester reserved budget for, from its own ledger, not from the worker; a reserved call may not have been signed or paid (the Router's payment state is not shown here), and summary.paidCalls counts the same reservations. consumed is conservative: it is the sum of the reserved totals, and a reservation is never returned. A verified call means the named API was called in a session the Router's Verifier witnessed. A matched quote means the quoted value is a whole value of the response the requester decrypted itself; it does not mean the worker's sentence is true. reportFile is relative to the requester's data directory."
+    },
+    "audit": {
+      "taskId": "task-626bbe337430",
+      "mode": "delegated",
+      "disagreements": 0,
+      "tree": {
+        "ok": true,
+        "nodes": 2,
+        "reservations": 1,
+        "interrupted": [],
+        "disagreements": []
+      },
+      "hireSeqs": {
+        "disagreements": []
+      },
+      "children": [
+        {
+          "childTaskId": "c-9f57ca58bf0e8760acc3f430a4626b89",
+          "ensName": "worker-01.subetha-agents.eth",
+          "status": "answered",
+          "calls": [
+            {
+              "callNumber": 1,
+              "savedVerified": true,
+              "ledgerVerified": true,
+              "derivedVerified": true,
+              "checks": {
+                "callMatchesReservation": true,
+                "intentMatchesCall": true,
+                "statusIsThisPurchase": true,
+                "routerPredicateHolds": true,
+                "bundleMatchesGateway": true,
+                "bundleBoundToRouterAttest": true,
+                "releaseIsThisPurchase": true,
+                "freshDecryptOk": true,
+                "proofVerifiedByBinary": true
+              },
+              "disagreements": []
+            }
+          ],
+          "acceptanceValid": true,
+          "answerSignatureValid": true,
+          "disagreements": []
+        }
+      ],
+      "root": {
+        "calls": [],
+        "acceptanceValid": true,
+        "answerSignatureValid": true,
+        "quotesSaved": "all_matched",
+        "quotesRecomputed": "all_matched",
+        "disagreements": []
+      },
+      "file": "~/.subetha-proof-of-call-d1/tasks/task-626bbe337430/requester-home/audit-delegated.json"
+    },
+    "txs": {
+      "inbound": {
+        "tx": "0x7e231443dee7a9716ea25bf41974c47e3012adcfe217c1ba73f2ec9dfa6f48d7",
+        "basescan": "https://sepolia.basescan.org/tx/0x7e231443dee7a9716ea25bf41974c47e3012adcfe217c1ba73f2ec9dfa6f48d7",
+        "status": 1,
+        "block": 67493786,
+        "transfers": [
+          {
+            "from": "0x5cb031b856f133c44a8bdedcf26f181e3e28dc3d",
+            "to": "0x72c3de7fe16df7f2462fc724e0b42db79f0c7689",
+            "atomic": "2000",
+            "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e"
+          }
+        ]
+      },
+      "outbound": {
+        "tx": "0x1de2ccccab0482679b2fc9ab5fa3bcc6c33496a2799226bcdf7bef31b0e8382a",
+        "basescan": "https://sepolia.basescan.org/tx/0x1de2ccccab0482679b2fc9ab5fa3bcc6c33496a2799226bcdf7bef31b0e8382a",
+        "status": 1,
+        "block": 67493793,
+        "transfers": [
+          {
+            "from": "0xdfccefe8a9274b206292c1adfd3e9ed07411e677",
+            "to": "0xb3e7993ed2fc2c79fff220620240f298bba9bf5b",
+            "atomic": "1000",
+            "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e"
+          }
+        ]
+      }
+    }
+  },
+  "earlierAttempt": {
+    "taskId": "task-8ebe6420ec01",
+    "note": "First real nested hire, run with 578b85a before the fix. The hire itself succeeded (W2's call paid and verified, signatures valid), but tree.jsonl line 3 (tree_reserved) was refused by the strict reader because the real Router quote id is 0x + 64 hex (66 characters). Its saved task verdict therefore has no tree/child section and its audit reports disagreements against that saved verdict. Kept as the finding's evidence.",
+    "audit_before_fix": {
+      "taskId": "task-8ebe6420ec01",
+      "mode": "delegated",
+      "disagreements": 2,
+      "tree": {
+        "ok": false,
+        "reason": "tree_journal_line_3",
+        "nodes": 0,
+        "reservations": 0,
+        "interrupted": [],
+        "disagreements": [
+          "tree_journal:tree_journal_line_3"
+        ]
+      },
+      "hireSeqs": {
+        "disagreements": []
+      },
+      "children": [],
+      "root": {
+        "calls": [],
+        "acceptanceValid": true,
+        "answerSignatureValid": false,
+        "quotesSaved": "none_matched",
+        "quotesRecomputed": "none_matched",
+        "disagreements": [
+          "answer_validity_differs"
+        ]
+      },
+      "file": "~/.subetha-proof-of-call-d1/tasks/task-8ebe6420ec01/requester-home/audit-delegated.json"
+    },
+    "txs": {
+      "inbound": {
+        "tx": "0x72875eaf38aa1b6b8c106f96d6c37ea19879930b0891fd1ac06b95484e59c382",
+        "basescan": "https://sepolia.basescan.org/tx/0x72875eaf38aa1b6b8c106f96d6c37ea19879930b0891fd1ac06b95484e59c382",
+        "status": 1,
+        "block": 67491510,
+        "transfers": [
+          {
+            "from": "0x5cb031b856f133c44a8bdedcf26f181e3e28dc3d",
+            "to": "0x72c3de7fe16df7f2462fc724e0b42db79f0c7689",
+            "atomic": "2000",
+            "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e"
+          }
+        ]
+      },
+      "outbound": {
+        "tx": "0x7183640a30cbd686b6a6146e002e9933d5b3a90f4670bf75758c5c257560dbdd",
+        "basescan": "https://sepolia.basescan.org/tx/0x7183640a30cbd686b6a6146e002e9933d5b3a90f4670bf75758c5c257560dbdd",
+        "status": 1,
+        "block": 67491520,
+        "transfers": [
+          {
+            "from": "0xdfccefe8a9274b206292c1adfd3e9ed07411e677",
+            "to": "0xb3e7993ed2fc2c79fff220620240f298bba9bf5b",
+            "atomic": "1000",
+            "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e"
+          }
+        ]
+      }
+    }
+  },
+  "serveLog": [
+    "poc serve: 2026-12-04T21:43:29.180Z poc serve 0.1.0 running (witness https://witness.subethalabs.com, payer 0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D, 2 paid API(s), ENS on); pid 7654",
+    "poc serve: 2026-12-04T21:43:38.998Z request submit: accepted task-626bbe337430",
+    "poc serve: 2026-12-04T21:43:41.315Z requester: hire seq 1: child c-9f57ca58bf0e8760acc3f430a4626b89 bound",
+    "poc serve: 2026-12-04T21:43:45.278Z requester: disclosure: No refund: once the payment is signed, the amount counts as spent whatever happens afterwards.",
+    "poc serve: 2026-12-04T21:43:45.279Z requester: disclosure: The outcome can be 'unknown': the upstream API may or may not have been paid.",
+    "poc serve: 2026-12-04T21:43:45.280Z requester: disclosure: Proxy TLS mode: the Router connects to the Provider and relays ciphertext; the claim trusts the network path between the Router and the Provider.",
+    "poc serve: 2026-12-04T21:43:45.281Z requester: disclosure: The worker reads the API's plaintext response.",
+    "poc serve: 2026-12-04T21:43:45.282Z requester: disclosure: The worker holds the released payment header; it could use it outside the verified session (the loss is bounded to this one call).",
+    "poc serve: 2026-12-04T21:43:46.576Z requester: call 1 execution started (paymentId=0fab6f53-989b-495f-a299-15cb7b31a61b)",
+    "poc serve: 2026-12-04T21:44:12.096Z requester: call 1 VERIFIED",
+    "poc serve: 2026-12-04T21:44:13.848Z requester: hire seq 1: child c-9f57ca58bf0e8760acc3f430a4626b89 ended (answered)",
+    "poc serve: 2026-12-04T21:44:52.409Z stop requested: no new hire or call starts; waiting for the call in flight",
+    "poc serve: 2026-12-04T21:44:52.410Z stopped; the data directory is free"
+  ],
+  "paidCallsInScope": "2 of at most 4 (0.004 test USDC); payer balance after: 15.419 test USDC"
+}

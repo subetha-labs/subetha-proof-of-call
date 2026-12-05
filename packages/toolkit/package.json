@@ -1,0 +1,41 @@
+{
+  "name": "@subetha/proof-of-call",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SubEtha Proof of Call requester toolkit: hire an agent, pay its API calls through the SubEtha Router with your own key, and verify each call with zkTLS before you decrypt it (Base Sepolia test funds only)",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/subetha-labs/subetha-proof-of-call.git",
+    "directory": "packages/toolkit"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "bin": {
+    "poc": "dist/poc.mjs"
+  },
+  "files": [
+    "dist/poc.mjs",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "node build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "viem": "2.58.10",
+    "zod": "4.6.7"
+  }
+}

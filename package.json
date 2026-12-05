@@ -14,10 +14,13 @@
     "requester": "tsx agents/requester/src/cli.ts",
     "worker": "tsx agents/worker/src/cli.ts",
     "live": "tsx live/src/main.ts",
-    "requester-mcp": "tsx agents/requester-mcp/src/server.ts"
+    "requester-mcp": "tsx agents/requester-mcp/src/server.ts",
+    "worker-service": "tsx agents/worker-service/src/main.ts",
+    "poc": "tsx packages/toolkit/src/main.ts"
   },
   "devDependencies": {
     "@types/node": "22.19.0",
+    "esbuild": "0.28.2",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vite": "8.3.8",
@@ -25,7 +28,9 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.17.0",
+    "@noble/curves": "1.9.1",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "viem": "2.58.10",
     "zod": "4.6.7"
   }
 }

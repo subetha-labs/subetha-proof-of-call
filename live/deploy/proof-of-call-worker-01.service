@@ -1,0 +1,61 @@
+# /etc/systemd/system/proof-of-call-worker-01.service
+#
+# The sub-worker of the /hire nested option (variant D; specs/delegated-d.md): the same worker service code as
+# proof-of-call-worker.service (agents/worker-service/), as a second low-privilege process with its OWN user, identity
+# key, data directory and loopback port (127.0.0.1:8791). No Router address or token, no payment credential, no funding
+# key (the service refuses to start while any variable whose name looks like one is set). Its public endpoint is
+# https://witness.subethalabs.com/worker-01/mcp (worker-01's ENS agent-endpoint[mcp] record); Caddy rewrites that path
+# to this process's /mcp on loopback. Deterministic brain (WORKER_BRAIN=scripted): no model credential.
+
+[Unit]
+Description=SubEtha Proof of Call sub-worker worker-01 (MCP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pocworker01
+Group=pocworker01
+# The repository checkout (read-only for this user).
+WorkingDirectory=/srv/poc/poc
+# WORKER_* settings: root-owned, mode 0600, read by systemd only. See live/deploy/proof-of-call-worker-01.env.example.
+EnvironmentFile=/etc/proof-of-call-worker-01.env
+ExecStart=/usr/bin/node --import tsx agents/worker-service/src/main.ts
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+# Its task store. The identity key file (WORKER_SIGNER_KEY_FILE) lives under /etc/proof-of-call-worker-01 (directory
+# 0700, file 0600, both owned by pocworker01) and is only read.
+ReadWritePaths=/var/lib/proof-of-call-worker-01
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+LockPersonality=yes
+UMask=0077
+LimitCORE=0
+
+# Smaller than the research worker: no model loop, at most 4 open tasks.
+MemoryHigh=256M
+MemoryMax=384M
+TasksMax=64
+CPUQuota=25%
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

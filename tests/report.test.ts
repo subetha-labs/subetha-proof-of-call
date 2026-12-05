@@ -4,7 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { escapeHtml, FEE_NOTE, formatUnits6, partiesFromEnv, percent, RELAYER_NOTE, renderReport, reportInputFromEvidence, reportInputFromHome, VERIFIED_HEADLINE, VERIFIED_LEAD, type ReportInput } from "../agents/requester/src/report.js";
+import { escapeHtml, FEE_NOTE, formatUnits6, partiesFromEnv, percent, RELAYER_NOTE, renderReport, reportInputFromEvidence, reportInputFromHome, reportNonClaims, VERIFIED_HEADLINE, VERIFIED_LEAD, type ReportInput } from "../agents/requester/src/report.js";
+import { NON_CLAIMS, WITNESS_CALL_NON_CLAIMS, WITNESS_NON_CLAIMS } from "../packages/protocol/src/index.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
@@ -79,6 +80,15 @@ describe("renderReport: call states", () => {
     expect(html).toContain(`href="https://sepolia.basescan.org/tx/${TX_OUT}"`);
     expect(html).toContain("Paid for this call");
     expect(html).toContain("326 bytes");
+  });
+
+  it("prints the local non-claims for local verdicts and the witness list when a verdict carries the witness lines", () => {
+    const local = renderReport(input());
+    for (const line of NON_CLAIMS) expect(local).toContain(`<li>${escapeHtml(line)}</li>`);
+    for (const line of WITNESS_NON_CLAIMS) expect(local).not.toContain(escapeHtml(line));
+    expect(reportNonClaims([verdict({ nonClaims: [...NON_CLAIMS] })])).toBe(NON_CLAIMS);
+    const witness = renderReport(input({ verdicts: [verdict({ nonClaims: [...WITNESS_CALL_NON_CLAIMS] })] }));
+    for (const line of WITNESS_CALL_NON_CLAIMS) expect(witness).toContain(`<li>${escapeHtml(line)}</li>`);
   });
 
   it("unverified call: headline, the reason in words and as recorded, the amount stays counted, failed checks are FAIL", () => {

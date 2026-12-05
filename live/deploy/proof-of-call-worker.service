@@ -1,0 +1,62 @@
+# /etc/systemd/system/proof-of-call-worker.service
+#
+# The hireable worker service (witness design 9; agents/worker-service/, lane W) on the demo host, as a separate
+# low-privilege process: its own user, no Router address or token, no payment credential, no funding key (K-7; the
+# service itself refuses to start while any variable whose name looks like one is set). Its public endpoint is
+# https://witness.subethalabs.com/worker/mcp (the ENS agent-endpoint[mcp] record); Caddy rewrites that path to this
+# process's /mcp on loopback.
+
+[Unit]
+Description=SubEtha Proof of Call hireable worker (MCP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pocworker
+Group=pocworker
+# The repository checkout (read-only for this user).
+WorkingDirectory=/srv/poc/poc
+# WORKER_* settings and the model credential (ANTHROPIC_API_KEY): root-owned, mode 0600, read by systemd only.
+# See live/deploy/proof-of-call-worker.env.example. Nothing of the live unit's environment is shared.
+EnvironmentFile=/etc/proof-of-call-worker.env
+ExecStart=/usr/bin/node --import tsx agents/worker-service/src/main.ts
+Restart=on-failure
+RestartSec=5
+# The worker starts no child processes; the default control-group kill is right.
+KillMode=control-group
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+# Its task store. The identity key file (WORKER_SIGNER_KEY_FILE) lives under /etc/proof-of-call-worker (directory 0700,
+# file 0600, both owned by pocworker) and is only read.
+ReadWritePaths=/var/lib/proof-of-call-worker
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+LockPersonality=yes
+UMask=0077
+LimitCORE=0
+
+# Small: a model loop and an MCP endpoint, at most 4 open tasks.
+MemoryHigh=512M
+MemoryMax=768M
+TasksMax=64
+CPUQuota=50%
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

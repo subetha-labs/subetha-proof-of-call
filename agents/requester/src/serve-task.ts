@@ -6,6 +6,7 @@ import { privateDir, readJson, writePrivateJson } from "../../../packages/runtim
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { loadMandate, planCall } from "./plan-call.js";
 import type { RouterPort } from "./router.js";
+import type { RequesterTransport } from "./transport-local.js";
 import { verifyTask } from "./task-verdict.js";
 import { verifyCall } from "./verify.js";
 
@@ -44,6 +45,11 @@ export type ServeEvent =
 export interface ServeDeps {
   readonly router: RouterPort;
   readonly lab: Lab;
+  /**
+   * Witness design 6.1. Default: the local hand-off (the worker on this machine runs the session). With the witness
+   * transport the session runs on the witness, so nothing is awaited from the worker's hand-off directory.
+   */
+  readonly transport?: RequesterTransport;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly log?: (line: string) => void;
@@ -139,7 +145,8 @@ export async function serveTask(deps: ServeDeps, options: ServeOptions): Promise
     const target = request.value.api;
     emit({ type: "request", seq, host: target.host, path: target.path });
     if (deps.beforeCall !== undefined) await deps.beforeCall();
-    const planned = await planCall({ router: deps.router, lab: deps.lab, now, ...(deps.log === undefined ? {} : { log: deps.log }) }, { home: options.home, handoffDir: options.handoffDir, target: { method: target.method, host: target.host, path: target.path }, trust: options.trust });
+    const transportDep = deps.transport === undefined ? {} : { transport: deps.transport };
+    const planned = await planCall({ router: deps.router, lab: deps.lab, ...transportDep, now, ...(deps.log === undefined ? {} : { log: deps.log }) }, { home: options.home, handoffDir: options.handoffDir, target: { method: target.method, host: target.host, path: target.path }, trust: options.trust });
     if (!planned.ok) {
       const outcome = planned.stage === "policy" || planned.stage === "mandate" ? "refused" : "failed";
       reply({ seq, outcome, reason: planned.reason.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 120) });
@@ -157,8 +164,11 @@ export async function serveTask(deps: ServeDeps, options: ServeOptions): Promise
     // `failed.json` is the worker saying it gave up on this call. It only shortens the wait: the verdict below is
     // decided from the Router and the requester's own records either way.
     const gaveUp = path.join(planned.handoffCallDir, "failed.json");
-    while (!existsSync(resultFile) && !existsSync(gaveUp) && now() < until && deps.workerGone?.() !== true) await sleep(pollMs);
-    const verified = await verifyCall({ router: deps.router, lab: deps.lab, now, sleep, ...(deps.log === undefined ? {} : { log: deps.log }) }, { home: options.home, handoffDir: options.handoffDir, callNumber: planned.callNumber });
+    // With the witness transport, `verifyCall` collects the bundle from the gateway itself (bounded by the deadline).
+    if (deps.transport?.kind !== "witness") {
+      while (!existsSync(resultFile) && !existsSync(gaveUp) && now() < until && deps.workerGone?.() !== true) await sleep(pollMs);
+    }
+    const verified = await verifyCall({ router: deps.router, lab: deps.lab, ...transportDep, now, sleep, ...(deps.log === undefined ? {} : { log: deps.log }) }, { home: options.home, handoffDir: options.handoffDir, callNumber: planned.callNumber });
     emit({ type: "call_verdict", callNumber: planned.callNumber, verified: verified.ok && verified.verdict.verified, reason: verified.ok ? verified.verdict.unverifiedReason : verified.reason });
     seq += 1;
     lastActivity = now();

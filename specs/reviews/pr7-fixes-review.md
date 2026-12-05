@@ -1,0 +1,9 @@
+REVISE
+
+- **MUST — `agents/worker-service/src/store.ts:62`, `agents/worker-service/src/service.ts:216`: Handle post-rename fsync failure consistently.** If directory fsync throws during acceptance, the record already exists but `launch()` never runs. The request fails; an identical retry returns `accepted: true` from line 187, leaving a task with no brain or timeout that occupies an open slot until restart. Likewise, a failed supply write can leave a visible supply whose retry returns success without waking the waiter. Mark the store/service unusable after an uncertain publication and trigger controlled shutdown/recovery, or explicitly reconcile and durably complete the pending transition before acknowledging retries. Add service-level fault-injection tests for both acceptance and supply; the current test only checks that `put()` throws.
+
+- **SHOULD — `agents/worker-service/src/service.ts:132` (also supply/wall timeout callbacks): Test and document the fatal-storage-error policy.** A synchronous store exception inside these timer callbacks escapes the Promise catches and terminates Node, affecting every hire. Fail-stop behavior is defensible when durability is uncertain, and deployment uses `Restart=on-failure`; silently catching and continuing would be unsafe. Route these failures through the same explicit shutdown policy above and test restart recovery, preferably in a subprocess.
+
+No false audit disagreements identified for consistent local or ENS homes. The `worker_gone` exception preserves existing recovery semantics and remains subject to mandate controls. Accept counting, ENS chain validation, reservation naming, and token comparison look sound; their tests are generally adequate.
+
+Reviewed the supplied changes and supporting persistence/verdict paths; excluded the other author’s changes. `npm run types` passed. Runtime tests were not run because the environment is read-only and those suites write fixtures.

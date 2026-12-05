@@ -69,7 +69,7 @@ Uniswap Foundation $5,000, ENS $5,000, Tachi $1,750, ParticleCS $1,750.
 |---|---|---|---|
 | ParticleCS (Bloxchain Protocol) | Best Governed Agentic App, $1,750 | Close: "who may act, which contracts and actions are allowed" is the bounded-spending-authority half of this project | Latest `@bloxchain/contracts` + `@bloxchain/sdk` on a supported network, one governed Account, public repo with setup/architecture/tx links, video showing one allowed and one rejected action on-chain, root `FEEDBACK.md` + their feedback form |
 | Tachi | Best Agentic App on Bitcoin, $1,750 | Their first example is x402 agent-to-agent payments with spending limits and receipts | A contract deployed with Tachi on Bitcoin Signet and a working end-to-end flow there |
-| ENS | Best Integration of AI Agents with ENSv2, $5,000 (2,000 / 1,500 / 1,000 / 500) | Possible for agent identity; not core | Read on 2026-12-04: ENS must improve the agent's identity or discoverability (not cosmetic); names registered on Sepolia or Mainnet and resolving; no hard-coded values; a link to a working live demo (a video alone does not qualify). An implementation exists on the unmerged branch `ens-identity`; no name is registered |
+| ENS | Best Integration of AI Agents with ENSv2, $5,000 (2,000 / 1,500 / 1,000 / 500) | Core since the witness work: the worker is found by its ENS name, the endpoint record decides where the requester connects and the address record which key must sign before anything is paid | Read on 2026-12-04: ENS must improve the agent's identity or discoverability (not cosmetic); names registered on Sepolia or Mainnet and resolving; no hard-coded values; a link to a working live demo (a video alone does not qualify). Done: `subetha-agents.eth` and `research.subetha-agents.eth` registered on Sepolia through ENSv2 (`specs/ens-registration.md`), resolved per hire (recorded hires: `evidence/witness-hire-20261204T1801Z.md` on the live `/hire` page, `evidence/witness-t7-20261204T174746Z.md` with the toolkit); live demo <https://demo.subethalabs.com/hire>; write-up in `docs/SUBMISSION.md` |
 | Hedera, Uniswap Foundation | — | Not a natural fit | **Unverified today** |
 
 Whether Continuity-track projects are eligible for each partner prize is **unverified**.
@@ -79,19 +79,24 @@ Whether Continuity-track projects are eligible for each partner prize is **unver
 - [ ] Track selected on the dashboard (Continuity)
 - [ ] Pre-existing work disclosed in writing to ETHGlobal (the disclosure below is ready to paste; the README and `docs/SUBMISSION.md` carry it)
 - [x] This repository public, with commit history across the event (<https://github.com/subetha-labs/subetha-proof-of-call>)
-- [x] Router changes made during the event public (pull requests #232, #233 and #234, merged; linked below)
+- [x] Router changes made during the event public (pull requests #232, #233, #234 and #235, merged; linked below)
+- [x] Pre-existing zkTLS source published during the event and disclosed as pre-existing (Router pull request #236, merged)
+- [x] ENS name registered and resolving on Sepolia (ENSv2): `subetha-agents.eth`, `research.subetha-agents.eth` (`specs/ens-registration.md`)
+- [x] Public witness live: <https://witness.subethalabs.com/v1/witness>; first real remote ENS hire recorded (`evidence/witness-t7-20261204T174746Z.md`)
+- [x] Walletless `/hire` live on the public demo and completing hires: <https://demo.subethalabs.com/hire> (two public hires recorded, each call verified: `evidence/witness-hire-20261204T1801Z.md`)
 - [x] `specs/` contains the requirements, designs, tasks, prompts and review records, with the review loop indexed in `specs/reviews/README.md`
 - [x] `docs/AI-USAGE.md` complete (tools, how they were used, the author's decisions, which parts)
 - [x] README: run instructions, the public live demo, transaction links in `evidence/`
 - [x] Public live demo an outside judge can operate without a wallet: <https://demo.subethalabs.com> (operated end to end by a blind outside tester)
 - [ ] Demo video, 2–4 minutes, human voice, ≥ 720p
-- [ ] Up to 3 partner prizes chosen, with the per-partner write-up and any required `FEEDBACK.md`
+- [ ] Up to 3 partner prizes chosen, with the per-partner write-up and any required `FEEDBACK.md` (the ENS write-up and feedback are ready in `docs/SUBMISSION.md`)
 - [ ] Submitted before 2026-12-06 17:00 UTC
 
 ## Pre-existing work disclosure (commit references filled from the local repositories on 2026-12-04)
 
 This project extends existing work by the same author. Of that work, the SubEtha Router is open source
-(MIT, public repository); the zkTLS lab and the SubEtha protocol are in private repositories. Everything
+(MIT, public repository); the zkTLS lab and the SubEtha protocol are in private repositories, and the source of
+the lab's `delivery` binary was published unchanged in the Router repository during the event (see below). Everything
 built during the event is public and MIT-licensed: this repository and the Router pull requests listed below.
 
 **Existed before the hackathon (not built during the event):**
@@ -106,10 +111,18 @@ built during the event is public and MIT-licensed: this repository and the Route
   The testnet run in `evidence/` used an unchanged checkout at `66d1877` (2026-11-27), an ancestor of
   `5b0aef4`.
 - **zkTLS lab binary** (`subetha-zktls-router`) — the TLSNotary-based prover/verifier and circuits the
-  Router's private purchase uses. Version: lab `main` at commit `2e51fbb` (proxy-TLS mode in the `delivery`
-  binary); the built binary's sha256 begins `610c7bca…`, as recorded in the requirements
+  Router's private purchase uses. Version: lab `main` at commit `2e51fbb` (2026-10-26; proxy-TLS mode in the
+  `delivery` binary); the built binary's sha256 begins `610c7bca…`, as recorded in the requirements
   (`specs/proof-of-call-requirements.ja.md`). The binary used for the recorded demo runs was hashed on
   2026-12-04: sha256 `610c7bca5b3154ab86da721f18ed3dd5b1cc0d297da96996d8530c8b2a50e15f`.
+  **Published during the event, as pre-existing work:** the source of this binary was copied, unchanged, into the
+  public MIT Router repository under `zktls/` by pull request subetha-labs/subetha-router#236 (merged 2026-12-04
+  16:24 UTC), so that judges and users can build the binary themselves. The import carries only layout and build
+  changes (dependency paths, build and fetch scripts, licence notices, circuits recompiled without local paths with
+  identical bytecode); it is a fresh copy without the private history. It is **not** new work for the hackathon; the
+  record is `docs/zktls-public-import.md` in the Router repository. A binary built from that layout has sha256
+  `fb330265…c92e` (it differs from `610c7bca…` only by embedded build paths); the requester in the recorded remote
+  hire used such a build.
 - **SubEtha protocol** — the Coordinator, the settle facilitator and zUSDC on testnets.
 
 **Built during the hackathon:**
@@ -130,7 +143,26 @@ built during the event is public and MIT-licensed: this repository and the Route
   2026-12-04 05:03 UTC (image `b-683f970`); its description is at
   <https://router.subethalabs.com/x402/v1/handover>. It is a separate entry from the
   Proof of Call flow below, which uses the zkTLS purchase to verify that the API was used.
-- In this repository, all of it: first commit `6f11966` (2026-12-03 21:54 UTC), and `5c7919a` at the time
+- In the Router repository, the **witness facts read** (task T3b of the witness design): branch
+  `task/witness-facts`, pull request subetha-labs/subetha-router#235, opened and merged on 2026-12-04 (merged 16:18
+  UTC). It records the inbound payer of a private purchase on its settle row and adds a loopback-only listener, off
+  unless configured, that returns a purchase's facts (and its final order while it awaits its session) to the witness
+  gateway after the Router's own ownership check. The public routes are unchanged. Independent review: request
+  changes (one must, fixed by moving the route to its own listener), then approve. Requirements, design and review
+  record: `docs/witness-facts.md` in the Router repository. The witness Router on the demo host runs Router `9f111c3`.
+- **ENS names** on Sepolia through ENSv2, registered on 2026-12-04 (about 15:46 UTC): `subetha-agents.eth` and the
+  worker subname `research.subetha-agents.eth`, with their own resolver and subregistry proxies and ENSIP-26 records.
+  Contracts and transactions: `specs/ens-registration.md`.
+- In this repository, the **witness work** (2026-12-04 15:02 UTC, commit `3a5c68e`, to 17:56 UTC, `d144566`, and later
+  commits on the same branch): the execution gateway, execution store, scheduler and TLS executor runner on the
+  witness host (`witness/`, live at <https://witness.subethalabs.com>); the hireable worker service
+  (`agents/worker-service/`) and its ENS identity (resolution at a pinned block, pinned and guarded HTTPS, acceptance
+  and answer signatures, `packages/identity/`); the requester's witness transport, hire orchestrator and offline audit
+  (`agents/requester/`); the requester toolkit `poc` (`packages/toolkit/`, with the vendored MIT Router client in
+  `packages/router-client/`); and the walletless `/hire` page on the live demo (`live/`). Requirements, design, tasks
+  and every review record: `specs/witness-*.md`, `specs/reviews/witness-*.md`.
+- In this repository, all of it except the vendored Router client in `packages/router-client` (pre-existing MIT Router
+  code copied with attribution and its source commit): first commit `6f11966` (2026-12-03 21:54 UTC), and `5c7919a` at the time
   this section was filled (2026-12-03 22:34 UTC); later commits are in the public history.
   The head commit is the repository head at submission (`2a04270` was the head before the commit that
   wrote this line).
@@ -144,8 +176,8 @@ built during the event is public and MIT-licensed: this repository and the Route
   recorded runs (`showcase/`); the reports; the testnet evidence (`evidence/`); the specs and review records
   (`specs/`); and the documentation.
 
-Link: Router <https://github.com/subetha-labs/subetha-router> (public). The zkTLS lab
-(`subetha-labs/subetha-zktls-router`) and the SubEtha protocol (`subetha-labs/subetha-protocol`) are private
-repositories and cannot be opened from outside.
+Link: Router <https://github.com/subetha-labs/subetha-router> (public; the `delivery` source is in its `zktls/`).
+The zkTLS lab (`subetha-labs/subetha-zktls-router`, with its history) and the SubEtha protocol
+(`subetha-labs/subetha-protocol`) are private repositories and cannot be opened from outside.
 
 Judges should evaluate only the second list.

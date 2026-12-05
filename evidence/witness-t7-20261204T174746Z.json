@@ -1,0 +1,569 @@
+{
+  "what": "T7: first real end-to-end hire from a remote requester (owner's laptop, macOS arm64) through the public witness origin",
+  "runAtUtc": "2026-12-04T17:47:08Z/2026-12-04T17:47:46Z",
+  "witnessOrigin": "https://witness.subethalabs.com",
+  "deployed": {
+    "subetha-proof-of-call": "1534150 (task/witness-integration) on the demo host; catalogue file replaced by the provider-shaped example (version 2026-12-05.2)",
+    "router": "subetha-router 9f111c3",
+    "executorVersion": "c902b3a92988d544cacd876f02e29a01535f9503e3ceaa0920a4695caa8e49b4"
+  },
+  "requester": {
+    "tool": "poc (packages/toolkit dist/poc.mjs, built locally) over stdio, driven by an MCP SDK client",
+    "payer": "0x5cb031b856f133c44a8BdEdCF26f181e3E28DC3D",
+    "routerPrincipal": "witness-public",
+    "localDeliverySha256": "fb330265653d23a8cfbfef05500b408d9e488a7f5d0ba84f2f23f77ac976c92e",
+    "ceilings": {
+      "REQUESTER_MAX_TOTAL_ATOMIC": "48000",
+      "REQUESTER_MAX_PER_CALL_ATOMIC": "12000"
+    }
+  },
+  "noSecrets": "No key, token, owner key, payment header or API key is in this file (scanned before saving).",
+  "freeCallsBeforeHire": [
+    {
+      "at": "2026-12-04T17:46:23.270Z",
+      "tool": "list_providers",
+      "args": {},
+      "isError": false,
+      "result": {
+        "providers": [
+          {
+            "id": "eth-snapshot",
+            "description": "ETH perpetual market snapshot: mark price, previous day price, 24h change (SubEtha's own x402 Provider)",
+            "api": "GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot",
+            "priceAtomic": "10000",
+            "price": "0.01 test USDC per call, plus the Router's fee",
+            "routerProfile": "priv-a-x402-get"
+          },
+          {
+            "id": "hello",
+            "description": "A greeting from a third-party x402 test API",
+            "api": "GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello",
+            "priceAtomic": "1000",
+            "price": "0.001 test USDC per call, plus the Router's fee",
+            "routerProfile": "priv-3p-x402-get"
+          }
+        ],
+        "limits": {
+          "maxTotalAtomicForAllHires": "48000",
+          "alreadyCommittedAtomic": "0",
+          "maxPerCallAtomic": "12000",
+          "maxCalls": 6,
+          "maxExpiryMinutes": 60
+        },
+        "note": "Amounts are in the token's smallest unit (6 decimals: 10000 = 0.01). A per-call cap must cover the API's price plus the Router's fee. The ceiling counts every hire this data directory has ever accepted and is kept on disk. Base Sepolia test funds only."
+      }
+    },
+    {
+      "at": "2026-12-04T17:46:23.273Z",
+      "tool": "resolve_worker",
+      "args": {
+        "name": "research.subetha-agents.eth"
+      },
+      "isError": false,
+      "result": {
+        "ensName": "research.subetha-agents.eth",
+        "chainId": 11155111,
+        "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+        "blockNumber": "12270928",
+        "blockHash": "0x7e196b0cf026811328b484048382d8b0465be8a5df48722c3ae629c292bcf8d7",
+        "endpoints": {
+          "mcp": "https://witness.subethalabs.com/worker/mcp",
+          "web": "https://demo.subethalabs.com"
+        },
+        "agentContext": {
+          "untrusted": true,
+          "text": "SubEtha research worker agent. Hire it through SubEtha Proof of Call; it signs results with the ETH address record of this name. protocol: subetha-hire/1"
+        },
+        "note": "Read at one pinned Sepolia block (CCIP-Read off). A hire resolves the name again and records its own snapshot; the worker must sign its acceptance with this address before anything is paid. agentContext is the worker's own text."
+      }
+    }
+  ],
+  "toolCalls": [
+    {
+      "at": "2026-12-04T17:46:28.714Z",
+      "tool": "create_mandate",
+      "args": {
+        "allowedApis": [
+          "eth-snapshot",
+          "hello"
+        ],
+        "perCallMax": "12000",
+        "totalMax": "30000",
+        "maxCalls": 2,
+        "expiresInMinutes": 30
+      },
+      "isError": false,
+      "result": {
+        "mandateId": "mandate-45dd4473b1bd",
+        "summary": "A worker hired under this mandate may be paid for calls to GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot, GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello only; at most 0.012 test USDC per call, 0.03 in total, 2 call(s); until 2026-12-04T18:16:28.716Z.",
+        "allowedApis": [
+          "eth-snapshot",
+          "hello"
+        ],
+        "perCallMaxAtomic": "12000",
+        "totalMaxAtomic": "30000",
+        "maxCalls": 2,
+        "expiresAt": "2026-12-04T18:16:28.716Z",
+        "note": "The mandate stays with the requester. The task given to the worker names the APIs it may ask for, not the amounts."
+      }
+    },
+    {
+      "at": "2026-12-04T17:46:28.717Z",
+      "tool": "resolve_worker",
+      "args": {
+        "name": "research.subetha-agents.eth"
+      },
+      "isError": false,
+      "result": {
+        "ensName": "research.subetha-agents.eth",
+        "chainId": 11155111,
+        "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+        "blockNumber": "12270929",
+        "blockHash": "0x10f506360b515e676bdfe044d1e586638c2fc34ae0cebc91ab6221c34760d4e9",
+        "endpoints": {
+          "mcp": "https://witness.subethalabs.com/worker/mcp",
+          "web": "https://demo.subethalabs.com"
+        },
+        "agentContext": {
+          "untrusted": true,
+          "text": "SubEtha research worker agent. Hire it through SubEtha Proof of Call; it signs results with the ETH address record of this name. protocol: subetha-hire/1"
+        },
+        "note": "Read at one pinned Sepolia block (CCIP-Read off). A hire resolves the name again and records its own snapshot; the worker must sign its acceptance with this address before anything is paid. agentContext is the worker's own text."
+      }
+    },
+    {
+      "at": "2026-12-04T17:46:28.914Z",
+      "tool": "hire_worker",
+      "args": {
+        "mandateId": "mandate-45dd4473b1bd",
+        "task": "Report the current ETH mark price and its 24h change from the ETH market snapshot API, and quote the greeting returned by the hello API. Use each API at most once.",
+        "worker": {
+          "kind": "ens",
+          "name": "research.subetha-agents.eth"
+        }
+      },
+      "isError": false,
+      "result": {
+        "taskId": "task-b2173b2c64fc",
+        "state": "queued",
+        "worker": {
+          "kind": "ens",
+          "name": "research.subetha-agents.eth"
+        },
+        "ensSnapshot": {
+          "ensName": "research.subetha-agents.eth",
+          "chainId": 11155111,
+          "blockNumber": "12270929",
+          "blockHash": "0x10f506360b515e676bdfe044d1e586638c2fc34ae0cebc91ab6221c34760d4e9",
+          "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+          "endpoint": "https://witness.subethalabs.com/worker/mcp",
+          "pinnedAddress": "54.209.82.135"
+        },
+        "note": "The name was resolved for this hire at one pinned block and its endpoint pinned; the hire records this snapshot and every request to the worker goes to the pinned address. The worker must sign its acceptance with the snapshot's address before anything is paid. Wait with task_status (waitSeconds) until the state is done or failed, then call get_result. A paid call takes about 15 seconds or more."
+      }
+    },
+    {
+      "at": "2026-12-04T17:46:29.021Z",
+      "tool": "task_status",
+      "args": {
+        "taskId": "task-b2173b2c64fc",
+        "waitSeconds": 50
+      },
+      "isError": false,
+      "result": {
+        "taskId": "task-b2173b2c64fc",
+        "state": "running",
+        "worker": {
+          "kind": "ens",
+          "name": "research.subetha-agents.eth"
+        },
+        "hire": {
+          "ensSnapshot": {
+            "ensName": "research.subetha-agents.eth",
+            "chainId": 11155111,
+            "blockNumber": "12270929",
+            "blockHash": "0x10f506360b515e676bdfe044d1e586638c2fc34ae0cebc91ab6221c34760d4e9",
+            "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+            "endpoint": "https://witness.subethalabs.com/worker/mcp",
+            "pinnedAddress": "54.209.82.135"
+          },
+          "signatureChecks": {
+            "acceptance": "valid",
+            "answer": "pending",
+            "signer": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+            "note": "Both texts are rebuilt from the requester's own values and must be signed by the address resolved from ENS for this hire."
+          },
+          "requests": [
+            {
+              "seq": 1,
+              "apiId": "eth-snapshot",
+              "state": "supplied",
+              "callNumber": 1,
+              "suppliedOutcome": "verified"
+            },
+            {
+              "seq": 2,
+              "apiId": "hello",
+              "state": "planning",
+              "callNumber": 2
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "worker_accepted",
+            "signatureValid": true
+          },
+          {
+            "type": "worker_asked",
+            "seq": 1,
+            "apiId": "eth-snapshot"
+          },
+          {
+            "type": "call_verdict",
+            "seq": 1,
+            "callNumber": 1,
+            "verified": true
+          },
+          {
+            "type": "result_supplied_to_worker",
+            "seq": 1,
+            "outcome": "verified"
+          },
+          {
+            "type": "worker_asked",
+            "seq": 2,
+            "apiId": "hello"
+          }
+        ],
+        "next": "Wait again with waitSeconds."
+      }
+    },
+    {
+      "at": "2026-12-04T17:47:19.255Z",
+      "tool": "task_status",
+      "args": {
+        "taskId": "task-b2173b2c64fc",
+        "waitSeconds": 50
+      },
+      "isError": false,
+      "result": {
+        "taskId": "task-b2173b2c64fc",
+        "state": "done",
+        "worker": {
+          "kind": "ens",
+          "name": "research.subetha-agents.eth"
+        },
+        "hire": {
+          "ensSnapshot": {
+            "ensName": "research.subetha-agents.eth",
+            "chainId": 11155111,
+            "blockNumber": "12270929",
+            "blockHash": "0x10f506360b515e676bdfe044d1e586638c2fc34ae0cebc91ab6221c34760d4e9",
+            "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+            "endpoint": "https://witness.subethalabs.com/worker/mcp",
+            "pinnedAddress": "54.209.82.135"
+          },
+          "signatureChecks": {
+            "acceptance": "valid",
+            "answer": "valid",
+            "signer": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+            "note": "Both texts are rebuilt from the requester's own values and must be signed by the address resolved from ENS for this hire."
+          },
+          "requests": [
+            {
+              "seq": 1,
+              "apiId": "eth-snapshot",
+              "state": "supplied",
+              "callNumber": 1,
+              "suppliedOutcome": "verified"
+            },
+            {
+              "seq": 2,
+              "apiId": "hello",
+              "state": "supplied",
+              "callNumber": 2,
+              "suppliedOutcome": "verified"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "worker_accepted",
+            "signatureValid": true
+          },
+          {
+            "type": "worker_asked",
+            "seq": 1,
+            "apiId": "eth-snapshot"
+          },
+          {
+            "type": "call_verdict",
+            "seq": 1,
+            "callNumber": 1,
+            "verified": true
+          },
+          {
+            "type": "result_supplied_to_worker",
+            "seq": 1,
+            "outcome": "verified"
+          },
+          {
+            "type": "worker_asked",
+            "seq": 2,
+            "apiId": "hello"
+          },
+          {
+            "type": "call_verdict",
+            "seq": 2,
+            "callNumber": 2,
+            "verified": true
+          },
+          {
+            "type": "result_supplied_to_worker",
+            "seq": 2,
+            "outcome": "verified"
+          },
+          {
+            "type": "worker_answered",
+            "signatureValid": true
+          },
+          {
+            "type": "ended",
+            "why": "done"
+          }
+        ],
+        "next": "Call get_result."
+      }
+    },
+    {
+      "at": "2026-12-04T17:47:42.924Z",
+      "tool": "get_result",
+      "args": {
+        "taskId": "task-b2173b2c64fc"
+      },
+      "isError": false,
+      "result": {
+        "taskId": "task-b2173b2c64fc",
+        "state": "done",
+        "worker": {
+          "kind": "ens",
+          "name": "research.subetha-agents.eth"
+        },
+        "endedBecause": "done",
+        "hire": {
+          "ensSnapshot": {
+            "ensName": "research.subetha-agents.eth",
+            "chainId": 11155111,
+            "blockNumber": "12270929",
+            "blockHash": "0x10f506360b515e676bdfe044d1e586638c2fc34ae0cebc91ab6221c34760d4e9",
+            "address": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+            "endpoint": "https://witness.subethalabs.com/worker/mcp",
+            "pinnedAddress": "54.209.82.135"
+          },
+          "signatureChecks": {
+            "acceptance": "valid",
+            "answer": "valid",
+            "signer": "0x3b206324A6237Ed7Dc5CA6F6694Bc7f895c49Bb3",
+            "note": "Both texts are rebuilt from the requester's own values and must be signed by the address resolved from ENS for this hire."
+          },
+          "requests": [
+            {
+              "seq": 1,
+              "apiId": "eth-snapshot",
+              "state": "supplied",
+              "callNumber": 1,
+              "suppliedOutcome": "verified"
+            },
+            {
+              "seq": 2,
+              "apiId": "hello",
+              "state": "supplied",
+              "callNumber": 2,
+              "suppliedOutcome": "verified"
+            }
+          ]
+        },
+        "answerFromWorker": {
+          "untrusted": true,
+          "present": true,
+          "text": "The ETH perpetual mark price is 1550.8 USD, with a previous day price of 1604.7. The 24h change is -53.9 in absolute terms, or -3.35 percent. The hello API returned the greeting \"hello, agent\"."
+        },
+        "paidCalls": [
+          {
+            "callNumber": 1,
+            "api": "GET https://provider-x402-base.subethalabs.com/v1/eth/snapshot",
+            "zkTlsVerdict": "verified",
+            "totalAtomic": "11000",
+            "paymentId": "a1728528-3fb0-49e3-b69d-2c1bf57f0ab7",
+            "requesterToRouterTx": "https://sepolia.basescan.org/tx/0x1a5f147086bcca66f05abcc79b6ddc3481ef54960fb7632f93f7ca6c622eee9a",
+            "routerToApiTx": "https://sepolia.basescan.org/tx/0x07d0c2cac2952c7e919540eb515d4cbb508e04dfe662ecee7044d6045dc349af",
+            "provenResponseSha256": "96d662a66ae2486647ecb3507f0d95961dabd6910008024cd245bc3435c02845"
+          },
+          {
+            "callNumber": 2,
+            "api": "GET https://tollbooth-hello-testnet.sjwilliams8.workers.dev/hello",
+            "zkTlsVerdict": "verified",
+            "totalAtomic": "2000",
+            "paymentId": "c2c410ca-980a-4de4-bb50-db2562b5cbec",
+            "requesterToRouterTx": "https://sepolia.basescan.org/tx/0x3ddc6c41fdb533d6489b285630f1cfaf034570985055b73e865c3ca452356ce8",
+            "routerToApiTx": "https://sepolia.basescan.org/tx/0x62c3ce762d61b7fc96ce2b188a7f9ac62eb7c0030bb8993dbd6a731ed476082c",
+            "provenResponseSha256": "5b2e99abaa6ad23fa720a95b1daa58d0d4c6e1bc7a5be53384a5f100c74bd7b7"
+          }
+        ],
+        "refusedBeforePayment": [],
+        "quotes": [
+          {
+            "claim": "ETH mark price is 1550.8",
+            "quote": "1550.8",
+            "callNumber": 1,
+            "status": "backed",
+            "where": [
+              "data.markPx"
+            ]
+          },
+          {
+            "claim": "Previous day price is 1604.7",
+            "quote": "1604.7",
+            "callNumber": 1,
+            "status": "backed",
+            "where": [
+              "data.prevDayPx"
+            ]
+          },
+          {
+            "claim": "24h absolute change is -53.9",
+            "quote": "-53.9",
+            "callNumber": 1,
+            "status": "backed",
+            "where": [
+              "data.change24h.absolute"
+            ]
+          },
+          {
+            "claim": "24h percent change is -3.35",
+            "quote": "-3.35",
+            "callNumber": 1,
+            "status": "backed",
+            "where": [
+              "data.change24h.percent"
+            ]
+          },
+          {
+            "claim": "The greeting was hello, agent",
+            "quote": "hello, agent",
+            "callNumber": 2,
+            "status": "backed",
+            "where": [
+              "data.message"
+            ]
+          }
+        ],
+        "summary": {
+          "paidCalls": 2,
+          "verifiedCalls": 2,
+          "claims": 5,
+          "backedClaims": 5,
+          "consumed": "13000",
+          "totalMax": "30000",
+          "quotes": "all_matched",
+          "uncheckedSentences": 0
+        },
+        "uncheckedSentences": [],
+        "notChecked": [
+          "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+          "what a claim means: a claim can quote a value the API really returned and still say something false about it"
+        ],
+        "nonClaims": [
+          "the answer's own text: only the quotes of the listed claims are compared with proven responses, and a sentence without a matched quote is not checked at all",
+          "what a claim means: a claim can quote a value the API really returned and still say something false about it",
+          "that the worker's reasoning, arithmetic or wording is correct: a backed claim only quotes text that the named API really returned in a verified call",
+          "that the worker used no other source of information, or made no unpaid request elsewhere",
+          "that the worker chose the best API for the task",
+          "that the worker used no other API",
+          "who ran the executor",
+          "that the worker does not collude with an attacker on the Router-to-Provider path (proxy mode)",
+          "isolation of the requester's keys from a malicious process of the same user on the same host",
+          "that the upstream executed exactly once",
+          "that the worker showed the response to no one",
+          "the name or content of the Provider's receipt header: the requester checks only that the Router recorded a receipt digest",
+          "chain finality",
+          "anything to a third party who does not trust the Router"
+        ],
+        "spent": {
+          "consumedAtomic": "13000",
+          "consumed": "0.013 test USDC",
+          "totalMaxAtomic": "30000",
+          "perCallMaxAtomic": "12000",
+          "paidCalls": 2,
+          "maxCalls": 2
+        },
+        "reportFile": "task-b2173b2c64fc/report.html",
+        "reportFileAbsolute": "/Users/peaceandwhisky/.subetha-proof-of-call-t7/tasks/task-b2173b2c64fc/report.html",
+        "note": "paidCalls comes from the requester's own ledger, not from the worker. A verified call means the named API was called in a session the Router's Verifier witnessed. A matched quote means the quoted value is a whole value of the response the requester decrypted itself; it does not mean the worker's sentence is true. reportFile is relative to the requester's data directory."
+      }
+    },
+    {
+      "at": "2026-12-04T17:47:42.926Z",
+      "tool": "audit_task",
+      "args": {
+        "taskId": "task-b2173b2c64fc"
+      },
+      "isError": false,
+      "result": {
+        "taskId": "task-b2173b2c64fc",
+        "disagreements": 0,
+        "calls": [
+          {
+            "callNumber": 1,
+            "savedVerified": true,
+            "ledgerVerified": true,
+            "derivedVerified": true,
+            "checks": {
+              "callMatchesReservation": true,
+              "intentMatchesCall": true,
+              "statusIsThisPurchase": true,
+              "routerPredicateHolds": true,
+              "bundleMatchesGateway": true,
+              "bundleBoundToRouterAttest": true,
+              "releaseIsThisPurchase": true,
+              "freshDecryptOk": true,
+              "proofVerifiedByBinary": true
+            },
+            "disagreements": []
+          },
+          {
+            "callNumber": 2,
+            "savedVerified": true,
+            "ledgerVerified": true,
+            "derivedVerified": true,
+            "checks": {
+              "callMatchesReservation": true,
+              "intentMatchesCall": true,
+              "statusIsThisPurchase": true,
+              "routerPredicateHolds": true,
+              "bundleMatchesGateway": true,
+              "bundleBoundToRouterAttest": true,
+              "releaseIsThisPurchase": true,
+              "freshDecryptOk": true,
+              "proofVerifiedByBinary": true
+            },
+            "disagreements": []
+          }
+        ],
+        "hire": {
+          "acceptanceValid": true,
+          "answerSignatureValid": true,
+          "suppliedDigestsMatch": true,
+          "disagreements": []
+        },
+        "task": {
+          "quotesSaved": "all_matched",
+          "quotesRecomputed": "all_matched",
+          "disagreements": []
+        },
+        "note": "Re-derived from the requester's saved evidence only; nothing was asked of the Router or the worker, and nothing was added to the ledger."
+      }
+    }
+  ]
+}

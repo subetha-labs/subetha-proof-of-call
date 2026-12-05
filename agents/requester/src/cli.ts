@@ -14,6 +14,9 @@
  *   verify-task  decide the task verdict again from this home
  *   task-report  write the HTML page of the task
  *
+ * `plan-call`, `verify` and `serve-task` take `--witness` to run each paid call's session on SubEtha's witness gateway
+ * (SUBETHA_WITNESS_ORIGIN, see transport-witness.ts) instead of handing it to a worker on this machine.
+ *
  * Secrets come from the environment only and are never printed (see router.ts for the variable names).
  */
 import { existsSync, writeFileSync } from "node:fs";
@@ -26,7 +29,9 @@ import { labFromEnv } from "../../../packages/runtime/src/lab.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { loadMandate, planCall } from "./plan-call.js";
 import { partiesFromEnv, renderReport, reportInputFromEvidence, reportInputFromHome } from "./report.js";
-import { routerFromEnv } from "./router.js";
+import { routerFromEnv, signPersonalWithKey } from "./router.js";
+import type { RequesterTransport } from "./transport-local.js";
+import { witnessTransportFromEnv } from "./transport-witness.js";
 import { agentTaskOf, serveTask, type AgentApiSpec } from "./serve-task.js";
 import { readTrace, renderTaskReport } from "./task-report.js";
 import { verifyTask } from "./task-verdict.js";
@@ -223,6 +228,18 @@ async function main(): Promise<void> {
       process.stderr.write(`requester: ${router.reason}\n`);
       process.exit(1);
     }
+    // `--witness`: the session runs on SubEtha's witness gateway (witness design 6.1) instead of the local hand-off.
+    // The execution request is signed with the same funding key as the purchase, read at signing time only.
+    let transportDep: { transport?: RequesterTransport } = {};
+    if (args.includes("--witness")) {
+      const signText = router.router.signPersonal?.bind(router.router) ?? ((text: string) => signPersonalWithKey(env["SUBETHA_PAYER_PRIVATE_KEY"], text));
+      const witness = witnessTransportFromEnv(env, home, signText);
+      if (!witness.ok) {
+        process.stderr.write(`requester: ${witness.reason}\n`);
+        process.exit(1);
+      }
+      transportDep = { transport: witness.transport };
+    }
     if (command === "serve-task") {
       // Agent mode: answer the worker's requests for paid calls until it returns its answer, then decide the task.
       const trust = (argOf(args, "trust") ?? "mozilla") as Trust;
@@ -232,7 +249,7 @@ async function main(): Promise<void> {
       }
       const idle = Number(argOf(args, "idle-seconds") ?? "180");
       const result = await serveTask(
-        { router: router.router, lab: lab.lab, log, onEvent: (event) => log(`requester: event ${JSON.stringify(event)}`) },
+        { router: router.router, lab: lab.lab, ...transportDep, log, onEvent: (event) => log(`requester: event ${JSON.stringify(event)}`) },
         { home, handoffDir, trust, idleTimeoutMs: (Number.isFinite(idle) && idle > 0 ? idle : 180) * 1000 },
       );
       out(result.ok ? { ended: result.ended, verdict: result.verdict, file: result.verdictFile } : result);
@@ -251,14 +268,14 @@ async function main(): Promise<void> {
         process.stderr.write("requester: --trust must be mozilla or lab-fixture-ca\n");
         process.exit(2);
       }
-      const result = await planCall({ router: router.router, lab: lab.lab, log }, { home, handoffDir, target, trust });
+      const result = await planCall({ router: router.router, lab: lab.lab, ...transportDep, log }, { home, handoffDir, target, trust });
       // The console shows no bearer, no ownerKey and no key: only identifiers, amounts and deadlines.
       out(result.ok ? { handedOver: true, callNumber: result.callNumber, paymentId: result.paymentId, handoff: result.handoffCallDir, amounts: result.call.amounts, tls: result.call.tls, deadlines: result.call.deadlines } : result);
       if (!result.ok) process.exit(1);
       return;
     }
     const callNumber = Number(need(args, "call"));
-    const result = await verifyCall({ router: router.router, lab: lab.lab, log }, { home, handoffDir, callNumber });
+    const result = await verifyCall({ router: router.router, lab: lab.lab, ...transportDep, log }, { home, handoffDir, callNumber });
     out(result.ok ? { verdict: result.verdict, file: result.verdictFile, ...(result.recorded === "earlier" ? { alreadyRecorded: true } : {}) } : result);
     if (!result.ok || !result.verdict.verified) process.exit(1);
     return;

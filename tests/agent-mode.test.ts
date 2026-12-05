@@ -14,7 +14,7 @@ import { decideTaskVerdict, isWeakQuote, jsonLeaves, numbersIn, occursAsToken, q
 import { readTrace, renderTaskReport } from "../agents/requester/src/task-report.js";
 import { quoteFirstValues, responseTextOf, runAgent, scriptedBrain, type Brain, type CallOutcome } from "../agents/worker/src/agent.js";
 import { actionLoopBrain, CLAUDE_CLI_ENV_ALLOW, claudeCliComplete, claudeCliEnv, modelBrainFromEnv, parseAction, SYSTEM_PROMPT, turnPrompt, type Complete } from "../agents/worker/src/brains.js";
-import { parseAgentAnswer, parseAgentTask, parseCallRequest, parseMandate, TASK_NOT_CHECKED, type AnswerClaim, type Mandate, type TaskVerdict } from "../packages/protocol/src/index.js";
+import { parseAgentAnswer, parseAgentTask, parseCallRequest, parseMandate, TASK_NON_CLAIMS, TASK_NOT_CHECKED, type AnswerClaim, type Mandate, type TaskVerdict } from "../packages/protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../packages/runtime/src/fsutil.js";
 import { agentMandateDoc, agentWorld, APIS, ETH_RESPONSE, HOSTILE_RESPONSE, type AgentWorld } from "./agent-doubles.js";
 import { CANARY } from "./fakes.js";
@@ -262,6 +262,8 @@ describe("a worker whose answer is not what the APIs said", () => {
     const result = verifyTask({ home, handoffDir: handoff });
     expect(result.ok && result.verdict.answer.present).toBe(false);
     expect(mandate.taskId).toBe("task-1");
+    // A local task verdict keeps the local list unchanged.
+    expect(result.ok && result.verdict.nonClaims).toEqual(TASK_NON_CLAIMS);
   });
 });
 

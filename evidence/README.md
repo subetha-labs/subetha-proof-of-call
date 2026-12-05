@@ -1,6 +1,6 @@
 # evidence/
 
-**Note on two saved pages:** `agent-mode-report-model-20261204.html` and `agent-mode-report-mcp-20261204.html` were saved before the wording of the reports was corrected on 2026-12-04 (they say a matched quote "shows where the value came from" and name only the Router as what a requester trusts). They were rendered from requester homes that are not kept in this repository, so they are left as saved. The current wording — a matched quote is a whole value of a verified response and does not establish how the answer was produced; in proxy mode the Router-to-provider network path is trusted too — is in the README section "What the requester's record establishes, and what it does not".
+**Note on two saved pages:** `agent-mode-report-model-20261204.html` and `agent-mode-report-mcp-20261204.html` were saved before the wording of the reports was corrected on 2026-12-04 (they say a matched quote "shows where the value came from" and name only the Router as what a requester trusts). They were rendered from requester homes that are not kept in this repository, so they are left as saved. The current wording — a matched quote is a whole value of a verified response and does not establish how the answer was produced; in proxy mode the Router-to-provider network path is trusted too — is in the README section "What this does and does not prove".
 
 Records of real runs: transaction hashes with explorer links, the verdict of each call (Router checks, local decryption result, settlement references, the three amounts, the non-claims) and the requester's budget ledger. No payment header values, no private keys, no ownerKey, no order preimages, no local paths.
 
@@ -9,6 +9,13 @@ Records of real runs: transaction hashes with explorer links, the verdict of eac
 A file named `synthetic-*` comes from a run with the lab fixture CA and no funds; `testnet-*` from a run with public PKI on Base Sepolia.
 
 The order ids in the files below were derived with the domain tag in use at the time of those runs (`subetha-delegation-v1`); the tag is now `subetha-proof-of-call-v1`.
+
+**Witness runs (requester and worker anywhere, every call on SubEtha's witness, worker found by ENS)** are described in their own Markdown files:
+
+- [`witness-t7-20261204T174746Z.md`](witness-t7-20261204T174746Z.md) — a laptop running the toolkit `poc` hired `research.subetha-agents.eth` through the public witness: 2 of 2 calls verified, 5 of 5 quotes matched.
+- [`witness-hire-20261204T1801Z.md`](witness-hire-20261204T1801Z.md) — two hires on the walletless public page <https://demo.subethalabs.com/hire>: each one call verified, 6 of 6 and 3 of 3 quotes matched (the no-call contrast 0 of 6 and 0 of 3), about 35 s each.
+- [`witness-hire-nested-20261205T0019Z.md`](witness-hire-nested-20261205T0019Z.md) — one nested hire through the public page's API: `research.subetha-agents.eth` hired `worker-01.subetha-agents.eth`, the sub-worker's call verified, the top worker's claim backed by it.
+- [`delegated-d-real-20261204T214337Z.md`](delegated-d-real-20261204T214337Z.md) — the first real nested hire, run from `poc serve` on the owner's Mac, after the commander had exited; `poc audit` found 0 disagreements.
 
 ## testnet-20261204-proof-of-call.json
 

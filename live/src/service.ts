@@ -22,6 +22,7 @@ import { NO_GUARD, type OutputGuard } from "./guard.js";
 import { Budget, RateLimiter, type BudgetState, type BudgetTrouble } from "./limits.js";
 import { paidRunTakes, SCENARIOS, type PaymentStatus, type QueueView, type RunRecord, type Scenario } from "./model.js";
 import { DEFAULT_ASKED_API, runScenario, stepsOf, type RunOutcome } from "./runner.js";
+import type { AgentSteps } from "./agent-tasks.js";
 import type { RunDirs, Steps } from "./steps.js";
 
 export interface CreateInput {
@@ -51,6 +52,45 @@ export interface ServiceDeps {
   readonly writeBudget?: (file: string, state: BudgetState) => void;
   /** Test seam: how the private recovery state of a run is written. */
   readonly writeRecovery?: (file: string, state: RecoveryState) => void;
+  /**
+   * D1-A (witness design 4.5): the witness gateway's scheduler, shared with this service so that a run's lab step
+   * (the zkTLS session and its proof) and a witness execution never run at the same time on this host. Absent: the
+   * lab step runs directly, as before.
+   */
+  readonly lab?: LabScheduler;
+}
+
+/**
+ * What the service needs of the shared scheduler (`witness/src/scheduler.ts` `FifoScheduler`): the ticket contract of
+ * witness design 4.5, plus a wake-up when capacity may have come back and whether it has been fenced (fatal stop).
+ */
+export interface LabScheduler {
+  reserve(kind: "live"): { readonly ticket: string } | "full";
+  /** Never refuses a ticketed job; a fenced scheduler accepts it and never runs it. */
+  enqueue(ticket: string, job: () => Promise<void>): void;
+  release(ticket: string): void;
+  whenCapacity(): Promise<void>;
+  readonly fenced: boolean;
+}
+
+/** Why a paid step did not start because the shared prover could not be had (the scheduler was fenced). */
+export const LAB_UNAVAILABLE = "lab_unavailable";
+
+/**
+ * An agent task's steps with its lab step (`workCall`) run through the service's shared scheduler (`runLab`). The
+ * payment-capable `planCall` is refused, before anything is asked of the Router, once the scheduler has been fenced
+ * (it may have been fenced after `paceCall` took the ticket): the answer says "not signed", so nothing counts as paid.
+ */
+export function labGatedAgentSteps(steps: AgentSteps, service: Pick<LiveService, "runLab" | "labFenced">): AgentSteps {
+  return {
+    prepare: (dirs, input) => steps.prepare(dirs, input),
+    planCall: async (dirs, trust, target, options) =>
+      options?.offline !== true && service.labFenced() ? { ok: false, json: { signed: false, stage: "lab", reason: LAB_UNAVAILABLE } } : steps.planCall(dirs, trust, target, options),
+    workCall: (dirs, call) => service.runLab(() => steps.workCall(dirs, call)),
+    verify: (dirs, call) => steps.verify(dirs, call),
+    ledger: (dirs) => steps.ledger(dirs),
+    finish: (dirs, answer, reportFile) => steps.finish(dirs, answer, reportFile),
+  };
 }
 
 /** What a restart needs to know about a run, kept apart from the public record. */
@@ -143,11 +183,28 @@ export class LiveService {
   #stopping = false;
   #wakeStop: () => void = () => undefined;
   readonly #stopSignal: Promise<void>;
+  readonly #lab: LabScheduler | undefined;
+  /** The shared-scheduler ticket the run or job in flight holds (at most one: work here runs one at a time). */
+  #labTicket: string | undefined;
 
   constructor(deps: ServiceDeps) {
     this.#config = deps.config;
     this.#progressMs = deps.progressMs;
-    this.#steps = deps.steps;
+    this.#lab = deps.lab;
+    const steps = deps.steps;
+    // Only the step that runs the lab (session and proof) goes through the shared scheduler; a skipped API runs no lab.
+    this.#steps =
+      deps.lab === undefined
+        ? steps
+        : {
+            mandate: (dirs, input) => steps.mandate(dirs, input),
+            task: (dirs, instruction) => steps.task(dirs, instruction),
+            planCall: (dirs, trust, target, options) => steps.planCall(dirs, trust, target, options),
+            work: (dirs, call, skipApi) => (skipApi ? steps.work(dirs, call, skipApi) : this.runLab(() => steps.work(dirs, call, skipApi))),
+            verify: (dirs, call) => steps.verify(dirs, call),
+            ledger: (dirs) => steps.ledger(dirs),
+            report: (dirs, outFile) => steps.report(dirs, outFile),
+          };
     this.#now = deps.now ?? Date.now;
     this.#sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#log = deps.log ?? (() => undefined);
@@ -500,6 +557,9 @@ export class LiveService {
           this.#log("live: a run ended with an unexpected error");
         }
       }
+      // A ticket taken at the paid gate whose lab step never ran (the paid step failed, the run was cancelled) goes
+      // back here, so a run or job never keeps shared capacity after it has ended.
+      this.#releaseLab();
       this.#queue.shift();
       this.#current = undefined;
       this.#currentStarted = false;
@@ -697,6 +757,12 @@ export class LiveService {
       }
       delete record.wait;
     }
+    // D1-A: a verified run's lab step needs the shared prover. Its capacity is taken here, before anything can be paid,
+    // so that a run never pays and then finds no capacity for its session; waiting here costs nothing.
+    if (record.scenario === "verified" && this.#lab !== undefined) {
+      const taken = await this.#takeLab();
+      if (!taken.ok) return taken.reason === "service_stopping" ? this.#cancel(record) : this.#cancel(record, taken.reason, "The run did not start: the prover is not available");
+    }
 
     const root = privateDir(path.join(this.#workDir, record.id));
     const dirs: RunDirs = { root, requesterHome: path.join(root, "requester"), workerHome: path.join(root, "worker"), handoffDir: path.join(root, "handoff") };
@@ -728,6 +794,8 @@ export class LiveService {
           // which "the paid step has begun" is written down for a restart to find.
           beforePaidStep: () => {
             if (this.#stopping) return "service_stopping";
+            // The shared prover was fenced after this run took its ticket: it could pay but never prove.
+            if (record.scenario === "verified" && this.labFenced()) return LAB_UNAVAILABLE;
             // Whatever turned paid runs off since this run was accepted — the pause after ambiguous failures, a
             // budget write that failed, a clock set back — holds for it too.
             const off = this.#paidOff(this.#now());
@@ -877,12 +945,108 @@ export class LiveService {
       await Promise.race([this.#sleep(pacing.waitMs), this.#stopSignal]);
       if (this.#stopping) return { ok: false, reason: "service_stopping" };
     }
+    // D1-A: the call's lab step needs the shared prover; its capacity is taken before anything is paid (see `#run`).
+    if (this.#lab !== undefined && this.#labTicket === undefined) {
+      const taken = await this.#takeLab();
+      if (!taken.ok) return { ok: false, reason: taken.reason };
+    }
     const off = this.#paidOff(this.#now());
-    if (off !== undefined) return { ok: false, reason: off.error };
+    if (off !== undefined) {
+      this.#releaseLab();
+      return { ok: false, reason: off.error };
+    }
     this.#currentStarted = true;
     this.#note("quote");
     this.#note(`open ${session}`);
     return { ok: true };
+  }
+
+  /**
+   * D1-A shared binding (witness design 4.5): waits for a ticket of the shared scheduler. Nothing is paid while this
+   * waits; it ends when a ticket is had, when the service stops, or when the scheduler has been fenced (fatal stop of
+   * the witness: nothing new may start next to an executor that was not confirmed gone).
+   */
+  async #takeLab(): Promise<{ readonly ok: true; readonly ticket: string } | { readonly ok: false; readonly reason: string }> {
+    const lab = this.#lab!;
+    for (;;) {
+      if (this.#stopping) return { ok: false, reason: "service_stopping" };
+      if (lab.fenced) return { ok: false, reason: LAB_UNAVAILABLE };
+      const taken = lab.reserve("live");
+      if (taken !== "full") {
+        this.#labTicket = taken.ticket;
+        return { ok: true, ticket: taken.ticket };
+      }
+      await Promise.race([lab.whenCapacity(), this.#stopSignal]);
+    }
+  }
+
+  /**
+   * The paid gate of work whose orchestration runs OUTSIDE the shared scheduler (the sponsored `/hire` requester,
+   * witness design 4.5 and 10): whether paid work may go on right now (the service is not stopping, paid work is not
+   * paused after ambiguous endings, the budget can be accounted for). Takes no lab ticket: the witness gateway's own
+   * executions take theirs, and a requester that held one while waiting for its own execution would deadlock.
+   */
+  paidGate(): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+    if (this.#stopping) return { ok: false, reason: "service_stopping" };
+    if (this.#config.disabled) return { ok: false, reason: "demo_paused" };
+    const off = this.#paidOff(this.#now());
+    return off === undefined ? { ok: true } : { ok: false, reason: off.error };
+  }
+
+  /** True when a shared scheduler is bound and has been fenced: no lab step can run, so nothing may be paid for one. */
+  labFenced(): boolean {
+    return this.#lab?.fenced === true;
+  }
+
+  #releaseLab(): void {
+    const ticket = this.#labTicket;
+    if (ticket === undefined) return;
+    this.#labTicket = undefined;
+    this.#lab?.release(ticket);
+  }
+
+  /**
+   * Runs one lab step (a zkTLS session and its proof) as a job of the shared scheduler, so that it never runs at the
+   * same time as a witness execution or re-prove; resolves with the step's own answer. The ticket is the one taken at
+   * the paid gate (or one taken now), and is released when the step ends. Without a shared scheduler the step runs
+   * directly. A step the scheduler can no longer run (fenced before it started) fails with `lab_unavailable`.
+   */
+  async runLab<T>(work: () => Promise<T>): Promise<T> {
+    const lab = this.#lab;
+    if (lab === undefined) return work();
+    let ticket = this.#labTicket;
+    if (ticket === undefined) {
+      const taken = await this.#takeLab();
+      if (!taken.ok) throw new Error(taken.reason);
+      ticket = taken.ticket;
+    }
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        if (lab.fenced) {
+          reject(new Error(LAB_UNAVAILABLE));
+          return;
+        }
+        let started = false;
+        lab.enqueue(ticket, async () => {
+          started = true;
+          try {
+            resolve(await work());
+          } catch (error) {
+            reject(error);
+          }
+        });
+        // A fence drops a queued job without running it: notice that instead of waiting for ever.
+        const watch = (): void => {
+          if (started) return;
+          if (lab.fenced) reject(new Error(LAB_UNAVAILABLE));
+          else void lab.whenCapacity().then(watch);
+        };
+        watch();
+      });
+    } finally {
+      if (this.#labTicket === ticket) this.#labTicket = undefined;
+      lab.release(ticket);
+    }
   }
 
   /** Notes how long one piece of verified paid work took (a verified run, or one verified call of an agent task). */
