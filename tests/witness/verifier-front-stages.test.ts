@@ -973,12 +973,19 @@ describe("wiring from the environment (the header of witness/src/main.ts)", () =
     expect(witnessFromEnv({ ...env, WITNESS_REQUESTER_EXECUTOR: "1", WITNESS_REQUESTER_EXECUTOR_PAYERS: "" }, seams(h)).gateway.requesterExecutorStage).toBe("on");
     expect(witnessFromEnv({ ...env, WITNESS_REQUESTER_EXECUTOR: "0" }, seams(h)).gateway.requesterExecutorStage).toBe("off");
 
+    // A payer list in EIP-55 spelling is taken, and the same address lowercased is not (below). Not
+    // `a.address.toLowerCase()`: `a` is random per run, and about one key in 4,000 has a checksum with no uppercase
+    // letter, whose lowercase spelling IS the valid EIP-55 one. The EIP-55 specification's example address has letters
+    // of both cases, so its lowercase spelling is never valid.
+    const mixedCase = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359";
+    expect(witnessFromEnv({ ...env, WITNESS_REQUESTER_EXECUTOR_PAYERS: mixedCase }, seams(h)).gateway.requesterExecutorStage).toBe("off");
+
     // Values the header does not allow refuse to start, naming the variable and never the value.
     const refusals: readonly (readonly [Record<string, string>, string])[] = [
       [{ WITNESS_REQUESTER_EXECUTOR: "true" }, "WITNESS_REQUESTER_EXECUTOR"],
       [{ WITNESS_REQUESTER_EXECUTOR: "on" }, "WITNESS_REQUESTER_EXECUTOR"],
       [{ WITNESS_REQUESTER_EXECUTOR: "2" }, "WITNESS_REQUESTER_EXECUTOR"],
-      [{ WITNESS_REQUESTER_EXECUTOR_PAYERS: a!.address.toLowerCase() }, "WITNESS_REQUESTER_EXECUTOR_PAYERS"],
+      [{ WITNESS_REQUESTER_EXECUTOR_PAYERS: mixedCase.toLowerCase() }, "WITNESS_REQUESTER_EXECUTOR_PAYERS"],
       [{ WITNESS_REQUESTER_EXECUTOR_PAYERS: `["${a!.address}"]` }, "WITNESS_REQUESTER_EXECUTOR_PAYERS"],
       [{ WITNESS_REQUESTER_EXECUTOR_PAYERS: `${a!.address} ${b!.address}` }, "WITNESS_REQUESTER_EXECUTOR_PAYERS"],
       [{ WITNESS_REQUESTER_EXECUTOR_PAYERS: `${a!.address},${a!.address}` }, "WITNESS_REQUESTER_EXECUTOR_PAYERS"],

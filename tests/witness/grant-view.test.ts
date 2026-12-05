@@ -51,9 +51,18 @@ interface Registered {
   readonly created: GrantView;
 }
 
-async function registered(h: FrontHarness, options: { expiresInMs?: number } = {}): Promise<Registered> {
+/** A fresh throwaway account whose EIP-55 spelling has an uppercase letter (so its lowercase spelling is invalid). */
+function mixedCaseAccount(): Account {
+  for (let i = 0; i < 64; i++) {
+    const account = newAccount();
+    if (account.address !== account.address.toLowerCase()) return account;
+  }
+  throw new Error("no key with a mixed-case checksum address in 64 tries");
+}
+
+async function registered(h: FrontHarness, options: { expiresInMs?: number; worker?: Account } = {}): Promise<Registered> {
   const p = h.bought();
-  const worker = newAccount();
+  const worker = options.worker ?? newAccount();
   const grant = await h.grant(p, worker.address, { expiresAtMs: h.now() + (options.expiresInMs ?? 60_000) });
   const answer = await h.register(p, grant, { ip: ip() });
   expect(answer.status).toBe(201);
@@ -279,7 +288,9 @@ describe("WET-2: stores that cannot be read are a fault, never `grant_not_found`
 
   it("an unreadable registration store or record: 500 for the owner's read, never `grant_not_found`", async () => {
     const h = await setup();
-    const r = await registered(h);
+    // A worker whose lowercase spelling is not EIP-55: with a random one, about one key in 4,000 has a checksum with
+    // no uppercase letter, and the "lowercased" record below would be the good record unchanged.
+    const r = await registered(h, { worker: mixedCaseAccount() });
     const dir = h.grants.grantsDir;
     renameSync(dir, `${dir}.moved`);
     try {
@@ -291,7 +302,9 @@ describe("WET-2: stores that cannot be read are a fault, never `grant_not_found`
     }
     const file = h.grantRecordFile(r.p);
     const good = readFileSync(file);
-    for (const bad of ["", "{}\n", good.toString("utf8").replace(r.worker.address, r.worker.address.toLowerCase()), `${good.toString("utf8").trimEnd()} \n`]) {
+    const lowered = good.toString("utf8").replace(r.worker.address, r.worker.address.toLowerCase());
+    expect(lowered).not.toBe(good.toString("utf8"));
+    for (const bad of ["", "{}\n", lowered,`${good.toString("utf8").trimEnd()} \n`]) {
       writeFileSync(file, bad);
       expect(codeOf(await h.grantView(r.p, {}, ip())), JSON.stringify(bad.slice(0, 12))).toEqual({ status: 500, code: "internal" });
     }
