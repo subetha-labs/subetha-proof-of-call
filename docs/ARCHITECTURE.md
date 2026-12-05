@@ -136,9 +136,10 @@ The Verifier listens on loopback, so a verifiable call always runs on the Verifi
 witness flow keeps it and runs every call on SubEtha's executor instead of in a worker process; exposing the Verifier
 off-host is not planned for this submission.
 
-## Sub-workers (variant D) **[new, being finished]**
+## Sub-workers (variant D) **[new]**
 
-Being finished: built and tested with doubles; the real nested run is not recorded yet. Spec:
+Run for real on 2026-12-04 (UTC); evidence:
+[evidence/delegated-d-real-20261204T214337Z.md](../evidence/delegated-d-real-20261204T214337Z.md). Spec:
 [specs/delegated-d.md](../specs/delegated-d.md).
 
 ```

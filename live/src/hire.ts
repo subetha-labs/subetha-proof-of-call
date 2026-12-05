@@ -98,8 +98,8 @@ export function delegatedInstructionOf(childNames: readonly string[], childMaxCa
   return `Ask the requester to hire one sub-worker (${names}) for one of this task's paid APIs, with at most ${childMaxCalls} paid call${childMaxCalls === 1 ? "" : "s"} and a total budget of at most ${childTotalAtomic.toString()} in the asset's smallest unit. When it has answered, answer in two or three sentences and add one claim per value you state, quoting the value exactly as the sub-worker's call response gives it and citing that sub-worker's childTaskId and call number.`;
 }
 
-/** Shown wherever the nested option is shown, until the real nested run exists (the coordinator removes it). */
-export const DELEGATED_BEING_FINISHED = "Being finished: the nested option (variant D) is built and tested with doubles; the real nested run is not recorded yet.";
+/** Shown wherever the nested option is shown: where the recorded real nested run is. */
+export const DELEGATED_REAL_RUN = "A real nested run is recorded: research.subetha-agents.eth hired worker-01.subetha-agents.eth on 2026-12-04 (UTC), from poc serve on the owner's Mac, with the sub-worker's call verified (evidence/delegated-d-real-20261204T214337Z.md in the repository).";
 
 /** What the nested option does, and does not, in one place (page, API, no-JavaScript view). */
 export const DELEGATED_HOW =
@@ -535,7 +535,7 @@ export class HireDesk {
       childBudgetNote: "The sub-worker budget the fixed task asks for: a target the worker sets in its hire request. The requester enforces this hire's caps (caps) on every payment of the worker and its sub-worker together, and the page flags a sub-worker whose caps exceed the target.",
       instruction: option.instruction,
       how: DELEGATED_HOW,
-      beingFinished: DELEGATED_BEING_FINISHED,
+      realRun: DELEGATED_REAL_RUN,
     };
   }
 
@@ -1361,7 +1361,7 @@ export interface DelegatedViewInput {
 export function delegatedView(input: DelegatedViewInput): Record<string, unknown> {
   const base = {
     how: DELEGATED_HOW,
-    beingFinished: DELEGATED_BEING_FINISHED,
+    realRun: DELEGATED_REAL_RUN,
     allowed: {
       childNames: input.allowed.childNames.filter((name) => ENS_NAME.test(name)),
       maxChildren: input.allowed.maxChildren,
@@ -1572,7 +1572,7 @@ export function hireNoscript(view: unknown): string {
 
 /** The nested part of a hire as escaped rows (the budget tree, each sub-worker and its calls, refused hires). */
 function delegatedNoscriptRows(d: Record<string, unknown>, row: (label: string, html: string) => void): void {
-  row("Nested hire (variant D)", `${escapeHtml(d["how"])} <em>${escapeHtml(d["beingFinished"])}</em>`);
+  row("Nested hire (variant D)", `${escapeHtml(d["how"])} <em>${escapeHtml(d["realRun"])}</em>`);
   if (d["available"] !== true) {
     row("Sub-workers", escapeHtml(d["detail"]));
     return;

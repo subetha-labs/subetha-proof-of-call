@@ -248,7 +248,7 @@ describe("/hire nested option: requests", () => {
     await boot(desk);
     const info = (await (await get("/api/hire")).json()) as { delegated: Record<string, unknown> };
     expect(info.delegated).toMatchObject({ enabled: true, available: false, rootNames: [NAME], childNames: [CHILD], maxChildren: 1, childBudget: { maxCalls: 1, totalMaxAtomic: "20000" } });
-    expect(String(info.delegated["beingFinished"])).toMatch(/^Being finished/);
+    expect(String(info.delegated["realRun"])).toMatch(/^A real nested run is recorded/);
     expect((await post("/api/hire", { name: NAME, apis: ["eth-price"], delegated: "yes" })).status).toBe(400);
     const notRoot = await post("/api/hire", { name: OTHER_SPONSORED, apis: ["eth-price"], delegated: true });
     expect(notRoot.status).toBe(403);

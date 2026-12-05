@@ -64,9 +64,11 @@ subregistry's events, not from a list) and the recent live hires.
 
 What this does and does not prove is stated once, [below](#what-this-does-and-does-not-prove).
 
-### Sub-workers (variant D) — being finished
+### Sub-workers (variant D)
 
-**Being finished:** built and tested with doubles; the real nested run is not recorded yet.
+**Run for real on 2026-12-04 (UTC):** `research.subetha-agents.eth` hired `worker-01.subetha-agents.eth` from
+`poc serve` on the owner's Mac, after the commander had exited; the sub-worker's call was verified and `poc audit` found 0
+disagreements ([evidence](../evidence/delegated-d-real-20261204T214337Z.md)).
 
 `poc serve` is an always-on requester program on the user's own machine (not an LLM). It checks each worker request
 against the mandate and signs the payment with the user's key, so the commander's session can be closed while the
@@ -133,8 +135,8 @@ does not prove".
 Paying for access is not evidence that the call happened. Proof of Call gives the hiring agent bounded spending
 authority up front, an agent identity it can check before paying, and afterwards a record on its own side. You
 authorize a mandate once; requester software checks and signs each call, so the model does not approve each payment
-(the requester service must stay online). Being finished: `poc serve` as that always-on requester, letting workers
-hire one level of sub-workers under the same budget tree. Next, after the hackathon: worker-generated keys with a
+(the requester service must stay online). `poc serve` is that always-on requester, and it lets workers hire one level
+of sub-workers under the same budget tree. Next, after the hackathon: worker-generated keys with a
 sealed envelope, and ERC-7710 delegation.
 
 ### Usability

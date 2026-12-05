@@ -176,7 +176,7 @@
     if (nested && nested.enabled) {
       var budget = nested.childBudget || {};
       $("nested-how").textContent = " Sub-worker from: " + (nested.childNames || []).join(", ") + " · the fixed task asks for a sub-worker budget of " + budget.maxCalls + " paid call(s), " + units(budget.totalMaxAtomic) + " (a target the agent sets; what the requester enforces is this hire's caps, on every payment of the agent and the sub-worker together). " + (nested.how || "");
-      $("nested-note").textContent = (nested.beingFinished || "") + (nested.available ? "" : " Not available on this service right now.") + " Nested hires start with: " + (nested.rootNames || []).join(", ") + ". The task then is: “" + nested.instruction + "”";
+      $("nested-note").textContent = (nested.realRun || "") + (nested.available ? "" : " Not available on this service right now.") + " Nested hires start with: " + (nested.rootNames || []).join(", ") + ". The task then is: “" + nested.instruction + "”";
       $("nested").disabled = !nested.available;
     }
     var apis = $("apis");
@@ -373,7 +373,7 @@
     var box = $("tree");
     box.textContent = "";
     $("tree-box").hidden = false;
-    $("tree-how").textContent = (d.how || "") + " " + (d.beingFinished || "");
+    $("tree-how").textContent = (d.how || "") + " " + (d.realRun || "");
     if (!d.available) { box.appendChild(el("p", "meta", d.detail || "No sub-worker yet.")); return; }
     // Budget tree: usage against caps for every node, from the requester's journal.
     var nodes = (d.tree && d.tree.nodes) || [];

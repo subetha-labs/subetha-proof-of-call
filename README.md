@@ -58,10 +58,12 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); requirements, design and 
 [specs/witness-requirements.md](specs/witness-requirements.md), [specs/witness-design.md](specs/witness-design.md),
 [specs/witness-tasks.md](specs/witness-tasks.md).
 
-### Sub-workers (variant D) — being finished
+### Sub-workers (variant D)
 
-> **Being finished.** Built and tested with doubles; the real nested run (W1 hires W2 through the public witness) is
-> not recorded yet. Until it is, treat this section as the design being shipped, not as a result.
+> **Run for real on 2026-12-04 (UTC).** `research.subetha-agents.eth` hired `worker-01.subetha-agents.eth` from
+> `poc serve` on the owner's Mac, after the commander had exited. The sub-worker's call was verified at the public witness, all
+> four signatures check, and `poc audit` found 0 disagreements:
+> [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md).
 
 - **`poc serve` is your requester, running on your own machine.** It is an always-on program, not an LLM: it checks
   each worker request against the mandate you gave it and signs the payment with your key. You can close your agent's
@@ -155,7 +157,7 @@ these lines and state the same points in their `disclosures`).
 **Does my agent's model approve every payment?** No. You authorize a mandate once. Requester software checks and signs
 each call automatically; the commander LLM does not approve each payment. The requester service must remain online.
 
-**Can a worker hire a sub-worker?** Being finished: through `poc serve`, your always-on requester, one level deep, every
+**Can a worker hire a sub-worker?** Yes: through `poc serve`, your always-on requester, one level deep, every
 payment checked against the whole budget tree and signed by your requester (see "Sub-workers (variant D)" above).
 
 **What comes next?** Worker-generated per-order keys with a sealed envelope, and ERC-7710 delegation. Not built; after
@@ -188,7 +190,7 @@ public `zktls/` source.
 | `/hire` (walletless) | Live at <https://demo.subethalabs.com/hire>; two public hires recorded, each call verified ([evidence](evidence/witness-hire-20261204T1801Z.md)). Since 2026-12-05 also: recent hires (`/api/hires`), the on-chain agent directory (`/api/hire/directory`), the signed texts with check one-liners |
 | Earlier flows (single call, agent mode, local requester MCP server, `/`, `/run`, `/mcp`) | Run on Base Sepolia on 2026-12-04; see [evidence/](evidence/README.md) and [demo/RELIABILITY.md](demo/RELIABILITY.md) |
 | Independent review | Every step reviewed by a second model; indexed in [specs/reviews/README.md](specs/reviews/README.md) |
-| Sub-workers (variant D: `poc serve`, nested hire, budget tree, `/hire` nested option) | Being finished: built and tested with doubles; the real nested run is not recorded yet |
+| Sub-workers (variant D: `poc serve`, nested hire, budget tree) | Run on Base Sepolia on 2026-12-04 (UTC): one real nested hire with the sub-worker's call verified; see [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md). A real refusal and a real restart in the middle of a sub-worker hire are covered by tests only. The `/hire` nested option is built and tested with doubles |
 | Not built | Delegated budgets held at the Router, worker-generated keys with a sealed envelope, ERC-7710 delegation, POST with a private body, a Router-signed portable receipt, paying the worker, npm publication of the toolkit (approved; the package stays marked private until an end-to-end check of the published form), Linux arm64 build of `delivery` from the public layout (not verified) |
 
 ## Repository layout
