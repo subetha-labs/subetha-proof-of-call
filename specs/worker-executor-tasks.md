@@ -1235,7 +1235,7 @@ available only after WZ2.
 | WS3 | | | | | |
 | WX4 | | | | | state: |
 | WK2 | | | | | |
-| WS0 | | | | | |
+| WS0 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WS0" below. The last fix (data directory resolved with realpath) was made by an Opus writer and confirmed in round 4 |
 | WR1 | | | | | |
 | WS1 | | | | | |
 | WS2 | | | | | |
@@ -1398,4 +1398,30 @@ Where these differ from section 4A, these win, because they describe the committ
   quarantine keys from `unownedQuarantineKey(entryName)` with `validEntryName`.
 - **Not shown by WK1:** Linux tmpfs and APFS (`statfs`), real power loss, more than two live contenders, the
   formats against C1's real supervisor identities, WK2/WK3 integration.
+
+### From WS0 (binding for WS1 and WS2; reviews `specs/reviews/worker-executor-ws0-review{1..4}.md`)
+
+Where these differ from section 4A, these win (`witness/src/grant-store.ts`, `witness/src/grant-limits.ts`).
+
+- **Store.** `new GrantStore(dataDir)` requires the data directory to exist (resolved once with `realpath`; a
+  symlink to a real directory is accepted; it throws `GrantDataDirMissing` otherwise and never creates it) — in
+  `main.ts` construct it after `ExecutionStore`, which creates the directory; it creates only `grants/` and syncs
+  both directories on every construction (`"grant store not durable"` on failure). Durability of the data
+  directory's own entry is a deployment matter. `read(paymentId)` for retrieval, comparing the freshly computed
+  `grantSha256` with the record's (same → retrieval, other → `grant_exists` with the view); `register()` for
+  creation (throws `GrantExists`); `write()` is create-only. Any other throw from `read` / `list` is a store fault
+  → `503 mode_off`, never "not registered". `PublishUncertain` is FATAL: admission off and the process stops into
+  recovery; its limits charge stays.
+- **Limits** (`GrantLimits`, values `GRANT_LIMITS_V1` = design 5.4): `chargeRegistration(payer, grantee,
+  { paymentId, expiresAtMs })`, `closeRegistration(payer, grantee, paymentId)` (idempotent; call it when the purchase
+  is claimed by ANY path — grantee attach, payer attach, `POST /v1/executions`), `cancelRegistration` only after a
+  successful charge whose publication failed before the rename; charge → register → cancel-on-failure is one
+  synchronous step under the purchase mutex; `chargeAttach` after the grantee signature is verified;
+  `takeGranteeSession` / `releaseGranteeSession` only through B1's idempotent `releaseCapacity` closure. Charges
+  happen only after authentication. Time never goes back for the counters: while the clock reads behind its
+  high-water mark charges are refused and `restoreRegistration` throws; a restart clears the mark.
+- **Startup:** `removeTemps()`, `list()` (unreadable records as B1 treats unreadable session records), then
+  `restoreRegistration` for each record that is unclaimed and not lapsed.
+- **WS2** publishes `limits.published()` for the per-payer and per-grantee-key members of `verifierGrants`.
+- **Not shown by WS0:** real power loss; Linux; enforcement in the gateway (WS1); the in-memory owner credentials.
 
