@@ -207,6 +207,36 @@ Not covered by any rehearsal, as before: the interactive Claude Code screen, cli
 lines, toolkit 0.1.2. New for the sixth draft and not yet checked: the caption laid over clip H1 in S2, and the
 sound-off reading of S1–S3 by someone who does not know the project.
 
+## Seventh draft: what the rehearsal results cover
+
+The seventh draft ([../VIDEO-SCRIPT-v7.draft.md](../VIDEO-SCRIPT-v7.draft.md), lines in
+[NARRATION-v7.md](NARRATION-v7.md)) uses the same Mac take (the same preparation, prompts and commands) as the fifth
+and sixth. "Fifth draft rehearsal 1" (at the end of this file) stays valid for it. No new take was run. Scene ids
+are new: S1–S3 (opening), D1–D4 and R1 (the Mac run), X1 (the public no-call record), E1 (ENS, live on the page), B1,
+C1.
+
+| Seventh-draft line | Scene | What rehearsal 1 showed | Status |
+|---|---|---|---|
+| "My agent hires a worker by its ENS name; that worker brings in a second one. I quit my agent mid-job, and come back to a verified record." | S3 | accepted 03:30:27.9; sub-worker bound 03:30:32.9; Claude Code exited 03:30:34; call verified 03:31:04.9; ended 03:31:06.7 | holds. The sub-worker was bound about one second **before** the exit: the lines assert no order between the two ("mid-job"; D3 "has hired") |
+| "I ask it to hire research dot subetha-agents dot eth … ENS gives its endpoint and its signing key. One paid API, a three-cent budget." | D1 | `resolve_worker`: endpoint and address `0x3b20…9Bb3`; mandate "eth-snapshot only … 0.03 test USDC in total, 2 calls" | holds |
+| "Now I quit Claude Code. Nothing stops." | D2 | 32 s of the hire ran after the exit | holds |
+| "My requester … checks every request against the budget, and my key authorizes each purchase." | D2 | the call was paid with the laptop's test key (0.011 test USDC) | holds |
+| "The worker has hired a sub-worker, also by ENS name. My requester gives it a slice of the worker's budget, and pays for the sub-worker's call." | D3 | `hire seq 1: child c-… bound`; 0.011 used of the sub-worker's 0.012, inside the hire's 0.03 | holds |
+| "SubEtha's witness makes the call and returns a zkTLS proof. My requester verifies it right here." | D4 | `call 1 execution started`, then `call 1 VERIFIED` 26 s later | holds |
+| "About forty seconds, end to end." | D4 | 39 s from accepted to ended | holds; **slot: the take's own figure** |
+| "One paid call: proven." | R1 | 1 call reserved in the whole hire, verified | holds; slot |
+| "Both prices in the answer: found in the proven response." | R1 | 2 values matched (mark price 1396.6, previous day price 1599.3); one sentence of the answer not checked | holds; slot ("both", "prices") |
+| "Both workers: signed with the keys their ENS names point to." | R1 | acceptance and answer validly signed by `research.subetha-agents.eth`; the sub-worker's signatures were not listed in the report | holds from the code and the worker's part; **the next rehearsal must show the sub-worker's signature checks in the agent's summary** (the recording prompt asks for them) |
+
+Not from any rehearsal, and not needing one (public records): X1 rests on
+`evidence/witness-hire-20261204T1801Z-hire1-155cf60c4d34e70a4af7dfa7.json` (6 claims matched for the hired worker;
+the labelled no-call copy: the same answer text, 6 claims, 0 matched, no call, nothing paid). S1 and E1 show the
+public page and hire `39ca7ae45f03e9a002da51f1`.
+
+Still to check before recording: the interactive Claude Code screen; toolkit 0.1.2 and its five `disclosure:` lines;
+that the page's directory lists `research` and `worker-01` when clip E is recorded; the `cast wallet verify` line of
+the check panel (shown, not run, in the seventh draft; running it once off camera is still worth doing).
+
 ## Not rehearsed yet
 
 - Of the fifth draft (see "Fifth draft rehearsal 1" below for what was run): the interactive Claude Code screen,

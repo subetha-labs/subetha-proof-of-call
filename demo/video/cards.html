@@ -250,6 +250,63 @@ h1 em { font-style: normal; color: #0b765e; }
   <div class="foot"><span>The Router and this repository are open source (MIT)</span><span>Receipts for paid API calls.</span></div>
 </section>
 
+<!-- The cards of the seventh draft (demo/VIDEO-SCRIPT-v7.draft.md): V2 why now (S2), V3 the plan (S3), V5 before / new / today / next (B1), V6 the close (C1). -->
+
+<section class="slide fifth" id="V2">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">Why now</span></div>
+  <div class="kicker">Agents already pay for APIs</div>
+  <h1><em>100,000,000+</em><br>x402 transactions on Base.</h1>
+  <p class="sub">Next, agents hire agents.<br>That cannot run on “trust me”.</p>
+  <div class="foot"><span>Source: Chainalysis, cumulative x402 transactions on Base through Q1 2026</span><span>ETHGlobal Agentic Markets</span></div>
+</section>
+
+<section class="slide fifth" id="V3">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">The plan</span></div>
+  <div class="kicker">One run, start to finish</div>
+  <h1>Watch. <em>Four steps.</em></h1>
+  <div class="flow">
+    <div class="node"><span class="label">1</span><strong>My agent hires a worker</strong><p>by its ENS name</p></div>
+    <div class="arrow">→</div>
+    <div class="node"><span class="label">2</span><strong>The worker brings in a second one</strong><p>a sub-worker,<br>also by ENS name</p></div>
+    <div class="arrow">→</div>
+    <div class="node"><span class="label">3</span><strong>I quit my agent mid-job</strong><p>my requester keeps going,<br>on my Mac</p></div>
+    <div class="arrow">→</div>
+    <div class="node green"><span class="label">4</span><strong>I come back to a verified record</strong><p>each call verified only when<br>its proof checks out</p></div>
+  </div>
+  <div class="foot"><span>Testnets only: Base Sepolia test USDC, ENS on Sepolia</span><span>Receipts for paid API calls.</span></div>
+</section>
+
+<section class="slide fifth" id="V5">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">Continuity track</span></div>
+  <div class="kicker">What existed, what is new, what is next</div>
+  <h1>New <em>in this hackathon.</em></h1>
+  <div class="cols">
+    <div class="col tight"><span class="label">Existed before</span>
+      <h2>The SubEtha Router</h2><p>payments for agents<br>over x402 and MPP</p>
+      <h2>Its proof method (zkTLS)</h2><p>the Router's private purchase<br>and its zkTLS Verifier</p>
+    </div>
+    <div class="col new tight"><span class="label">New in this hackathon</span>
+      <h2>The witness server, on top</h2>
+      <h2>The requester, and its toolkit on npm</h2>
+      <h2>ENS workers, and the <span class="mono">/hire</span> page</h2>
+      <h2>Sub-hiring</h2>
+    </div>
+    <div class="col tight"><span class="label">Today → next</span>
+      <h2>SubEtha runs the witness</h2><p>and sees each call<br>in plain text</p>
+      <h2>Next: independent witnesses</h2><p>&nbsp;</p>
+    </div>
+  </div>
+  <div class="foot"><span>In this demo SubEtha also runs both workers and the public page's requester</span><span>Testnets only</span></div>
+</section>
+
+<section class="slide fifth" id="V6">
+  <div class="top"><img class="brand" src=".assets/subetha-wordmark-color.svg" alt="SubEtha" onerror="this.outerHTML='<span class=brand-text>SubEtha</span>'"><span class="meta">ETHGlobal Agentic Markets</span></div>
+  <div class="kicker">SubEtha Proof of Call</div>
+  <h1>Hire an agent by its ENS name.<br>Pay with your own key.<br><em>Keep proof of every verified call.</em></h1>
+  <p class="sub"><span class="mono">demo.subethalabs.com/hire</span><br><span class="mono">npm i -g @subetha/proof-of-call</span></p>
+  <div class="foot"><span>Testnet. Public page: sponsored test funds, no wallet</span><span>github.com/subetha-labs/subetha-proof-of-call</span></div>
+</section>
+
 <script>
 const slides = [...document.querySelectorAll('.slide')];
 const params = new URLSearchParams(location.search);

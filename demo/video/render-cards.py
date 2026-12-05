@@ -17,8 +17,9 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE / "cards"
 OUT.mkdir(exist_ok=True)
 
-# F1, F2, F9 and F10 are the cards of the sixth draft (demo/VIDEO-SCRIPT-v6.draft.md).
-ALL = ["C1", "C2", "C3", "C4", "C5", "M2", "M3", "M4", "M5", "S10", "F1", "F2", "F9", "F10"]
+# F1, F2, F9 and F10 are the cards of the sixth draft; V2, V3, V5 and V6 those of the seventh
+# (demo/VIDEO-SCRIPT-v7.draft.md).
+ALL = ["C1", "C2", "C3", "C4", "C5", "M2", "M3", "M4", "M5", "S10", "F1", "F2", "F9", "F10", "V2", "V3", "V5", "V6"]
 CARDS = sys.argv[1:] or ALL
 unknown = [card for card in CARDS if card not in ALL]
 if unknown:

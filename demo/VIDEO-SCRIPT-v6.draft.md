@@ -1,3 +1,5 @@
+**Superseded by the seventh draft, [VIDEO-SCRIPT-v7.draft.md](VIDEO-SCRIPT-v7.draft.md) (2026-12-05): the same facts and clips, told as a pitch. Kept for comparison.**
+
 # Demo video, sixth draft: the problem first, then the product, then the demo
 
 Status: **draft, not approved; nothing recorded.** Written 2026-12-05 for the recording of 2026-12-06 14:00–18:00
