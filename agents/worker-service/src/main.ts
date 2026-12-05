@@ -33,9 +33,12 @@
  * - For an entry no record owns, running the command IS the operator's statement that nothing of it is running: the
  *   command prints the entry's name and says that it removes it, before it does. For an execution the recorded
  *   process groups are checked again; if one cannot be confirmed gone nothing is deleted.
- * - Output: fixed lines on stdout. Exit 0 `resolved`; 1 `unconfirmed` (nothing changed); 2 usage or configuration;
- *   3 a lock is held (the service is running); 4 `unknown` key. Then start the service: its startup evaluates
- *   readiness again.
+ * - Output: fixed lines on stdout. Exit 0 `resolved`; 1 `unconfirmed` (the completion of the named obligation could not
+ *   be confirmed — NOT "nothing changed": the startup reconciliation may have changed other obligations, and the named
+ *   one may be partly or wholly cleaned, its quarantine or record already resolved before a later step failed); 2
+ *   usage or configuration; 3 a lock is held (the service is running); 4 `unknown` key (nothing is done for that key;
+ *   the startup reconciliation may still have changed obligations). Then start the service: its startup evaluates
+ *   readiness again, and its report shows what is outstanding.
  */
 import { startForwarder } from "../../requester/src/forwarder.js";
 import { loadSignerFile, type IdentitySigner } from "../../../packages/identity/src/sign.js";
@@ -173,11 +176,18 @@ async function resolveCommand(args: readonly string[]): Promise<number> {
       readiness();
       return 0;
     }
+    // Exit 1 never claims that nothing changed (runbook, "Quarantine and executor-resolve"): the startup reconciliation
+    // above may have changed obligations, and a resolution can fail after part of it is done (the entry removed and
+    // its sync failed; the quarantine resolved, or the record published `cleanup: "done"`, before the slot release).
+    const mayHaveChanged = (): void => {
+      say(`${key}: cleanup or record resolution may already have occurred, and this command's startup reconciliation may have changed other obligations; do not assume the key remains outstanding: the next start's report shows what is`);
+    };
     let quarantine: ReturnType<ExecutionStore["readQuarantine"]>;
     try {
       quarantine = executionStore.readQuarantine(key);
     } catch {
-      say(`${key}: the quarantine record cannot be read; nothing was changed`);
+      say(`${key}: unconfirmed — the quarantine record cannot be read, so the completion of this obligation could not be confirmed`);
+      mayHaveChanged();
       return 1;
     }
     if (quarantine !== undefined && quarantine.origin !== "execution") {
@@ -185,16 +195,17 @@ async function resolveCommand(args: readonly string[]): Promise<number> {
       say(`${key} is the run-root entry ${JSON.stringify(quarantine.entryName ?? "")}. No execution record owns it, so nothing can be checked about it.`);
       say("Running this command is the operator's statement that nothing of that entry is running. The entry is removed now.");
     } else {
-      say(`${key}: the recorded process groups are checked again; nothing is removed unless every one is confirmed gone.`);
+      say(`${key}: the recorded process groups are checked again; nothing of this obligation is removed unless every one is confirmed gone.`);
     }
     const outcome = await executor.resolve(key);
     if (outcome === "unknown") {
-      say(`${key}: unknown — no outstanding cleanup has this key; nothing was changed`);
+      say(`${key}: unknown — no outstanding cleanup has this key; this resolution did nothing for it, but this command's startup reconciliation and collection may have changed obligations`);
       listKeys();
       return 4;
     }
     if (outcome === "unconfirmed") {
-      say(`${key}: unconfirmed — nothing was deleted and nothing was changed (a recorded process group could not be confirmed gone, or the entry could not be removed)`);
+      say(`${key}: unconfirmed — the completion of this obligation could not be confirmed (for example: a recorded process group could not be confirmed gone, the entry could not be removed or its removal synced, a store write or the slot release failed, or the store could not be read)`);
+      mayHaveChanged();
       return 1;
     }
     say(`${key}: resolved — cleanup confirmed, the obligation is closed`);

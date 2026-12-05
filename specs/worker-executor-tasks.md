@@ -1633,3 +1633,18 @@ exception for a run-root entry whose name cannot be recorded), listed in 18.7.
 - **Open code item (found in review, not changed here):** the `executor-resolve` command's own `unconfirmed`
   message says nothing was changed, which is not always true (see the runbook's exit-1 row). Correct the message
   in a later worker task (WE1 touches the listening service).
+
+### Follow-ups closed on 2026-12-06
+
+- **The `executor-resolve` messages** (the open code item above; review
+  `specs/reviews/worker-executor-resolve-message-review1.md`): text only, no exit code or order changed. The
+  unconfirmed and unknown outcomes no longer claim that nothing was changed; they say completion could not be
+  confirmed, that cleanup or record resolution may already have occurred, and that the next start's report shows
+  what is outstanding. The review's one SHOULD (two exact-line assertions) was applied afterwards and not
+  reviewed again.
+- **Load-sensitive tests seen when four suites ran at once on one machine (not diagnosed):** two cases of
+  `tests/live-service.test.ts` (pausing paid runs after repeated unknown payment status), one of
+  `tests/live-judge-items.test.ts` (limits said in the refusal), `tests/requester-remote/toolkit-ens.test.ts`
+  (quote pacing shared by ENS hires), and `tests/requester-remote/requester-executor-transport.test.ts` ("a
+  prover still running at the deadline is stopped then"). Each passed alone. The coordinator now runs at most two
+  full suites at a time.

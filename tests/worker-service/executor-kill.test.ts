@@ -25,6 +25,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -338,11 +339,39 @@ describe(`WET-9: what cannot be confirmed is never deleted, and the operator com
       SUBETHA_ZKTLS_SRS_DAT: world.standIn.controlFile, WORKER_DELIVERY_SHA256: world.standIn.sha256, ...(STORAGE === "capped" ? {} : { WORKER_EXECUTOR_STORAGE: "unbounded-local" }),
     };
   }
-  /** `main.ts executor-resolve [key]`, as the operator runs it. */
-  function resolveCommand(world: World, key?: string): { status: number | null; stdout: string; stderr: string } {
-    const result = spawnSync(process.execPath, ["--import", "tsx", MAIN, "executor-resolve", ...(key === undefined ? [] : [key])], { cwd: REPO, env: serviceEnv(world), encoding: "utf8", timeout: 60_000 });
+  /**
+   * `main.ts executor-resolve [key]`, as the operator runs it. `preload`: a module imported first (after tsx), in the
+   * command's own process — the fault-injection seam for a store write that fails after part of a resolution is done.
+   */
+  function resolveCommand(world: World, key?: string, preload?: string): { status: number | null; stdout: string; stderr: string } {
+    const result = spawnSync(process.execPath, ["--import", "tsx", ...(preload === undefined ? [] : ["--import", preload]), MAIN, "executor-resolve", ...(key === undefined ? [] : [key])], { cwd: REPO, env: serviceEnv(world), encoding: "utf8", timeout: 60_000 });
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   }
+  /** The command's exact lines for exit 1 `unconfirmed` (runbook, "Quarantine and executor-resolve", the exit table). */
+  const unconfirmedLines = (key: string): string[] => [
+    `executor-resolve: ${key}: unconfirmed — the completion of this obligation could not be confirmed (for example: a recorded process group could not be confirmed gone, the entry could not be removed or its removal synced, a store write or the slot release failed, or the store could not be read)`,
+    `executor-resolve: ${key}: cleanup or record resolution may already have occurred, and this command's startup reconciliation may have changed other obligations; do not assume the key remains outstanding: the next start's report shows what is`,
+  ];
+  /** The command's exact line for exit 4 `unknown`. */
+  const unknownLine = (key: string): string =>
+    `executor-resolve: ${key}: unknown — no outstanding cleanup has this key; this resolution did nothing for it, but this command's startup reconciliation and collection may have changed obligations`;
+  /** A line claiming that nothing was changed or deleted — never true of exit 1 or 4 as a whole. */
+  const NOTHING_CHANGED = /nothing (was|has been|is) (changed|deleted)|nothing changed|changes nothing|no change/i;
+  const commandLines = (stdout: string): string[] => stdout.split("\n").filter((line) => line.startsWith("executor-resolve: "));
+  /** A preload that replaces `ExecutionStore.prototype[method]` in the command's process with `body`. */
+  const patchStore = (method: string, body: string): string =>
+    `data:text/javascript,${encodeURIComponent(
+      `import { ExecutionStore } from ${JSON.stringify(pathToFileURL(path.join(REPO, "agents", "worker-service", "src", "execution-store.ts")).href)};\n` +
+        `const original = ExecutionStore.prototype.${method};\n` +
+        `ExecutionStore.prototype.${method} = function (...args) { ${body} };\n`,
+    )}`;
+  /** Every later `resolveQuarantine` in the command's process throws, as a failed store write does. */
+  const FAIL_RESOLVE_QUARANTINE = patchStore("resolveQuarantine", `throw new Error("injected store write failure");`);
+  /** `readQuarantine` of the key `t-readfail-1` throws, as an unreadable store does; any other key reads as usual. */
+  const FAIL_READ_QUARANTINE = patchStore("readQuarantine", `if (args[0] === "t-readfail-1") throw new Error("injected store read failure"); return original.apply(this, args);`);
+  /** The exact line printed before an execution key's resolution. */
+  const recheckLine = (key: string): string =>
+    `executor-resolve: ${key}: the recorded process groups are checked again; nothing of this obligation is removed unless every one is confirmed gone.`;
   const stop = async (daemon: Daemon): Promise<void> => {
     await daemon.kill();
     daemons.splice(daemons.indexOf(daemon), 1);
@@ -448,7 +477,8 @@ describe(`WET-9: what cannot be confirmed is never deleted, and the operator com
     // With the process still alive: unconfirmed, nothing changed.
     const doubtful = resolveCommand(world, key);
     expect(doubtful.status).toBe(1);
-    expect(doubtful.stdout).toContain(`executor-resolve: ${key}: unconfirmed`);
+    expect(commandLines(doubtful.stdout).slice(-3)).toEqual([recheckLine(key), ...unconfirmedLines(key)]);
+    for (const line of commandLines(doubtful.stdout)) expect(line).not.toMatch(NOTHING_CHANGED);
     expect(alive(stranger.pid)).toBe(true);
     expect(existsSync(path.join(runDir, atKill.runToken))).toBe(true);
     expect(recordOf(world).cleanup).toBe("unconfirmed");
@@ -458,7 +488,9 @@ describe(`WET-9: what cannot be confirmed is never deleted, and the operator com
     expect(listing.stdout).toContain(`outstanding: ${key} (execution, cleanup unconfirmed`);
     const wrong = resolveCommand(world, "no-such-9");
     expect(wrong.status).toBe(4);
-    expect(wrong.stdout).toContain("no-such-9: unknown");
+    expect(commandLines(wrong.stdout)).toContain(unknownLine("no-such-9"));
+    expect(commandLines(wrong.stdout)).toContain(`executor-resolve: outstanding: ${key} (execution, cleanup unconfirmed, run-root entry ${JSON.stringify(atKill.runToken)})`);
+    for (const line of commandLines(wrong.stdout)) expect(line).not.toMatch(NOTHING_CHANGED);
     expect(existsSync(path.join(runDir, atKill.runToken))).toBe(true);
 
     // The process is really gone: the command completes the cleanup.
@@ -506,6 +538,43 @@ describe(`WET-9: what cannot be confirmed is never deleted, and the operator com
     const service = launch(world.env());
     expect((await service.ready).report).toEqual({ enabled: true, reasons: [] });
   }, 180_000);
+
+  it("`executor-resolve` exit 1 after part of the resolution is done (the unowned entry removed, then the store write that resolves its quarantine fails): the entry IS gone, the exact `unconfirmed` lines are printed and no line claims that nothing was changed; the key is still listed, and a run without the fault resolves it", () => {
+    const world = newWorld();
+    mkdirSync(path.join(runDir, "half resolved"));
+    writeFileSync(path.join(runDir, "half resolved", "note"), "x");
+    const key = unownedQuarantineKey("half resolved");
+    const failed = resolveCommand(world, key, FAIL_RESOLVE_QUARANTINE);
+    expect(failed.stderr).not.toContain("failed to start");
+    expect(failed.status).toBe(1);
+    // Something WAS changed: the run-root entry is gone, the quarantine record remains.
+    expect(readdirSync(runDir)).toEqual([]);
+    const lines = commandLines(failed.stdout);
+    expect(lines).toContain(`executor-resolve: ${key} is the run-root entry "half resolved". No execution record owns it, so nothing can be checked about it.`);
+    expect(lines.slice(-2)).toEqual(unconfirmedLines(key));
+    for (const line of lines) expect(line).not.toMatch(NOTHING_CHANGED);
+    // The obligation itself is still recorded (the quarantine): a run without the fault closes it.
+    const listing = resolveCommand(world);
+    expect(listing.status).toBe(2);
+    expect(listing.stdout).toContain(`executor-resolve: outstanding: ${key} (quarantine, no record owns it, run-root entry "half resolved")`);
+    const resolved = resolveCommand(world, key);
+    expect(resolved.status).toBe(0);
+    expect(resolved.stdout).toContain(`executor-resolve: ${key}: resolved`);
+  }, 180_000);
+
+  it("`executor-resolve` exit 1 when the quarantine record cannot be read: exactly the two `unconfirmed` lines of that path, and no line claims that nothing was changed", () => {
+    const world = newWorld();
+    const key = "t-readfail-1";
+    const failed = resolveCommand(world, key, FAIL_READ_QUARANTINE);
+    expect(failed.stderr).not.toContain("failed to start");
+    expect(failed.status).toBe(1);
+    const lines = commandLines(failed.stdout);
+    expect(lines).toEqual([
+      `executor-resolve: ${key}: unconfirmed — the quarantine record cannot be read, so the completion of this obligation could not be confirmed`,
+      unconfirmedLines(key)[1],
+    ]);
+    for (const line of lines) expect(line).not.toMatch(NOTHING_CHANGED);
+  }, 120_000);
 
   it("a second instance does not start while the first holds the execution directory", async () => {
     const world = newWorld();
