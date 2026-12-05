@@ -679,19 +679,32 @@ describe("RT-17 (front): deadlines", () => {
   it("the deadline ends an idle session by itself, and nothing is forwarded afterwards in either direction", async () => {
     const h = await setup();
     const sessionBy = Date.now() + 600_000;
-    // The front's clock runs ahead of the test's by all but 400 ms of the session: its timer fires 400 ms from now.
-    const port = await h.serve({ now: () => Date.now() + 600_000 - 400 - 1 });
+    // The front's clock stands `leadMs` before `sessionBy` at its first reading and runs in real time from there. The
+    // front reads its clock first when the relay starts (`relaySession`, after the 101), so the deadline timer fires
+    // `leadMs` after the relay started, however long the attach took. (Anchored at the test's own start instead, a
+    // loaded machine spent the whole window on the attach and the relay began past `sessionBy`.) The gateway keeps the
+    // harness clock, so the attach's own deadline checks see a session ten minutes away.
+    const leadMs = 1_000;
+    let relayStartedAt: number | undefined;
+    const port = await h.serve({
+      now: () => {
+        relayStartedAt ??= Date.now();
+        return sessionBy - leadMs + (Date.now() - relayStartedAt);
+      },
+    });
     const p = h.bought({ deadlines: { sessionBy, credentialExpiresAt: sessionBy } });
-    const startedAt = Date.now();
     const response = (await h.httpAttach(port, p))!;
     expect(response.status).toBe(101);
+    expect(relayStartedAt).toBeDefined();
     response.socket.write("x");
     await until(() => h.verifier.bytes === 1);
     const verifierLeg = h.verifier.sockets[0]!;
     await response.closed;
-    const elapsed = Date.now() - startedAt;
-    expect(elapsed).toBeGreaterThanOrEqual(300);
-    expect(elapsed).toBeLessThan(3_000);
+    // Ended by the deadline timer: not before it (a timer may fire up to a millisecond early, hence the 10 ms), and
+    // within 2 s of it.
+    const elapsed = Date.now() - relayStartedAt!;
+    expect(elapsed).toBeGreaterThanOrEqual(leadMs - 10);
+    expect(elapsed).toBeLessThan(leadMs + 2_000);
     await until(() => h.verifier.closed === 1);
     // The teardown grace forwards nothing: both legs are gone.
     expect(verifierLeg.destroyed).toBe(true);

@@ -867,7 +867,12 @@ describe("WET-3: B1's carry-over behaviours on the grant path", () => {
     }
     expect(parseSessionRecord({ ...base, ...grantee, path: "payer" })).toBeUndefined();
     expect(parseSessionRecord({ ...base, ...grantee, path: undefined })).toBeUndefined();
-    expect(parseSessionRecord({ ...base, ...grantee, attachedBy: PAYER.address.toLowerCase() })).toBeUndefined();
+    // A spelling that is not EIP-55 is refused. Not `PAYER.address.toLowerCase()`: PAYER is random per run, and about
+    // one key in 4,000 has a checksum with no uppercase letter, whose lowercase spelling IS the valid EIP-55 one. The
+    // EIP-55 specification's own example address has letters of both cases, so its lowercase spelling is never valid.
+    const mixedCase = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    expect(parseSessionRecord({ ...base, ...grantee, attachedBy: mixedCase })).toEqual({ ...base, ...grantee, attachedBy: mixedCase });
+    expect(parseSessionRecord({ ...base, ...grantee, attachedBy: mixedCase.toLowerCase() })).toBeUndefined();
     expect(parseSessionRecord({ ...base, ...grantee, grantSha256: "D".repeat(64) })).toBeUndefined();
     expect(parseSessionRecord({ ...base, ...grantee, granteeSignature: "0x00" })).toBeUndefined();
     const view = sessionViewOf({ ...base, ...grantee }, { origin: "https://witness.example.com", routerRecipient: PAYER.address });

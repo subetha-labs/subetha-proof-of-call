@@ -44,8 +44,11 @@ async function whichRan(env: Record<string, string | undefined>): Promise<string
   const lab = labFromEnv(env);
   if (!lab.ok) return `refused: ${lab.reason}`;
   const out = path.join(root, `ran-${Math.random().toString(16).slice(2)}`);
+  const started = Date.now();
   const run = await lab.lab.run([out], 10_000);
-  if (run.code !== 0 || !existsSync(out)) return "did not run";
+  // A failure says how it failed: the helper reports `null` both for its 10 s timeout and for a spawn error, so the
+  // time taken is what tells them apart.
+  if (run.code !== 0 || !existsSync(out)) return `did not run (code ${String(run.code)} after ${Date.now() - started} ms, output ${existsSync(out) ? "written" : "absent"})`;
   return execFileSync("/bin/cat", [out], { encoding: "utf8" });
 }
 
