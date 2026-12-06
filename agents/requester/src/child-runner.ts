@@ -662,8 +662,11 @@ export class HireSeqs {
           });
         }
         if (!ran.ok && ran.reason === "requester_stopping") return "stopping";
-        // A lock left in the child's home by a process that died: never a child outcome; R stops for this tree and
-        // the operator removes the lock by hand (it is never removed automatically).
+        // The child's `hire.lock` is held: `run` acquires it through the lock module and has already taken it over if
+        // its owner was confirmed dead, so this answer means a live owner, an owner that cannot be confirmed gone, a
+        // lock file of an older build, or an acquisition that threw. Never a child outcome; R stops for this tree. Such a lock is never removed
+        // or taken over automatically: a person resolves it (stops the live owner, or removes the lock by hand while
+        // no requester runs).
         if (!ran.ok && ran.reason === "hire_in_progress") throw new TreeCorruptError("child_hire_lock_held");
         entry = this.#pushStarted(entry, true);
         result = answeredOrNot(base, home, worker, ran);

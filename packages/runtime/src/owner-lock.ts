@@ -1,7 +1,7 @@
 /**
  * Locks that name their owner and are taken over only from an owner that is confirmed dead
- * (specs/requester-crash-recovery.md, sections 3.1, 3.2, 3.5, 3.7; task CR1). Nothing uses this module yet: wiring
- * it into `owner.lock`, `hire.lock`, `plan.lock` and `verify.lock` is task CR2.
+ * (specs/requester-crash-recovery.md, sections 3.1, 3.2, 3.5, 3.7; task CR1). The requester's four locks —
+ * `owner.lock`, `hire.lock`, `plan.lock` and `verify.lock` — are acquired only through this module (task CR2).
  *
  * A lock is a DIRECTORY at the lock's path that holds exactly one entry, the baton:
  *

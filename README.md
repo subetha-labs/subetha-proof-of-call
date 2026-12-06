@@ -125,12 +125,23 @@ section "Worker-executor mode" and [specs/worker-executor-requirements.md](specs
   your requester verified back a claim, including the worker's claims that cite a sub-worker's call.
 - Limits: new paid calls stop when `poc serve` stops (the machine must stay on); the budget does not protect against
   compromise of its funding key; workers can spend an authorized budget on useless calls or sub-hires.
-- Recovery after a crash is not unattended. A `poc serve` stopped with SIGTERM or SIGINT resumes its unfinished
-  tasks when it starts again; one that is killed or crashes can leave lock files behind, and then the next start
-  refuses the data directory, or marks the affected tasks failed instead of resuming them, until a person removes
-  those files. A call already paid can meanwhile pass its deadlines and end paid and not verified. Taking over the
-  locks of a dead process is specified ([specs/requester-crash-recovery.md](specs/requester-crash-recovery.md)) and
-  not yet in place.
+- Recovery after a crash is not unattended in every case. A `poc serve` stopped with SIGTERM or SIGINT resumes its
+  unfinished tasks when it starts again. One that is killed or crashes now also recovers on the next start without
+  a person removing anything, for the requester's four locks (the data directory's, the hire's, the planner's and
+  a call's decision lock): a lock whose owner process no longer exists, or that was written before the last boot,
+  is taken over, and the work resumes from its records through the unchanged resume rules (no purchase repeated,
+  no counter reset, no deadline extended). Still blocked by design, so that a person must act: a lock whose owner
+  is still running; an owner whose pid now belongs to another process (on macOS and on Linux); an owner that has
+  exited but not yet been reaped (a zombie); an owner that cannot be identified (also one in another container or
+  on another machine); and a lock file in the old format left by an earlier build. For a running owner the person
+  uses that requester or stops it; otherwise the person makes sure no requester runs on the data directory, removes
+  that lock by hand and starts again. A home quarantined because a
+  process of an earlier run could not be confirmed stopped (`cleanup_unconfirmed`) also still needs a person: its
+  resolver command is specified
+  ([specs/requester-quarantine-resolve.md](specs/requester-quarantine-resolve.md)) and not built yet. While anything
+  stays blocked, a call already paid can pass its deadlines and end paid and not verified. Nothing of this was run
+  on Linux, and a real reboot was not tested
+  ([specs/requester-crash-recovery.md](specs/requester-crash-recovery.md)).
 - Future work, not built:
   - Worker-generated per-order keys with a sealed envelope to the requester, so a worker can read its own results.
   - ERC-7710 delegation, so a spending authority can be delegated on chain instead of every payment being signed by `poc serve`.

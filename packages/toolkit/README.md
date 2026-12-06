@@ -244,11 +244,23 @@ log to `<data dir>/serve.log`. It listens only on a Unix socket inside the data 
 listens on a network interface. On a stop request no new hire or call starts, and a call in flight is given up to two
 minutes to finish.
 
-Recovery after a crash is not unattended. A service that was killed or crashed (rather than stopped with SIGTERM or
-SIGINT) can leave lock files in the data directory. The next start then refuses the data directory, naming the
-file to remove, or marks the affected tasks failed (`stale_lock`) instead of resuming them, until you remove the
-leftover files by hand; a call already paid can pass its deadlines meanwhile and end paid and not verified.
-Automatic takeover of a dead process's locks is not in this toolkit yet.
+Recovery after a crash is not unattended in every case. A service that was killed or crashed (rather than stopped
+with SIGTERM or SIGINT) can leave its locks behind: the data directory's (`owner.lock`) and, in each task's homes,
+the hire's (`hire.lock`), the planner's (`plan.lock`) and a call's decision lock (`verify.lock`). A lock whose owner
+process no longer exists, or that was written before the last boot, is taken over on the next start without a
+person: the start log lists such a lock of a task's home as `eligible for takeover` (a forecast), the process that
+takes a lock over logs `took over … which is gone` once, and the task resumes from its records through the
+unchanged resume rules (no purchase repeated, no counter reset, no deadline extended). Still blocked by design: a
+lock whose owner is still running; an owner whose pid now belongs to another process (on macOS and on Linux); a
+zombie owner; an owner that cannot be identified (also one in another container or on another machine); and a lock
+file in the old format left by an earlier build. A blocked data directory is refused, with a message naming the
+lock; a blocked lock in a task's home marks the task failed (`stale_lock`) instead of resuming it. If the owner is a
+requester that is still running, use it or stop it. Otherwise make sure no requester runs on the data directory,
+remove that lock by hand and start again. The start log's line `NOT resumed: lock file(s) left by a process that is
+gone` also appears when the lock's owner is still running; check before removing anything. A home quarantined as `cleanup_unconfirmed` (a process of an earlier run could not be confirmed stopped) also still
+needs a person: the resolver command for it is specified and not built yet. While anything stays blocked, a call
+already paid can pass its deadlines and end paid and not verified. Nothing of this was run on Linux, and a real
+reboot was not tested.
 
 ```sh
 poc serve                                   # terminal 1, keeps running

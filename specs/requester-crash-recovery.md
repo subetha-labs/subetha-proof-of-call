@@ -361,6 +361,11 @@ What it relies on from the lock module, all of it already stated above:
 - `poc serve` at start, from `inspect`: `eligible for takeover: <lock> (process <pid> is gone)` per such lock — a
   forecast, not a takeover; the takeover line follows when the queued hire acquires — and one block line per
   blocked lock, then today's `NOT resumed` line for tasks that stay `stale_lock`.
+- *Amended 2026-12-06 (coordinator decision).* The start report's existing line `task <id> NOT resumed: lock file(s)
+  left by a process that is gone (remove by hand after checking, then restart): <locks>` is kept byte for byte, also
+  for a task kept from resuming by a lock whose owner is **alive** (`busy`). There its wording misstates the cause:
+  the process is not gone. This is a known inaccuracy, to be corrected by a later text change; the code and the line
+  are not changed by this amendment.
 
 ### 3.8 Not guaranteed
 
@@ -492,3 +497,7 @@ Review round 2:
 - 3.2, race table: the loser of a takeover may transiently get `not_a_lock_directory`; "the same process asks twice → busy" unless an earlier row answers first (own boot id or pid-namespace id unknown → `blocked`) or the own start value is unknown (T7 `start_unknown`); an unknown machine id does not change it.
 - 3.3 (`verify.ts` 10 s, `core.ts` 5 s) and 3.6 (`acquire` within the budget): subject to CR-13's file-system exception.
 - 3.8: what was run on macOS for the start value (exec, reader TZ/locale) and what was not (clock step, `kern.uuid` across reboots, everything on Linux).
+
+After CR2 and CR4 (marked in place with "amended 2026-12-06 (coordinator decision)"; not from a review round):
+
+- 3.7: the start report's `NOT resumed … left by a process that is gone` line is kept byte for byte also when the lock's owner is alive, where its wording misstates the cause; a known inaccuracy, to be corrected by a later text change.
