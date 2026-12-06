@@ -1312,7 +1312,7 @@ available only after WZ2.
 | WR3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WR3" below. Order with CZ2: WR3 first (CZ not started). Full suite on the integrated tree: 3044 passed, 1 skipped. Ownership extended to one line of the C2 resume test |
 | WT1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WT1" below. Order with CZ1 / CZ3: WT1 first (CZ not started). Full suite on the integrated tree: 3082 passed, 1 skipped. Ownership extended to `agents/requester-mcp/src/tools.ts` (the description and the per-hire mode), `packages/toolkit/src/serve.ts` (pass-through) and the WS2 rows of `tests/witness/grant-stages.test.ts` |
 | WD1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WD1" below. Full suite on the integrated tree: 2962 passed, 1 skipped. Ownership extended to `live/src/guide.ts` (the llms.txt text) and one declaring line in two evidence files; the `WITNESS_NON_CLAIMS` blocker stays open as a follow-up |
-| WE1 | | | | | |
+| WE1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WE1" below. Full suite on the integrated tree: 3145 passed, 3 skipped (one earlier skip and the two named above). The review's three SHOULDs were applied afterwards and not reviewed again |
 | WE2 | | | | | WET-16: passed / skipped (no lab) |
 | WX2b | | | | | constants shipped: |
 | WG | | | | | |
@@ -1929,3 +1929,35 @@ as the design now says: the largest bundle answer through the reverse proxy (WE2
   hire chosen per hire under a worker-executor configuration — goes to WE1.
 - **Not shown by WT1:** a real killed process; the real runner and attach; the real Router client; `poc mcp` and
   `poc serve` as processes; the `npm pack` output with the new imports; the public stage for real.
+
+### From WE1 (binding for WE2, WX2b, WG and the rollout; reviews `specs/reviews/worker-executor-we1-review{1,2}.md`)
+
+- **What exists:** `tests/integration/worker-executor-{harness,e2e.test,kill.test,kill-daemon,old-worker.test,
+  inherited.test}.ts` — 63 tests (two more are skipped by name: the two inherited tests that assert the exact
+  list of advertised modes; their other assertions are restated with the mode on). The harness composes the real
+  witness gateway, stores and fronts, and the real worker service, executor, stores and RUNNER (gated supervisor,
+  forwarder, grantee attach) over TLS; the doubles are the facts service, the Verifier, the Router, the lab and a
+  stand-in for the proving binary. Counters live outside the code under test.
+- **Real kills of the requester** (the real ENS hire as its own process, SIGKILL after a liveness check) at
+  twelve points from the reservation to the verdict line, plus an unknown attach outcome that survives the kill
+  and is decided only once the witness's view is readable. In every case: at most one quote, inbound signature
+  and purchase; one grant; registrations all of the same grant digest; at most one grantee attach, one runner
+  attach, one Verifier accept, one worker admission, one session and proof; never attributed while not verified.
+- **Also shown:** verified and attributed end to end; statement missing → verified, not attributed; a foreign
+  bundle, a failed proof, a failed decryption → not verified; a grantee cannot read the views; a second grantee
+  attach refused and an unknown purchase answered like an unregistered one; the published per-payer registration
+  limit; mode off, restricted without the payer, pause and withdraw → refused before anything is resolved or
+  spent; a lapsed grant; gateway restarts before the attach and after a session; the byte cap, destroy-on-end
+  and the idle cap; a session descendant that ignores the stop signal (the call fails, no proof starts, no group
+  member survives); a worker that fails every call (two paid and charged once each, the third refused by the
+  budget); the worker's supply timeout (the call is still verified and attributed from the retained bundle, as
+  designed) and a worker restart during the call; the listening `main.ts` worker attaching over TLS to the real
+  witness front; WT1's two handed-over cases; the REAL old worker (extracted from an earlier commit at test
+  time) ending `mode_unavailable` with nothing spent and then completing a witness-executor hire.
+- **Plaintext:** the whole test world is scanned as text and hex; only named fixture files are excluded.
+  Retention: immediate cleanup and the stored deadlines are asserted, NOT deletion at those deadlines.
+- **Locks:** these tests remove leftover requester locks before a restart and assert nothing about lock
+  behaviour; that is the crash-recovery tasks' subject (CR2, CR4).
+- **Not shown by WE1:** Linux and systemd; the real proving binary and a real Router (WE2); the reverse proxy; a
+  real capped file system; kills of the worker or the witness (their own tasks); the timeout boundaries under
+  real kills (in-process in WR2); an old worker answering with a v1 signature (the real old build refuses).
