@@ -1,5 +1,5 @@
 import { isChecksumAddress, isWitnessOrigin, SESSION_PATH_PREFIX, SESSION_UPGRADE_TOKEN } from "../../protocol/src/index.js";
-import { RequesterCore, type ExecutionMode, type Provider } from "../../../agents/requester-mcp/src/core.js";
+import { RequesterCore, type Provider, type TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
 
 /**
  * `GET <witness>/v1/witness` (design 4.1, requirements Q-8): the witness's public description, read by `poc setup`
@@ -26,8 +26,11 @@ export interface WitnessDescription {
 
 /** The one published allow-list (design 7, "publication contract for restricted membership"). */
 export interface RestrictedMembership {
-  /** `["requester-executor"]` while the mode is in restricted acceptance, else empty. */
-  readonly modes: readonly ExecutionMode[];
+  /**
+   * The modes in restricted acceptance: `requester-executor` and/or `worker-executor` (worker-executor design 5.5),
+   * in the witness's order; empty when only profiles are restricted.
+   */
+  readonly modes: readonly RestrictableMode[];
   /** Router profile ids whose sessions and executions need a payer on the list, whatever the mode's stage. */
   readonly profiles: readonly string[];
   /** EIP-55 payer addresses: the one list for both restrictions. */
@@ -59,12 +62,26 @@ export type ModeAdvertisementProblem = "modes_omitted" | "modes_malformed" | "re
  * no payer counts as listed.
  */
 export type ModeAdvertisement =
-  | { readonly ok: true; readonly modes: readonly ExecutionMode[]; readonly restricted?: RestrictedMembership; readonly verifierSessions?: VerifierSessionLimits }
+  | { readonly ok: true; readonly modes: readonly TaskExecutionMode[]; readonly restricted?: RestrictedMembership; readonly verifierSessions?: VerifierSessionLimits }
   | { readonly ok: false; readonly reason: ModeAdvertisementProblem };
+
+/** The modes a witness may publish in restricted acceptance (`witness-executor` never is). */
+export type RestrictableMode = "requester-executor" | "worker-executor";
 
 const PROFILE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_LISTED = 64;
-const isMode = (value: unknown): value is ExecutionMode => value === "witness-executor" || value === "requester-executor";
+/**
+ * The three modes. Widened by task WT1 (worker-executor tasks, "From WS2"). Two earlier readers matter:
+ *  - the released toolkit 0.1.2 reads no execution-mode members at all (it ignores `modes`, `modesRestricted` and
+ *    `restricted`), so it reads every description, with or without `worker-executor`, to the same named fields;
+ *  - the capability reader added by C3 (not released) knew two modes and read a description naming `worker-executor`
+ *    as malformed, which made requester-executor unavailable to it.
+ * Every description C3's reader read is read here to the same value; the third value is now read as a mode. The
+ * deployment order stays binding: this widened toolkit is released, and clients updated, before any non-zero stage of
+ * `WITNESS_WORKER_EXECUTOR` is deployed.
+ */
+const isMode = (value: unknown): value is TaskExecutionMode => value === "witness-executor" || value === "requester-executor" || value === "worker-executor";
+const isRestrictable = (value: unknown): value is RestrictableMode => value === "requester-executor" || value === "worker-executor";
 const distinct = (values: readonly unknown[]): boolean => new Set(values).size === values.length;
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 
@@ -128,7 +145,7 @@ function restrictedMarks(profiles: readonly unknown[]): Set<string> | undefined 
 export function parseModeAdvertisement(description: Readonly<Record<string, unknown>>, catalogueProfiles: readonly unknown[]): ModeAdvertisement {
   const modes = description["modes"];
   if (modes === undefined) return { ok: false, reason: "modes_omitted" };
-  if (!Array.isArray(modes) || modes.length > 2 || !modes.every(isMode) || !distinct(modes)) return { ok: false, reason: "modes_malformed" };
+  if (!Array.isArray(modes) || modes.length > 3 || !modes.every(isMode) || !distinct(modes)) return { ok: false, reason: "modes_malformed" };
 
   const marks = restrictedMarks(catalogueProfiles);
   if (marks === undefined) return { ok: false, reason: "restricted_malformed" };
@@ -140,14 +157,14 @@ export function parseModeAdvertisement(description: Readonly<Record<string, unkn
     if (!isRecord(rawRestricted) || !Array.isArray(rawModesRestricted)) return { ok: false, reason: "restricted_malformed" };
     const { modes: restrictedModes, profiles, payers } = rawRestricted as { modes?: unknown; profiles?: unknown; payers?: unknown };
     const listed = (value: unknown, each: (entry: unknown) => boolean): value is string[] => Array.isArray(value) && value.length <= MAX_LISTED && value.every(each) && distinct(value);
-    if (!listed(restrictedModes, (entry) => entry === "requester-executor")) return { ok: false, reason: "restricted_malformed" };
+    if (!listed(restrictedModes, isRestrictable)) return { ok: false, reason: "restricted_malformed" };
     if (!listed(profiles, (entry) => typeof entry === "string" && PROFILE_ID.test(entry))) return { ok: false, reason: "restricted_malformed" };
     if (!listed(payers, (entry) => isChecksumAddress(entry))) return { ok: false, reason: "restricted_malformed" };
     if (rawModesRestricted.length !== restrictedModes.length || rawModesRestricted.some((entry, index) => entry !== restrictedModes[index])) return { ok: false, reason: "restricted_malformed" };
     // Published exactly when a restriction applies; a mode is never both generally available and restricted.
     if (restrictedModes.length === 0 && profiles.length === 0) return { ok: false, reason: "restricted_malformed" };
     if (restrictedModes.some((mode) => (modes as readonly string[]).includes(mode))) return { ok: false, reason: "restricted_malformed" };
-    restricted = { modes: restrictedModes as ExecutionMode[], profiles, payers };
+    restricted = { modes: restrictedModes as RestrictableMode[], profiles, payers };
   }
   // The catalogue's marks and the published profile list are the same set.
   const published = restricted?.profiles ?? [];

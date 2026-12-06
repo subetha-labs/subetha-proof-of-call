@@ -27,6 +27,13 @@ export const PINNED_DELIVERY_BUILDS: Readonly<Record<string, { readonly sha256: 
   "linux-arm64": Object.freeze({ sha256: "adf6ab438ca36f4fadbc50f17df35b0511bdfeeebabd794d022b080e5caa522d", bytes: 50_149_456, sourceCommit: "1213cc51b74f4f46e258ab5f0ae769812bee4bb9" }),
 });
 
+/**
+ * Worker-executor mode (tasks section 4A, WT1): the sha256 digests of the `delivery` binaries a hired worker may commit
+ * to in its signed v2 acceptance — the published SubEtha builds above, one per platform, and nothing else. A worker
+ * whose acceptance names any other binary is `mode_unavailable` for the hire, before anything is quoted.
+ */
+export const DELIVERY_SHA256_PINS: readonly string[] = Object.freeze([...new Set(Object.values(PINNED_DELIVERY_BUILDS).map((build) => build.sha256))]);
+
 /** The version of the binary packages (must equal `optionalDependencies` in package.json; a test checks it). */
 export const DELIVERY_PACKAGE_VERSION = "0.1.0";
 

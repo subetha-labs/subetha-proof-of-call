@@ -2,9 +2,10 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { ensConfigFromEnv } from "../../identity/src/ens.js";
-import { isWitnessOrigin } from "../../protocol/src/index.js";
+import { BODY_PRIVACY_STATE, isWitnessOrigin, type BodyPrivacyState } from "../../protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../../runtime/src/fsutil.js";
-import type { ExecutionMode } from "../../../agents/requester-mcp/src/core.js";
+import { WORKER_EXECUTOR_MODE, type TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
+import { workerExecutorDisclosureLines } from "../../../agents/requester/src/plan-call.js";
 import { childNamesValid, CONFIG_VERSION, configFile, executionModeOf, fundingKeyAddress, readConfig, readRouterAccess, type PocConfig } from "./config.js";
 import { absoluteAsWritten, buildSteps, checkDeliveryBinary, checkSrs, insideDeliveryPackage, packagedDeliveryBin } from "./delivery.js";
 import { MODE_DETAIL_TEXT, modeDecision } from "./mode.js";
@@ -32,13 +33,27 @@ import { fetchWitnessDescription, providersOfCatalogue, type ModeAdvertisement }
  * by `--mode witness-executor --acknowledge-executor-plaintext` (interactive: by typing its name after the notice).
  * `--mode requester-executor --acceptance` selects a mode in restricted acceptance, for a payer on the witness's
  * published list only. A setup that stops leaves an existing configuration file byte-identical.
+ *
+ * Worker-executor mode (worker-executor design 12; requirements WC-1, WDD-4, WO-2). The hired worker runs the TLS
+ * session and the proof on its own host. It is selected only by `--mode worker-executor` with
+ * `--acknowledge-worker-executor` (interactive: by typing its name), after the lines of design 11.1 are printed, and:
+ *  - before the public stage, only with `--acceptance` for a payer on the witness's published list, while the witness
+ *    offers the mode in restricted acceptance;
+ *  - at the public stage, when the witness lists it in `modes` AND this release's body-privacy state is
+ *    "demonstrated" (the public stage is closed in any other state: requirement WO-2). Only then, and only for a setup
+ *    run without `--mode`, setup PROPOSES it: it prints the lines and selects it with the acknowledgement; without it
+ *    setup stops and writes nothing (it never falls back to another mode, and an existing configuration stays
+ *    byte-identical).
+ * In every other case a setup without `--mode` behaves exactly as before this mode existed.
  */
 export interface ModeSelection {
   /** `--mode`. */
-  readonly mode?: ExecutionMode;
+  readonly mode?: TaskExecutionMode;
   /** `--acknowledge-executor-plaintext` (with `--mode witness-executor` only). */
   readonly acknowledgeExecutorPlaintext?: boolean;
-  /** `--acceptance` (with `--mode requester-executor` only). */
+  /** `--acknowledge-worker-executor` (with `--mode worker-executor`, or to accept setup's proposal of that mode). */
+  readonly acknowledgeWorkerExecutor?: boolean;
+  /** `--acceptance` (with `--mode requester-executor` or `--mode worker-executor` only). */
   readonly acceptance?: boolean;
   /** Interactive setup only: shows a question and resolves with the line typed. Absent: non-interactive. */
   readonly ask?: (question: string) => Promise<string>;
@@ -61,11 +76,88 @@ export const MODE_LINES: readonly string[] = Object.freeze([
   `witness-executor (only by explicit choice): the executor on the witness host runs the TLS session and the proof. ${EXECUTOR_PLAINTEXT_NOTICE}.`,
 ]);
 
-type ModeChoice = { readonly ok: true; readonly mode: ExecutionMode; readonly acceptance: boolean } | { readonly ok: false; readonly line: string; readonly hints: readonly string[] };
+type ModeChoice = { readonly ok: true; readonly mode: TaskExecutionMode; readonly acceptance: boolean } | { readonly ok: false; readonly line: string; readonly hints: readonly string[] };
 
-/** Design 7's setup rule. Nothing here falls back: every path to `witness-executor` passes the acknowledgement. */
-async function chooseMode(selection: ModeSelection, advertisement: ModeAdvertisement | undefined, payer: string | undefined, print: (line: string) => void): Promise<ModeChoice> {
+/** The flag that acknowledges worker-executor mode's lines (design 12). */
+export const WORKER_EXECUTOR_ACKNOWLEDGEMENT = "--acknowledge-worker-executor";
+/** What is printed before worker-executor mode is selected or proposed: the lines of design 11.1, for the state. */
+export function workerExecutorNotice(state: BodyPrivacyState = BODY_PRIVACY_STATE): readonly string[] {
+  return workerExecutorDisclosureLines(state);
+}
+export const WORKER_EXECUTOR_HINT = `To use worker-executor mode, run setup again with: --mode worker-executor ${WORKER_EXECUTOR_ACKNOWLEDGEMENT} (and, while the witness offers it only in restricted acceptance, --acceptance for a payer on its list).`;
+
+/**
+ * Whether worker-executor mode is at its public stage for this toolkit: the witness lists it in `modes` AND this
+ * release's body-privacy state is "demonstrated" (requirement WO-2: the public stage is closed in any other state).
+ */
+function workerExecutorPublic(advertisement: ModeAdvertisement | undefined, state: BodyPrivacyState): boolean {
+  return state === "demonstrated" && advertisement?.ok === true && advertisement.modes.includes(WORKER_EXECUTOR_MODE);
+}
+
+/**
+ * Worker-executor mode, selected by name (`--mode worker-executor`) or proposed (`proposed`). The lines of design 11.1
+ * are printed first; the acknowledgement (flag, or the name typed) is required in every case; the mode must be
+ * public, or offered in restricted acceptance to this configuration's listed payer with `--acceptance`.
+ */
+async function chooseWorkerExecutor(selection: ModeSelection, advertisement: ModeAdvertisement | undefined, payer: string | undefined, state: BodyPrivacyState, print: (line: string) => void, proposed: boolean): Promise<ModeChoice> {
   const stop = (line: string, hints: readonly string[] = []): ModeChoice => ({ ok: false, line, hints });
+  const acceptance = selection.acceptance === true;
+  if (selection.acknowledgeExecutorPlaintext === true) return stop("--acknowledge-executor-plaintext goes with --mode witness-executor only");
+  if (payer === undefined) return stop("the execution mode was not selected: the payer address is not known (see the funding key above)");
+  const restricted = advertisement?.ok === true ? advertisement.restricted : undefined;
+  const listed = restricted !== undefined && restricted.payers.includes(payer);
+  if (acceptance && advertisement?.ok === true && !listed) return stop(`--acceptance refused: ${ACCEPTANCE_REFUSAL}`);
+  // Where the mode stands for this configuration: public, or restricted acceptance with membership, or neither.
+  const isPublic = workerExecutorPublic(advertisement, state);
+  const inRestricted = advertisement?.ok === true && advertisement.restricted?.modes.includes(WORKER_EXECUTOR_MODE) === true;
+  if (!isPublic) {
+    if (advertisement === undefined || !advertisement.ok) return stop(`worker-executor mode is not available (${MODE_DETAIL_TEXT[advertisement === undefined ? "description_unreadable" : advertisement.reason]}). ${MODE_STOP}`);
+    if (advertisement.modes.includes(WORKER_EXECUTOR_MODE)) return stop(`worker-executor mode is not available: the witness lists it as public, but the public stage is closed in this toolkit's release (the body-privacy state is "${state}", not "demonstrated"). ${MODE_STOP}`);
+    if (!inRestricted) return stop(`worker-executor mode is not available (${MODE_DETAIL_TEXT.worker_executor_not_offered}). ${MODE_STOP}`);
+    if (!acceptance) return stop(`worker-executor mode is not available (${MODE_DETAIL_TEXT.worker_executor_restricted_acceptance_not_selected}). ${MODE_STOP}`, [listed ? `Your payer address is on the witness's acceptance list: to take part in restricted acceptance, run setup again with --mode worker-executor --acceptance ${WORKER_EXECUTOR_ACKNOWLEDGEMENT}.` : "Restricted acceptance is for the payer addresses the witness lists; yours is not one of them."]);
+    if (!listed) return stop(`--acceptance refused: ${ACCEPTANCE_REFUSAL}`);
+  }
+  // The lines the acknowledgement is about, for this release's body-privacy state.
+  print(proposed ? "  Proposed: worker-executor (the witness offers it publicly). Before it is selected:" : "  worker-executor: before it is selected:");
+  for (const line of workerExecutorNotice(state)) print(`    ${line}`);
+  if (selection.acknowledgeWorkerExecutor === true) return { ok: true, mode: WORKER_EXECUTOR_MODE, acceptance };
+  if (selection.ask !== undefined) {
+    const answer = await selection.ask(`  Type worker-executor to select that mode with these lines acknowledged (anything else stops setup): `);
+    if (answer.trim() === WORKER_EXECUTOR_MODE) return { ok: true, mode: WORKER_EXECUTOR_MODE, acceptance };
+  }
+  return stop(`worker-executor mode needs ${WORKER_EXECUTOR_ACKNOWLEDGEMENT} (the lines above acknowledged). ${MODE_STOP}`, proposed ? [`To accept the proposal, run setup again with ${WORKER_EXECUTOR_ACKNOWLEDGEMENT}. To use another mode, name it: --mode requester-executor, or --mode witness-executor --acknowledge-executor-plaintext.`] : []);
+}
+
+/**
+ * Why an existing worker-executor configuration is not touched by a setup that names no mode (review 1 of WT1): such a
+ * setup never changes it or writes it again — not to requester-executor when that is offered, not to drop its
+ * `acceptance` — it stops, writes nothing, and says which explicit option keeps it or changes it.
+ */
+export function workerExecutorKeptLine(acceptance: boolean): { readonly line: string; readonly hints: readonly string[] } {
+  return {
+    line: `this configuration is in worker-executor mode${acceptance ? " (restricted acceptance)" : ""}; a setup without --mode never changes it or writes it again. ${MODE_STOP}`,
+    hints: [
+      `To keep worker-executor mode and run setup again: --mode worker-executor ${WORKER_EXECUTOR_ACKNOWLEDGEMENT}${acceptance ? " --acceptance" : ""}.`,
+      "To change the mode for tasks created from now on, name it: --mode requester-executor, or --mode witness-executor --acknowledge-executor-plaintext. Existing tasks keep the mode they were created in.",
+    ],
+  };
+}
+
+/**
+ * Design 7's setup rule. Nothing here falls back: every path to `witness-executor` passes the acknowledgement.
+ *
+ * An existing configuration (`previous`): for the two earlier modes C3's rule applies unchanged — a setup without
+ * `--mode` applies the default rule again, so a witness-executor configuration becomes requester-executor when that mode
+ * is offered (said with "the execution mode changes from …"), and a requester-executor one stops when it is not. A
+ * worker-executor configuration is never changed by a setup without `--mode` (`workerExecutorKeptLine`), except by
+ * accepting the public-stage proposal of that same mode with its acknowledgement.
+ */
+async function chooseMode(selection: ModeSelection, advertisement: ModeAdvertisement | undefined, payer: string | undefined, print: (line: string) => void, state: BodyPrivacyState = BODY_PRIVACY_STATE, previous?: { readonly mode: TaskExecutionMode; readonly acceptance: boolean }): Promise<ModeChoice> {
+  const stop = (line: string, hints: readonly string[] = []): ModeChoice => ({ ok: false, line, hints });
+  if (previous?.mode === WORKER_EXECUTOR_MODE && selection.mode === undefined && !(selection.acknowledgeWorkerExecutor === true && workerExecutorPublic(advertisement, state))) {
+    const kept = workerExecutorKeptLine(previous.acceptance);
+    return stop(kept.line, kept.hints);
+  }
   const acknowledged = selection.acknowledgeExecutorPlaintext === true;
   const acceptance = selection.acceptance === true;
   const typed = async (): Promise<boolean> => {
@@ -73,13 +165,17 @@ async function chooseMode(selection: ModeSelection, advertisement: ModeAdvertise
     print(`  ${EXECUTOR_PLAINTEXT_NOTICE}.`);
     return (await selection.ask("  Type witness-executor to select that mode with this acknowledgement (anything else stops setup): ")).trim() === "witness-executor";
   };
+  // Worker-executor mode: named, or proposed at its public stage to a setup that names no mode.
+  if (selection.mode === WORKER_EXECUTOR_MODE) return chooseWorkerExecutor(selection, advertisement, payer, state, print, false);
+  if (selection.acknowledgeWorkerExecutor === true && (selection.mode !== undefined || !workerExecutorPublic(advertisement, state))) return stop(`${WORKER_EXECUTOR_ACKNOWLEDGEMENT} goes with --mode worker-executor only (or with setup's proposal of that mode at its public stage)`);
+  if (selection.mode === undefined && !acknowledged && !acceptance && workerExecutorPublic(advertisement, state)) return chooseWorkerExecutor(selection, advertisement, payer, state, print, true);
   if (selection.mode === "witness-executor") {
     if (acceptance) return stop("--acceptance goes with --mode requester-executor only");
     if (acknowledged || (await typed())) return { ok: true, mode: "witness-executor", acceptance: false };
     return stop(`--mode witness-executor needs --acknowledge-executor-plaintext: ${EXECUTOR_PLAINTEXT_NOTICE}`);
   }
   if (acknowledged) return stop("--acknowledge-executor-plaintext goes with --mode witness-executor only");
-  if (acceptance && selection.mode !== "requester-executor") return stop("--acceptance needs --mode requester-executor");
+  if (acceptance && selection.mode !== "requester-executor") return stop("--acceptance needs --mode requester-executor or --mode worker-executor");
   if (payer === undefined) return stop("the execution mode was not selected: the payer address is not known (see the funding key above)");
   const listed = advertisement?.ok === true && advertisement.restricted !== undefined && advertisement.restricted.payers.includes(payer);
   // The acceptance option is for a payer the witness lists, and for nobody else, whatever the mode's stage.
@@ -90,6 +186,8 @@ async function chooseMode(selection: ModeSelection, advertisement: ModeAdvertise
   if (decision.detail === "mode_restricted_acceptance_not_selected") {
     hints.push(listed ? "Your payer address is on the witness's acceptance list: to take part in restricted acceptance, run setup again with --mode requester-executor --acceptance." : "Restricted acceptance is for the payer addresses the witness lists; yours is not one of them.");
   }
+  // Worker-executor mode in restricted acceptance for this payer: named as another explicit choice, never taken.
+  if (listed && advertisement?.ok === true && advertisement.restricted?.modes.includes(WORKER_EXECUTOR_MODE) === true) hints.push(WORKER_EXECUTOR_HINT);
   const line = `requester-executor mode is not available (${MODE_DETAIL_TEXT[decision.detail]}). ${MODE_STOP}`;
   // Interactive, and no mode was named: the user may make the acknowledged choice now, by typing it.
   if (selection.mode === undefined && selection.ask !== undefined) {
@@ -133,6 +231,11 @@ export interface SetupInput {
   readonly deliveryPins?: Readonly<Record<string, { readonly sha256: string; readonly bytes: number }>>;
   /** Tests only (the real SRS is 134 MB); the command never sets it. */
   readonly srsPin?: { readonly sha256: string; readonly bytes: number };
+  /**
+   * Tests only (to simulate the public stage of worker-executor mode): the body-privacy state this setup assumes.
+   * The command never sets it; the release's `BODY_PRIVACY_STATE` is used.
+   */
+  readonly bodyPrivacyState?: BodyPrivacyState;
   readonly print: (line: string) => void;
 }
 
@@ -286,12 +389,12 @@ export async function setup(input: SetupInput): Promise<boolean> {
   }
 
   // The mode of the tasks this configuration will create: always chosen in this run, never carried over or defaulted.
-  let executionMode: ExecutionMode | undefined;
+  let executionMode: TaskExecutionMode | undefined;
   let acceptance = false;
   {
     print("Execution mode (who runs the TLS session and the proof of each paid call)");
     for (const line of MODE_LINES) print(`  ${line}`);
-    const chosen = await chooseMode(input.selection, advertisement, payerAddress, print);
+    const chosen = await chooseMode(input.selection, advertisement, payerAddress, print, input.bodyPrivacyState ?? BODY_PRIVACY_STATE, previous === undefined ? undefined : { mode: executionModeOf(previous), acceptance: previous.acceptance === true });
     if (!chosen.ok) {
       fail(chosen.line);
       for (const hint of chosen.hints) print(`  ${hint}`);
@@ -302,6 +405,7 @@ export async function setup(input: SetupInput): Promise<boolean> {
       executionMode = chosen.mode;
       acceptance = chosen.acceptance;
       if (chosen.mode === "requester-executor") print(`  ✓ execution mode: requester-executor (this machine runs the TLS session and the proof)${chosen.acceptance ? "; restricted acceptance: your payer address is on the witness's published list" : ""}`);
+      else if (chosen.mode === WORKER_EXECUTOR_MODE) print(`  ✓ execution mode: worker-executor (the hired worker runs the TLS session and the proof on its own host; the lines above acknowledged)${chosen.acceptance ? "; restricted acceptance: your payer address is on the witness's published list" : ""}`);
       else print(`  ✓ execution mode: witness-executor (acknowledged: ${EXECUTOR_PLAINTEXT_NOTICE})`);
     }
   }

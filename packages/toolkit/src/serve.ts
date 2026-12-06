@@ -21,7 +21,7 @@ import path from "node:path";
 
 import { resolveWorkerView, type EnsResolutionPort } from "../../../agents/requester/src/hire-ens.js";
 import { HireBudget, type OpenResult } from "../../../agents/requester-mcp/src/budget.js";
-import { callSecretsOf, containsSecret, RequesterCore, type DelegatedOption, type Result } from "../../../agents/requester-mcp/src/core.js";
+import { callSecretsOf, containsSecret, RequesterCore, type DelegatedOption, type Result, type TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
 import { privateDir } from "../../runtime/src/fsutil.js";
 import { tasksDir } from "./config.js";
 import { prepareRequester, type NewWorkGate } from "./mcp.js";
@@ -130,7 +130,8 @@ export async function answer(core: RequesterCore, resolve: EnsResolutionPort | u
       return core.createMandate({ allowedApis: Array.isArray(args["allowedApis"]) ? (args["allowedApis"] as string[]) : [], perCallMax: str(args["perCallMax"]), totalMax: str(args["totalMax"]), maxCalls: num(args["maxCalls"]), expiresInMinutes: num(args["expiresInMinutes"]) });
     case "hire_worker": {
       const delegated = delegatedOf(args["delegated"]);
-      return core.hireEns({ mandateId: str(args["mandateId"]), task: str(args["task"]), name: str(args["name"]), ...(delegated === undefined ? {} : { delegated }) });
+      // A named mode is passed as given: the core refuses any value it does not allow, never replacing it by another.
+      return core.hireEns({ mandateId: str(args["mandateId"]), task: str(args["task"]), name: str(args["name"]), ...(delegated === undefined ? {} : { delegated }), ...(args["mode"] === undefined ? {} : { mode: args["mode"] as TaskExecutionMode }) });
     }
     case "submit": {
       // `poc serve submit`: a mandate and a hire in one request.

@@ -1,14 +1,16 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import { ensHireSeam, ensResolutionFromEnv, type EnsHireSeam, type EnsResolutionPort, type EnsSeamDeps } from "../../../agents/requester/src/hire-ens.js";
-import { routerFromAccess } from "../../../agents/requester/src/router.js";
+import { ensHireSeam, ensResolutionFromEnv, type EnsHireSeam, type EnsResolutionPort, type EnsSeamDeps, type WorkerConnection } from "../../../agents/requester/src/hire-ens.js";
+import { routerFromAccess, type RouterPort } from "../../../agents/requester/src/router.js";
+import { httpGrantWitnessAccess } from "../../../agents/requester/src/worker-execution-port.js";
 import { ceilingFromEnv, HireBudget } from "../../../agents/requester-mcp/src/budget.js";
-import { RequesterCore, type CoreDeps, type Provider, type Result } from "../../../agents/requester-mcp/src/core.js";
+import { RequesterCore, WORKER_EXECUTOR_MODE, type CoreDeps, type Provider, type Result } from "../../../agents/requester-mcp/src/core.js";
 import { exitWith, lockMessage, toolkitServerFor, type ToolkitCore } from "../../../agents/requester-mcp/src/tools.js";
+import type { Lab } from "../../runtime/src/lab.js";
 import { ensEnvOf, executionModeOf, readConfig, readFundingKey, readRouterAccess, privateFileTrouble, tasksDir, type PocConfig } from "./config.js";
 import { platformRefusal, trustedLab } from "./delivery.js";
-import { MODE_DETAIL_TEXT, modeDecision, transportForHome, type ModeDeps } from "./mode.js";
-import { DEFAULT_CEILINGS, INBOUND, TOOLKIT_VERSION } from "./pins.js";
+import { MODE_DETAIL_TEXT, modeDecision, modesAvailableText, transportForHome, workerExecutorFor, type ModeDeps } from "./mode.js";
+import { DEFAULT_CEILINGS, DELIVERY_SHA256_PINS, INBOUND, TOOLKIT_VERSION } from "./pins.js";
 import { connectDaemon, DaemonCore } from "./serve-client.js";
 import { fetchWitnessDescription, providersOfCatalogue, type ModeAdvertisement } from "./witness-client.js";
 
@@ -20,6 +22,19 @@ export interface PreparedRequester {
   /** Whether new work (listing the paid APIs, a mandate, a hire) can be taken now. Existing tasks never ask it. */
   readonly newWork: NewWorkGate;
   readonly summary: string;
+}
+
+/**
+ * Tests only; the commands never set these. Stand-ins for what a test cannot have for real — the Router (its quote,
+ * signing and purchase routes), the lab binaries, the ENS resolution and the worker connection's pin and CA — and the
+ * clock of the hires. Everything else (the configuration, the key file read at signing time, the witness description
+ * and grant routes over HTTP, the transports, the per-home mode selection, the ENS hire seam) is the production wiring.
+ */
+export interface TestPorts {
+  readonly router?: RouterPort;
+  readonly lab?: Lab;
+  readonly ens?: { readonly resolve: EnsResolutionPort; readonly connection?: WorkerConnection };
+  readonly clock?: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> };
 }
 
 /** How long a usable description answers the gate before it is read again (new hires and paid calls), ms. */
@@ -67,7 +82,7 @@ export function gatedCore(core: RequesterCore, gate: NewWorkGate): ToolkitCore {
  * Router client (the key is read from its file at signing time only), the transport of each task's execution mode
  * (`transportForHome`), the mode of new tasks (`modeFor`) and the ENS seam. `die` never returns.
  */
-export async function prepareRequester(dataDir: string, env: Readonly<Record<string, string | undefined>>, die: (reason: string) => never, options: { readonly log?: (line: string) => void; readonly fetch?: typeof fetch; readonly now?: () => number; readonly mode?: Pick<ModeDeps, "srsPin" | "deliveryPins" | "platform" | "now" | "request"> } = {}): Promise<PreparedRequester> {
+export async function prepareRequester(dataDir: string, env: Readonly<Record<string, string | undefined>>, die: (reason: string) => never, options: { readonly log?: (line: string) => void; readonly fetch?: typeof fetch; readonly now?: () => number; readonly mode?: Pick<ModeDeps, "srsPin" | "deliveryPins" | "platform" | "now" | "request">; readonly ports?: TestPorts } = {}): Promise<PreparedRequester> {
   const refusal = platformRefusal();
   if (refusal !== undefined) return die(refusal);
   const config = readConfig(dataDir);
@@ -156,25 +171,90 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
   // The key is read from its file each time something is signed, and dropped after. An inbound offer is signed only
   // when it pays the Router recipient trusted at setup, on Base Sepolia, in test USDC (checked before the key is read).
   const readKey = (): string | undefined => readFundingKey(config.fundingKeyFile);
-  const router = routerFromAccess({ baseUrl: config.routerUrl, principalId: access.access.principalId, token: access.access.token }, readKey, { payTo: config.witness.routerRecipient, network: INBOUND.network, asset: INBOUND.asset });
-  const signText = (text: string): Promise<string> => router.signPersonal!(text);
+  const productionRouter = routerFromAccess({ baseUrl: config.routerUrl, principalId: access.access.principalId, token: access.access.token }, readKey, { payTo: config.witness.routerRecipient, network: INBOUND.network, asset: INBOUND.asset });
+  const router = options.ports?.router ?? productionRouter;
+  const labPort = options.ports?.lab ?? lab.lab;
+  // The funding key's EIP-191 signature (execution requests, and the grants of worker-executor mode): always the
+  // production client's, which reads the key from its file at signing time only. A test's Router stand-in never signs.
+  const signText = (text: string): Promise<string> => productionRouter.signPersonal!(text);
 
   // The transport of each task is the one of the mode recorded in its home (requester-executor design 7): never the
   // other one, whatever the witness says now. A refusal for the mode is said on standard error (or in the service log).
   const transportFor = transportForHome({ ...options.mode, config, access: access.access, signText, log: say, spendGate, ...(options.fetch === undefined ? {} : { fetch: options.fetch }), ...(env["PATH"] === undefined ? {} : { pathEnv: env["PATH"] }) });
+  // Worker-executor mode, per home (tasks 4A, WT1): WR3's factory and mode members for a home recorded in that mode,
+  // from what is built above for the other transports — the configured witness origin with the same Router access
+  // (the owner credentials of the grant routes), the same `signText` (no second key read, no new secret), the payer
+  // address — and the published delivery pins. Given whatever the configured mode is: a task keeps the mode it was
+  // created in. No `WitnessTransport` is made for such a home (`transportFor` gives it one that refuses everything).
+  const hireClock = options.ports?.clock;
+  const workerExecutorForHome = workerExecutorFor({
+    config,
+    mode: { witness: httpGrantWitnessAccess({ origin: config.witnessOrigin, access: access.access }), signText, payerAddress: config.payerAddress, deliveryPins: DELIVERY_SHA256_PINS, ...(hireClock === undefined ? {} : { now: hireClock.now, sleep: hireClock.sleep }) },
+    spendGate,
+    log: say,
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+  });
   // New tasks are created in the configured mode. The server starts whatever the witness says about it; what a
-  // requester-executor task will meet right now is only stated.
+  // requester-executor or worker-executor task will meet right now is only stated.
   const mode = executionModeOf(config);
   const offered = modeDecision({ mode, acceptance: config.acceptance === true, payer: config.payerAddress, advertisement: lastAdvertisement });
+  const membership = { acceptance: config.acceptance === true, payer: config.payerAddress };
+  // The description read NOW for a decision about a new hire's mode (not the gate's copy, which may be up to
+  // DESCRIPTION_FRESH_MS old): bounded as every read of it (15 s, 256 KiB, no redirect). A read that fails, or a
+  // description naming another Router recipient, is a refusal — never an older answer.
+  const freshModes = async (): Promise<{ readonly ok: true; readonly advertisement: ModeAdvertisement } | { readonly ok: false; readonly detail: string }> => {
+    const described = await fetchWitnessDescription(config.witnessOrigin, options.fetch);
+    if (!described.ok) return { ok: false, detail: `The witness description cannot be read now (${described.reason}), so no mode is known to be available.` };
+    if (described.value.routerRecipient !== config.witness.routerRecipient) return { ok: false, detail: "The witness's Router recipient differs from the one trusted at setup; run poc setup again to review it." };
+    return { ok: true, advertisement: described.value.executionModes };
+  };
+  // Worker-executor mode: a new hire is refused `mode_unavailable` (with the modes offered now) before anything is
+  // resolved or committed when the witness does not offer the mode to this configuration NOW (design 12, WC-2).
+  const modeAvailability: CoreDeps["modeAvailability"] =
+    mode === WORKER_EXECUTOR_MODE
+      ? {
+          check: async () => {
+            const fresh = await freshModes();
+            if (!fresh.ok) return { ok: false, detail: `Worker-executor mode cannot be confirmed: ${fresh.detail}` };
+            const decision = modeDecision({ mode, ...membership, advertisement: fresh.advertisement });
+            return decision.ok ? { ok: true } : { ok: false, detail: `Worker-executor mode is not available (${MODE_DETAIL_TEXT[decision.detail]}). ${modesAvailableText(fresh.advertisement, membership)}` };
+          },
+          note: () => `The hire could not be run in worker-executor mode (the worker did not commit to it for this witness and a published delivery binary, or the witness does not offer it). It was refused before anything was quoted, signed or paid, and nothing was run in another mode. ${modesAvailableText(lastAdvertisement, membership)}`,
+        }
+      : undefined;
+  // Design 12: another mode named explicitly for ONE hire (`hire_worker`'s `mode`), read narrowly: only a mode that needs
+  // no acknowledgement beyond what setup already showed for every configuration — requester-executor (setup prints its
+  // lines and selects it without a flag) — and only when the witness offers it to this configuration now. The two modes
+  // that setup selects only with an acknowledgement (witness-executor: the plaintext notice; worker-executor: the lines
+  // of design 11.1) are never selected from a tool input: they need `poc setup` with that acknowledgement.
+  const modeChoice: CoreDeps["modeChoice"] = {
+    check: async (named) => {
+      if (named !== "requester-executor") return { ok: false, detail: `${named} mode is selected only by poc setup with its acknowledgement (${named === WORKER_EXECUTOR_MODE ? "--mode worker-executor --acknowledge-worker-executor" : "--mode witness-executor --acknowledge-executor-plaintext"}), never from a tool input.` };
+      const fresh = await freshModes();
+      if (!fresh.ok) return { ok: false, detail: `requester-executor mode cannot be confirmed: ${fresh.detail}` };
+      const decision = modeDecision({ mode: named, ...membership, advertisement: fresh.advertisement });
+      return decision.ok ? { ok: true } : { ok: false, detail: `requester-executor mode is not available (${MODE_DETAIL_TEXT[decision.detail]}). ${modesAvailableText(fresh.advertisement, membership)}` };
+    },
+  };
   const apis = first.ok ? `${providers.length} paid API(s)${leftOut === 0 ? "" : `, ${leftOut} above the per-call ceiling left out`}` : `no paid APIs yet: ${newWorkRefusal(first.reason)}`;
   // ENS settings are checked before the data directory is taken; an invalid one refuses to start.
-  const ens = toolkitEns(config, env, { router, lab: lab.lab, transportFor, requester: config.payerAddress, ...(options.log === undefined ? {} : { log: options.log }) });
+  const ens = toolkitEns(config, env, {
+    router,
+    lab: labPort,
+    transportFor,
+    workerExecutorFor: workerExecutorForHome,
+    requester: config.payerAddress,
+    ...(options.log === undefined ? {} : { log: options.log }),
+    ...(options.ports?.ens === undefined ? {} : { resolve: options.ports.ens.resolve, ...(options.ports.ens.connection === undefined ? {} : { connection: options.ports.ens.connection }) }),
+    ...(hireClock === undefined ? {} : { now: hireClock.now, sleep: hireClock.sleep }),
+  });
   if (!ens.ok) return die(ens.reason);
+  const refusedText = offered.ok ? "" : ` (${MODE_DETAIL_TEXT[offered.detail]}: ${mode === WORKER_EXECUTOR_MODE ? "new hires and paid calls of such tasks are refused" : "paid calls of such tasks are refused"} ${offered.reason} until that changes; they are never run in ${mode === WORKER_EXECUTOR_MODE ? "another" : "the other"} mode)`;
   return {
     config,
     deps: {
       router,
-      lab: lab.lab,
+      lab: labPort,
       providers,
       limits: { maxTotalAtomic: maxTotal.value, maxPerCallAtomic: maxPerCall.value, maxCalls: 6, maxExpiryMinutes: 60 },
       inbound: { network: INBOUND.network, asset: INBOUND.asset },
@@ -185,6 +265,8 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
       },
       transportFor,
       modeFor: () => mode,
+      ...(modeAvailability === undefined ? {} : { modeAvailability }),
+      modeChoice,
       ...(ens.seam === undefined ? {} : { hireEns: ens.seam }),
       secrets: [access.access.token],
       parties: { requester: config.payerAddress, routerInbound: config.witness.routerRecipient },
@@ -192,7 +274,7 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
     },
     ...(ens.resolve === undefined ? {} : { resolve: ens.resolve }),
     newWork,
-    summary: `witness ${config.witnessOrigin}, payer ${config.payerAddress}, ${apis}, ENS ${ens.seam === undefined ? "not configured" : "on"}, new tasks in ${mode} mode${offered.ok ? "" : ` (${MODE_DETAIL_TEXT[offered.detail]}: paid calls of such tasks are refused ${offered.reason} until that changes; they are never run in the other mode)`}`,
+    summary: `witness ${config.witnessOrigin}, payer ${config.payerAddress}, ${apis}, ENS ${ens.seam === undefined ? "not configured" : "on"}, new tasks in ${mode} mode${refusedText}`,
   };
 }
 

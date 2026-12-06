@@ -15,7 +15,7 @@
  *     of every call.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 import { MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
@@ -24,7 +24,7 @@ import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { auditAnyTask } from "../../requester/src/audit-children.js";
 import { isDelegatedVerdict, type TaskVerdictDelegated } from "../../requester/src/child-verdict.js";
 import { BudgetTree, childHomeOf, readHireSeqs, TreeCorruptError } from "../../requester/src/budget-tree.js";
-import { writeTaskModeOnce, type ExecutionMode } from "../../requester/src/child-runner.js";
+import { readTaskMode, TASK_MODE_FILE, TASK_MODE_VERSION, writeTaskModeOnce, type ExecutionMode } from "../../requester/src/child-runner.js";
 import { childPortsOf, type EnsHireSeam } from "../../requester/src/hire-ens.js";
 import { readHire, rootTermsOf, unfinishedHire, type EnsWorker, type HireApi, type HireDelegation } from "../../requester/src/hire.js";
 import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
@@ -96,7 +96,24 @@ export interface CoreDeps {
    * mandate is written there, and never rewritten; sub-workers' homes copy it. Absent (the local requester server):
    * no record is written.
    */
-  readonly modeFor?: () => ExecutionMode;
+  readonly modeFor?: () => TaskExecutionMode;
+  /**
+   * Worker-executor mode (worker-executor design 12; requirements WC-2): asked before anything is resolved, committed
+   * or written for a NEW hire while `modeFor` says `worker-executor`. A refusal is answered `mode_unavailable` with its
+   * detail (which modes the witness offers now, and that only an explicitly chosen other mode proceeds); nothing is run
+   * in another mode. `note` is shown with a task of this mode that ended `mode_unavailable` later (the worker did not
+   * commit to the mode). Absent: no such check (the local requester server; the other modes).
+   */
+  readonly modeAvailability?: {
+    check(): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }>;
+    note(): string;
+  };
+  /**
+   * Design 12: whether a NEW hire may run in `mode`, a mode other than the configured one that the caller named
+   * explicitly for that hire (`hire_worker`'s `mode`). Asked before anything is resolved, committed or written; a
+   * refusal is `mode_not_allowed` with its detail. Absent: no other mode is ever allowed.
+   */
+  readonly modeChoice?: { check(mode: TaskExecutionMode): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }> };
   /**
    * Witness design 6.2/6.4: hiring an ENS-named worker (`ensHireSeam` from agents/requester/src/hire-ens.ts: lane W's
    * resolver and pinned transport plugged into `hireWorker`). Absent when no ENS RPC is configured; `hireEns` then
@@ -131,6 +148,57 @@ const API_ID = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** The mode of a task (`<home>/mode.json`): defined with the mode record in agents/requester/src/child-runner.ts. */
 export type { ExecutionMode };
+
+/**
+ * Worker-executor design 12: the third mode, in which the hired worker runs the TLS session and the proof on its own
+ * host. It is not one of `ExecutionMode`'s values: that type and its record reader (`readTaskMode`) belong to
+ * agents/requester/src/child-runner.ts, which this task does not edit. A task of this mode has no sub-workers
+ * (requirement WN-4: a hire with the delegated option is refused), so nothing copies its record to a child. The record
+ * has the same shape and the same file: `{ "version": "subetha-task-mode-v1", "mode": "worker-executor" }`.
+ */
+export const WORKER_EXECUTOR_MODE = "worker-executor";
+/** Every mode a task can be created in. */
+export type TaskExecutionMode = ExecutionMode | typeof WORKER_EXECUTOR_MODE;
+
+export type HomeModeRead = { readonly state: "absent" } | { readonly state: "recorded"; readonly mode: TaskExecutionMode } | { readonly state: "unreadable" };
+
+/**
+ * `readTaskMode` widened by the third mode, and by nothing else: what child-runner's reader recognises is answered
+ * exactly as it answers it; of what it calls `unreadable`, only a record that is EXACTLY
+ * `{ "version": "subetha-task-mode-v1", "mode": "worker-executor" }` (two members) is read as that mode. Everything else
+ * stays `unreadable` and is never run in any mode.
+ */
+export function readHomeMode(home: string): HomeModeRead {
+  const read = readTaskMode(home);
+  if (read.state !== "unreadable") return read;
+  const file = path.join(home, TASK_MODE_FILE);
+  try {
+    lstatSync(file);
+    const raw = readJson(file, 4096);
+    if (isRecord(raw) && Object.keys(raw).length === 2 && raw["version"] === TASK_MODE_VERSION && raw["mode"] === WORKER_EXECUTOR_MODE) return { state: "recorded", mode: WORKER_EXECUTOR_MODE };
+  } catch {
+    // Gone or unreadable after the first look: unreadable, never absent.
+  }
+  return { state: "unreadable" };
+}
+
+/**
+ * Records a home's mode (0600, fsynced) when the home has none; an existing file is never rewritten, whatever it holds.
+ * The two modes child-runner knows are written by `writeTaskModeOnce`; the third with the same record shape. Returns
+ * what the home says afterwards.
+ */
+export function writeHomeModeOnce(home: string, mode: TaskExecutionMode): HomeModeRead {
+  if (mode !== WORKER_EXECUTOR_MODE) {
+    writeTaskModeOnce(home, mode);
+    return readHomeMode(home);
+  }
+  if (readHomeMode(home).state === "absent") writePrivateJson(path.join(home, TASK_MODE_FILE), { version: TASK_MODE_VERSION, mode });
+  return readHomeMode(home);
+}
+
+/** What a `mode_unavailable` task of worker-executor mode says when no availability note was given. */
+const WORKER_EXECUTOR_UNAVAILABLE_NOTE =
+  "The hire could not be run in worker-executor mode (the worker did not commit to it for this witness and a published delivery binary, or the witness does not offer it). It was refused before anything was quoted, signed or paid, and nothing was run in another mode. To go on, choose another mode explicitly (poc setup --mode …) and hire again.";
 
 export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string; readonly detail: string };
 
@@ -413,12 +481,59 @@ export class RequesterCore {
    * mandate has its mode. Throws when the record cannot be written or is not the mode asked for (the task is then
    * not created). Without a `modeFor` dependency nothing is written.
    */
-  #recordMode(home: string): void {
+  #recordMode(home: string, chosen?: TaskExecutionMode): void {
     const modeFor = this.#deps.modeFor;
     if (modeFor === undefined) return;
-    const mode = modeFor();
-    const recorded = writeTaskModeOnce(home, mode);
+    const mode = chosen ?? modeFor();
+    const recorded = writeHomeModeOnce(home, mode);
     if (recorded.state !== "recorded" || recorded.mode !== mode) throw new Error("the task's execution mode could not be recorded");
+  }
+
+  /**
+   * A task of worker-executor mode that ended `mode_unavailable` (its home records that mode): what it means and the
+   * only way on. Nothing for any other task.
+   */
+  #modeNoteOf(task: TaskState): { readonly modeNote?: string } {
+    if (task.failure !== "mode_unavailable" || task.ens === undefined) return {};
+    const home = readHomeMode(task.dirs.home);
+    if (home.state !== "recorded" || home.mode !== WORKER_EXECUTOR_MODE) return {};
+    let note = WORKER_EXECUTOR_UNAVAILABLE_NOTE;
+    try {
+      note = this.#deps.modeAvailability?.note() ?? note;
+    } catch {
+      // The fixed note.
+    }
+    return { modeNote: note };
+  }
+
+  /**
+   * The mode of one new ENS hire (design 12: "a new hire with an explicitly named other mode"). Absent: the configured
+   * mode (or none, for a requester without modes). Named: the configured mode itself, or another mode that
+   * `modeChoice` allows for this configuration now; refused `mode_not_allowed` otherwise (an unknown value
+   * `bad_mode`). Nothing is resolved, committed or written before this answer.
+   */
+  async #hireMode(named: unknown): Promise<Result<TaskExecutionMode | undefined>> {
+    const configured = this.#deps.modeFor?.();
+    if (named === undefined) return { ok: true, value: configured };
+    if (named !== "witness-executor" && named !== "requester-executor" && named !== WORKER_EXECUTOR_MODE) return fail("bad_mode", "mode must be requester-executor, witness-executor or worker-executor.");
+    if (configured === undefined) return fail("mode_not_allowed", "This requester has no execution modes to choose from. Nothing was committed, contacted or spent.");
+    if (named === configured) return { ok: true, value: configured };
+    const choice = this.#deps.modeChoice;
+    let allowed: { readonly ok: true } | { readonly ok: false; readonly detail: string } = { ok: false, detail: `This requester runs ${configured} mode and cannot run ${named} mode for one hire.` };
+    if (choice !== undefined) {
+      try {
+        allowed = await choice.check(named);
+      } catch {
+        allowed = { ok: false, detail: `Whether ${named} mode can be used now could not be read.` };
+      }
+    }
+    if (!allowed.ok) return fail("mode_not_allowed", `${allowed.detail} Nothing was committed, contacted or spent; the hire is not run in any other mode.`);
+    return { ok: true, value: named };
+  }
+
+  /** Whether new tasks are created in worker-executor mode (the configured mode of the toolkit). */
+  #workerExecutorMode(): boolean {
+    return this.#deps.modeFor?.() === WORKER_EXECUTOR_MODE;
   }
 
   /** Why nothing can be hired right now, if so. */
@@ -499,6 +614,9 @@ export class RequesterCore {
     const terms = this.#mandates.get(input.mandateId);
     if (terms === undefined) return fail("unknown_mandate", "No mandate with this id; create one with create_mandate.");
     if (!(WORKER_KINDS as readonly string[]).includes(input.worker)) return fail("bad_worker", `worker must be one of: ${WORKER_KINDS.join(", ")}.`);
+    // Worker-executor mode runs the call on a hired worker's own host, named by ENS: a local worker is not such a
+    // worker, and its task is never created in another mode instead.
+    if (this.#workerExecutorMode()) return fail("mode_unavailable", "New tasks of this requester are created in worker-executor mode, which hires a worker by ENS name (hire_worker with an ENS name). A local worker cannot run it, and nothing is run in another mode. Nothing was committed, started or spent.");
     const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
     if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
     if (this.#now() >= terms.expiresAtMs) return fail("mandate_expired", "This mandate has expired; create a new one.");
@@ -573,11 +691,18 @@ export class RequesterCore {
    * the total cap committed and the task created; the hire runs in the background like a local one (one hire at a
    * time) and the task id is returned at once.
    */
-  async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string; readonly delegated?: DelegatedOption }): Promise<Result<Record<string, unknown>>> {
+  async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string; readonly delegated?: DelegatedOption; readonly mode?: TaskExecutionMode }): Promise<Result<Record<string, unknown>>> {
     const off = this.#hiringOff();
     if (off !== undefined) return off;
     const terms = this.#mandates.get(input.mandateId);
     if (terms === undefined) return fail("unknown_mandate", "No mandate with this id; create one with create_mandate.");
+    // Design 12 (WC-2): the mode of THIS hire. Absent: the configured mode. Named: an explicit choice for this one hire,
+    // accepted only when it is the configured mode or one `modeChoice` allows now; anything else is refused here, before
+    // anything is resolved or committed — never replaced by another mode.
+    const chosen = await this.#hireMode(input.mode);
+    if (!chosen.ok) return this.#guard(chosen);
+    const mode = chosen.value;
+    const workerExecutor = mode === WORKER_EXECUTOR_MODE;
     // Delegated mode (DH-1): checked before anything is resolved or committed.
     let delegated: DelegatedOption | undefined;
     if (input.delegated !== undefined) {
@@ -591,6 +716,9 @@ export class RequesterCore {
       if (!terms.providers.every((provider) => API_ID.test(provider.id))) return fail("bad_delegation", "A provider id of this mandate cannot be offered to a sub-worker (ids must start with a letter, at most 32 characters).");
       delegated = { maxChildren: option.maxChildren, childNames: [...option.childNames] };
     }
+    // Worker-executor mode (requirement WN-4): no sub-hire exists in this mode, so the delegated option is refused
+    // before anything is resolved, committed or written; the hire is never run in another mode instead.
+    if (delegated !== undefined && workerExecutor) return fail("hire_not_allowed", "Sub-workers (the delegated option) are not available in worker-executor mode. Hire without the delegated option, or choose another mode explicitly (poc setup --mode …). Nothing was committed, started or spent.");
     if (typeof input.name !== "string" || !/^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,8}$/.test(input.name)) return fail("bad_worker", "worker.name must be an ENS name such as research.subetha-agents.eth.");
     const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
     if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
@@ -599,6 +727,17 @@ export class RequesterCore {
     if (seam === undefined) return fail("ens_worker_not_available", "Hiring a worker by ENS name needs an ENS RPC (poc setup --ens-rpc-url, or ENS_RPC_URL). Nothing was committed, started or spent.");
     const room = this.#roomFor(terms);
     if (room !== undefined) return room;
+    // Worker-executor mode (design 12, WC-2): the witness must offer the mode to this requester now; otherwise
+    // `mode_unavailable` with the modes it does offer, before the name is resolved or anything is committed.
+    if (workerExecutor && this.#deps.modeAvailability !== undefined) {
+      let available: { readonly ok: true } | { readonly ok: false; readonly detail: string };
+      try {
+        available = await this.#deps.modeAvailability.check();
+      } catch {
+        available = { ok: false, detail: "Whether the witness offers worker-executor mode could not be read." };
+      }
+      if (!available.ok) return this.#guard(fail("mode_unavailable", `${available.detail} Nothing was committed, contacted or spent, and nothing is run in another mode.`));
+    }
 
     let resolved: Awaited<ReturnType<EnsHireSeam["resolve"]>>;
     try {
@@ -639,7 +778,7 @@ export class RequesterCore {
       const dir = privateDir(path.join(this.#deps.baseDir, id));
       // No worker runs here: `workDir` is never created for an ENS hire.
       dirs = { home: privateDir(path.join(dir, "requester-home")), handoffDir: privateDir(path.join(dir, "handoff")), workDir: path.join(dir, "worker-home"), reportFile: path.join(dir, "report.html") };
-      this.#recordMode(dirs.home);
+      this.#recordMode(dirs.home, mode);
       writePrivateJson(path.join(dirs.home, "mandate.json"), parsed.value);
       appendLedger(path.join(dirs.home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, this.#now);
     } catch {
@@ -1017,6 +1156,7 @@ export class RequesterCore {
           return { type: "ended", why: event.why };
         }),
         ...(task.failure === undefined ? {} : { failure: task.failure }),
+        ...this.#modeNoteOf(task),
         ...(task.staleLocks === undefined ? {} : { staleLocks: task.staleLocks, staleLockNote: "A requester process that is gone left these lock files. Make sure no requester runs on this data directory, remove them by hand, and restart: the task then resumes from its records." }),
         ...(task.state === "done" || task.state === "failed" ? { next: "Call get_result." } : { next: "Wait again with waitSeconds." }),
       },

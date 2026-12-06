@@ -6,7 +6,7 @@ import { privateKeyToAccount } from "viem/accounts";
 
 import { isChecksumAddress, isEnsName, isWitnessOrigin } from "../../protocol/src/index.js";
 import { readJson } from "../../runtime/src/fsutil.js";
-import type { ExecutionMode } from "../../../agents/requester-mcp/src/core.js";
+import type { TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
 
 /**
  * The toolkit's local configuration (`<data dir>/config.json`, 0600). It holds paths and public values only: the
@@ -63,18 +63,21 @@ export interface PocConfig {
    * Who runs the TLS session and the proof of the paid calls of tasks created from now on (requester-executor design
    * 7): chosen at setup, never changed by anything else. A configuration without the field (written before the modes
    * existed) is `witness-executor`: the mode its user set up under. Existing tasks keep the mode recorded in their
-   * own home (`mode.json`).
+   * own home (`mode.json`). `worker-executor` (worker-executor design 12) is written only by a setup that selected it
+   * with its acknowledgement; a toolkit released before that mode reads such a configuration as incomplete and refuses
+   * to start, rather than running its tasks in another mode.
    */
-  readonly executionMode?: ExecutionMode;
+  readonly executionMode?: TaskExecutionMode;
   /**
-   * Set only by `poc setup --mode requester-executor --acceptance` for a payer on the witness's published acceptance
-   * list: this user takes part in restricted acceptance. Never a default.
+   * Set only by `poc setup --mode requester-executor --acceptance` or `poc setup --mode worker-executor --acceptance`
+   * for a payer on the witness's published acceptance list: this user takes part in restricted acceptance. Never a
+   * default.
    */
   readonly acceptance?: true;
 }
 
 /** The mode of the tasks this configuration creates. */
-export function executionModeOf(config: Pick<PocConfig, "executionMode">): ExecutionMode {
+export function executionModeOf(config: Pick<PocConfig, "executionMode">): TaskExecutionMode {
   return config.executionMode ?? "witness-executor";
 }
 
@@ -133,7 +136,7 @@ export function parseConfig(value: unknown): PocConfig | undefined {
     (value["ensRpcUrl"] === undefined || (typeof value["ensRpcUrl"] === "string" && value["ensRpcUrl"].length <= 2048)) &&
     (value["ensUniversalResolver"] === undefined || (typeof value["ensUniversalResolver"] === "string" && /^0x[0-9a-fA-F]{40}$/.test(value["ensUniversalResolver"]))) &&
     (value["childNames"] === undefined || childNamesValid(value["childNames"])) &&
-    (value["executionMode"] === undefined || value["executionMode"] === "witness-executor" || value["executionMode"] === "requester-executor") &&
+    (value["executionMode"] === undefined || value["executionMode"] === "witness-executor" || value["executionMode"] === "requester-executor" || value["executionMode"] === "worker-executor") &&
     (value["acceptance"] === undefined || value["acceptance"] === true);
   return ok ? (value as unknown as PocConfig) : undefined;
 }

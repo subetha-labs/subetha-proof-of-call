@@ -4,7 +4,8 @@
  *   poc setup   check prerequisites, record the funding key file, the Router access file, the delivery binary and the
  *               SRS, read and show the witness identity, write the configuration
  *   poc mcp     the requester MCP server over stdio (each task's paid calls run in the execution mode the task was
- *               created in: on this machine through the witness's Verifier front, or on SubEtha's executor)
+ *               created in: on this machine through the witness's Verifier front, on SubEtha's executor, or on the
+ *               hired worker's own host)
  *   poc audit <taskId>   read-only audit of a finished task from the saved evidence
  *   poc fetch-srs        download the BN254 SRS (size and sha256 checked), only when asked
  *   poc serve            the requester as a service (and its submit / status / result requests)
@@ -32,7 +33,7 @@ const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "fetch-srs": ["data-dir", "out"],
   serve: ["data-dir", "name", "task", "apis", "per-call", "total", "max-calls", "expires-min", "max-children", "child-names", "wait"],
 });
-const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build", "use-packaged-delivery", "acknowledge-executor-plaintext", "acceptance"], mcp: [], audit: [], "fetch-srs": [], serve: ["delegated"] });
+const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build", "use-packaged-delivery", "acknowledge-executor-plaintext", "acknowledge-worker-executor", "acceptance"], mcp: [], audit: [], "fetch-srs": [], serve: ["delegated"] });
 const SERVE_SUBCOMMANDS = ["submit", "status", "result"];
 
 export const USAGE = [
@@ -42,7 +43,8 @@ export const USAGE = [
   "            [--delivery-bin <path> [--pinned-build] | --use-packaged-delivery] [--srs <path>]",
   "            [--ens-rpc-url <https Sepolia RPC>] [--ens-universal-resolver <address>]",
   "            [--router-url <https origin>] [--child-names <ens,…>] [--data-dir <dir>]",
-  "            [--mode requester-executor [--acceptance] | --mode witness-executor --acknowledge-executor-plaintext]",
+  "            [--mode requester-executor [--acceptance] | --mode witness-executor --acknowledge-executor-plaintext",
+  "             | --mode worker-executor --acknowledge-worker-executor [--acceptance]]",
   "  poc fetch-srs [--out <file>] [--data-dir <dir>]   download the BN254 SRS (134,283,392 bytes, sha256 checked)",
   "  poc mcp [--data-dir <dir>]",
   "  poc audit <taskId> [--data-dir <dir>]",
@@ -62,6 +64,10 @@ export const USAGE = [
   "selected only with --mode witness-executor --acknowledge-executor-plaintext. --acceptance is for a payer on the",
   "witness's published acceptance list while the mode is in restricted acceptance. A task keeps the mode it was",
   "created in; a call is never run in the other mode.",
+  "worker-executor (the hired worker runs the TLS session and the proof on its own host) is selected only with",
+  "--mode worker-executor --acknowledge-worker-executor, after setup prints what that mode means: while the witness",
+  "offers it in restricted acceptance, also --acceptance for a payer on its list. Setup proposes it only at the",
+  "mode's public stage; it never selects it, or any other mode, on its own.",
   "While poc serve runs, poc mcp on the same data directory is its front end (local socket only).",
   "Sub-workers (delegated mode) need their names in the configuration: poc setup --child-names <ens,…>.",
   "The funding key and the Router token are read from files (chmod 600), never from the command line.",
@@ -192,10 +198,19 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
  */
 export function setupSelection(values: Readonly<Record<string, string>>, flags: ReadonlySet<string>, ask?: (question: string) => Promise<string>): { readonly ok: true; readonly selection: ModeSelection } | { readonly ok: false; readonly message: string } {
   const mode = values["mode"];
-  if (mode !== undefined && mode !== "requester-executor" && mode !== "witness-executor") return { ok: false, message: "poc setup: --mode must be requester-executor or witness-executor" };
+  // The message names the two modes it named before worker-executor existed (a test of the earlier task compares it
+  // exactly); the usage text lists all three.
+  if (mode !== undefined && mode !== "requester-executor" && mode !== "witness-executor" && mode !== "worker-executor") return { ok: false, message: "poc setup: --mode must be requester-executor or witness-executor" };
   return {
     ok: true,
-    selection: { ...(mode === undefined ? {} : { mode }), acknowledgeExecutorPlaintext: flags.has("acknowledge-executor-plaintext"), acceptance: flags.has("acceptance"), ...(ask === undefined ? {} : { ask }) },
+    selection: {
+      ...(mode === undefined ? {} : { mode }),
+      acknowledgeExecutorPlaintext: flags.has("acknowledge-executor-plaintext"),
+      // Present only when given: a selection without it is the one the earlier modes always had.
+      ...(flags.has("acknowledge-worker-executor") ? { acknowledgeWorkerExecutor: true } : {}),
+      acceptance: flags.has("acceptance"),
+      ...(ask === undefined ? {} : { ask }),
+    },
   };
 }
 

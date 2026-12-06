@@ -1,5 +1,6 @@
 /**
- * Execution mode at run time (requester-executor design 5.1 and 7; requirements C-1, C-2, E-9).
+ * Execution mode at run time (requester-executor design 5.1 and 7; requirements C-1, C-2, E-9; worker-executor design
+ * 9 and 12, requirements WC-1…WC-3).
  *
  * A task's mode is the one recorded in its home (`mode.json`, written once when the task is created and copied to its
  * sub-workers' homes). `transportForHome` reads it and gives the transport of that mode, and of no other:
@@ -8,8 +9,13 @@
  *   as before. It never attaches a Verifier session.
  * - `requester-executor`: the requester-executor transport, with the preflight below. No object this home's calls go
  *   through can send `POST /v1/executions` or ask for an execution slot.
- * - a record that cannot be read, or no record in a home that shows traces of requester-executor mode (its record
- *   was removed, `requesterExecutorTraces`): a transport that refuses every new call and starts nothing.
+ * - `worker-executor`: no transport of this home's own. The transport of such a hire is built per hire, after its
+ *   record exists, by WR3's factory (`workerExecutorFor` below hands the hire its two members); what `transportForHome`
+ *   gives such a home is `WorkerExecutorHomeTransport`, which refuses everything and sends nothing — it is not a
+ *   witness or requester-executor transport, so nothing of this home can reach `POST /v1/executions`, an execution
+ *   slot or an attach by this machine.
+ * - a record that cannot be read, or no record in a home that shows traces of requester-executor or worker-executor
+ *   mode (its record was removed): a transport that refuses every new call and starts nothing.
  *
  * There is no fallback from one mode to the other, here or anywhere in the toolkit. When a `requester-executor` home
  * meets a witness that does not offer the mode (omitted, malformed, withdrawn, restricted without membership, or a
@@ -20,10 +26,12 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import type { request as httpsRequest } from "node:https";
 import path from "node:path";
 
-import type { ExecutionMode } from "../../../agents/requester-mcp/src/core.js";
+import { readHomeMode, WORKER_EXECUTOR_MODE, type TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
 import { CHILDREN_DIR } from "../../../agents/requester/src/budget-tree.js";
 import { readTaskMode } from "../../../agents/requester/src/child-runner.js";
-import type { RequesterTransport } from "../../../agents/requester/src/transport-local.js";
+import type { HireDeps } from "../../../agents/requester/src/hire.js";
+import { workerExecutorHireDeps, type HireTransportFactory, type WorkerExecutorModeDeps } from "../../../agents/requester/src/hire-transport.js";
+import type { RequesterTransport, TransportCall } from "../../../agents/requester/src/transport-local.js";
 import { CLEANUP_MARKER_FILE, LOCAL_BUNDLE_FILE, PROVE_LOCK_FILE, RequesterExecutorTransport, SESSION_LOCK_FILE } from "../../../agents/requester/src/transport-requester-executor.js";
 import { readJson } from "../../runtime/src/fsutil.js";
 import { WitnessTransport } from "../../../agents/requester/src/transport-witness.js";
@@ -47,13 +55,16 @@ export type ModeDetail =
   | "mode_restricted_acceptance_not_selected"
   | "mode_restricted_payer_not_listed"
   | "profile_restricted_acceptance_not_selected"
-  | "profile_restricted_payer_not_listed";
+  | "profile_restricted_payer_not_listed"
+  | "worker_executor_not_offered"
+  | "worker_executor_restricted_acceptance_not_selected"
+  | "worker_executor_restricted_payer_not_listed";
 
 export type ModeDecision = { readonly ok: true } | { readonly ok: false; readonly reason: ModeRefusal; readonly detail: ModeDetail };
 
 export interface ModeDecisionInput {
   /** The mode of the task's home. */
-  readonly mode: ExecutionMode;
+  readonly mode: TaskExecutionMode;
   /** The configuration's `acceptance: true`. */
   readonly acceptance: boolean;
   /** The configuration's own payer address (EIP-55). */
@@ -69,18 +80,28 @@ export interface ModeDecisionInput {
  * in `modes`, or in `restricted.modes` with `acceptance` and its own payer listed; else `mode_unavailable`. Any home
  * about to quote a restricted profile needs `acceptance` and its own payer listed; else `profile_restricted`. The
  * mode is judged first. A `witness-executor` home is never refused for the mode (it never attaches a session).
+ * A `worker-executor` home follows the same rule as a requester-executor one, with its own detail codes: the mode in
+ * `modes`, or in `restricted.modes` with `acceptance` and its own payer listed.
  */
 export function modeDecision(input: ModeDecisionInput): ModeDecision {
   const advertisement = input.advertisement;
   const restricted = advertisement?.ok === true ? advertisement.restricted : undefined;
   const listed = restricted !== undefined && restricted.payers.includes(input.payer);
-  const membership = (kind: "mode" | "profile"): ModeDetail => (input.acceptance ? `${kind}_restricted_payer_not_listed` : `${kind}_restricted_acceptance_not_selected`);
+  const membership = (kind: "mode" | "profile" | "worker_executor"): ModeDetail => (input.acceptance ? `${kind}_restricted_payer_not_listed` : `${kind}_restricted_acceptance_not_selected`);
   if (input.mode === "requester-executor") {
     if (advertisement === undefined) return { ok: false, reason: "mode_unavailable", detail: "description_unreadable" };
     if (!advertisement.ok) return { ok: false, reason: "mode_unavailable", detail: advertisement.reason };
     if (!advertisement.modes.includes("requester-executor")) {
       if (restricted?.modes.includes("requester-executor") !== true) return { ok: false, reason: "mode_unavailable", detail: "mode_not_offered" };
       if (!input.acceptance || !listed) return { ok: false, reason: "mode_unavailable", detail: membership("mode") };
+    }
+  }
+  if (input.mode === WORKER_EXECUTOR_MODE) {
+    if (advertisement === undefined) return { ok: false, reason: "mode_unavailable", detail: "description_unreadable" };
+    if (!advertisement.ok) return { ok: false, reason: "mode_unavailable", detail: advertisement.reason };
+    if (!advertisement.modes.includes(WORKER_EXECUTOR_MODE)) {
+      if (restricted?.modes.includes(WORKER_EXECUTOR_MODE) !== true) return { ok: false, reason: "mode_unavailable", detail: "worker_executor_not_offered" };
+      if (!input.acceptance || !listed) return { ok: false, reason: "mode_unavailable", detail: membership("worker_executor") };
     }
   }
   if (input.profileRestricted === true && (!input.acceptance || !listed)) return { ok: false, reason: "profile_restricted", detail: membership("profile") };
@@ -99,11 +120,23 @@ export const MODE_DETAIL_TEXT: Readonly<Record<ModeDetail, string>> = Object.fre
   mode_restricted_payer_not_listed: "the witness offers requester-executor mode only in restricted acceptance, and this address is not on the witness's acceptance list",
   profile_restricted_acceptance_not_selected: "this API is in restricted acceptance, which this configuration did not select",
   profile_restricted_payer_not_listed: "this API is in restricted acceptance, and this address is not on the witness's acceptance list",
+  worker_executor_not_offered: "the witness does not offer worker-executor mode now (off, paused or withdrawn)",
+  worker_executor_restricted_acceptance_not_selected: "the witness offers worker-executor mode only in restricted acceptance, which this configuration did not select",
+  worker_executor_restricted_payer_not_listed: "the witness offers worker-executor mode only in restricted acceptance, and this address is not on the witness's acceptance list",
 });
 
-/** What the user is told when a call of a requester-executor task is refused for the mode (requirement C-2). */
-export function modeUnavailableLine(detail: ModeDetail): string {
+/** What the user is told when a call of a requester-executor (or worker-executor) task is refused for the mode (C-2, WC-2). */
+export function modeUnavailableLine(detail: ModeDetail, mode: "requester-executor" | "worker-executor" = "requester-executor"): string {
+  if (mode === WORKER_EXECUTOR_MODE) return `poc: paid call refused before any quote: mode_unavailable (${MODE_DETAIL_TEXT[detail]}). Nothing was quoted or signed. This task stays in worker-executor mode; it is never run on this machine or through SubEtha's executor instead.`;
   return `poc: paid call refused before any quote: mode_unavailable (${MODE_DETAIL_TEXT[detail]}). Nothing was quoted or signed. This task stays in requester-executor mode; it is never run through SubEtha's executor instead.`;
+}
+
+/** The modes a description offers to this configuration now, in words (for a `mode_unavailable` answer). */
+export function modesAvailableText(advertisement: ModeAdvertisement | undefined, config: { readonly acceptance: boolean; readonly payer: string }): string {
+  if (advertisement === undefined || !advertisement.ok) return "The witness's execution modes cannot be read now, so no mode is known to be available.";
+  const available = (["requester-executor", "witness-executor", WORKER_EXECUTOR_MODE] as const).filter((mode) => mode === "witness-executor" ? advertisement.modes.includes(mode) : modeDecision({ mode, acceptance: config.acceptance, payer: config.payer, advertisement }).ok);
+  if (available.length === 0) return "The witness offers no execution mode to this configuration now.";
+  return `Modes the witness offers to this configuration now: ${available.join(", ")}. Another mode is used only when you choose it explicitly (poc setup --mode <mode>, with that mode's acknowledgement), and a new hire is needed.`;
 }
 
 /** The preflight's refusals (the reason of `reserve`; `plan-call` records it as `execution_capacity:<reason>`). */
@@ -228,6 +261,152 @@ class UnreadableModeTransport implements RequesterTransport {
 }
 
 /**
+ * What `transportForHome` gives a home recorded in worker-executor mode. Such a hire's calls go through the per-hire
+ * transport that WR3's factory builds once the hire record exists (`HireDeps.transportForHire`), never through this:
+ * the hire refuses (`mode_unavailable`) a home of this mode that arrives without the factory, and refuses this kind of
+ * transport where the mode's members are missing. Should anything still call it, it refuses every new call before any
+ * quote, starts nothing and sends nothing anywhere: no witness transport, no requester-executor transport, no slot
+ * request, no `POST /v1/executions`, no attach.
+ */
+export class WorkerExecutorHomeTransport implements RequesterTransport {
+  readonly kind = WORKER_EXECUTOR_MODE;
+  readonly witnessOrigin: string;
+  readonly #log: ((line: string) => void) | undefined;
+
+  constructor(witnessOrigin: string, log?: (line: string) => void) {
+    this.witnessOrigin = witnessOrigin;
+    this.#log = log;
+  }
+
+  async reserve(): Promise<TransportReserveResult> {
+    this.#log?.("poc: paid call refused before any quote: mode_unavailable (this worker-executor task was asked to run without the hire's own transport). Nothing was quoted or signed, and nothing is run in another mode.");
+    return { ok: false, reason: "mode_unavailable" };
+  }
+
+  async start(): Promise<TransportStartResult> {
+    return { outcome: "unknown" };
+  }
+
+  async collect(): Promise<TransportCollectResult> {
+    return { earlyReason: "execution_unreachable", detail: "mode_unavailable" };
+  }
+}
+
+/**
+ * The per-hire transport of worker-executor mode with the toolkit's two checks in front of its reservation (the hook
+ * before the quote): the requester's spend gate (the description was read, its catalogue is usable, its Router
+ * recipient is the trusted one), then the toolkit's mode rule on a description read now (`modeDecision`: the mode in
+ * `modes`, or in restricted acceptance with this configuration's `acceptance` and its payer listed). A refusal is
+ * returned as the reservation's refusal, before anything is asked of the worker or the witness's grant routes, and
+ * before any quote. `start` and `collect` are the inner transport's, unchanged: a call already paid is still handed
+ * over, collected and verified.
+ */
+class GatedWorkerExecutorTransport implements RequesterTransport {
+  readonly kind: RequesterTransport["kind"];
+  readonly witnessOrigin?: string;
+  readonly #inner: RequesterTransport;
+  readonly #gate: (() => Promise<{ ok: true } | { ok: false; reason: string }>) | undefined;
+  readonly #decide: () => Promise<ModeDecision>;
+  readonly #log: ((line: string) => void) | undefined;
+
+  constructor(inner: RequesterTransport, options: { readonly gate?: () => Promise<{ ok: true } | { ok: false; reason: string }>; readonly decide: () => Promise<ModeDecision>; readonly log?: (line: string) => void }) {
+    this.#inner = inner;
+    this.kind = inner.kind;
+    if (inner.witnessOrigin !== undefined) this.witnessOrigin = inner.witnessOrigin;
+    this.#gate = options.gate;
+    this.#decide = options.decide;
+    this.#log = options.log;
+  }
+
+  async reserve(input: Parameters<RequesterTransport["reserve"]>[0]): Promise<TransportReserveResult> {
+    if (this.#gate !== undefined) {
+      let gate: { ok: true } | { ok: false; reason: string };
+      try {
+        gate = await this.#gate();
+      } catch {
+        gate = { ok: false, reason: "spend_gate_failed" };
+      }
+      if (!gate.ok) return { ok: false, reason: gate.reason };
+    }
+    let decision: ModeDecision;
+    try {
+      decision = await this.#decide();
+    } catch {
+      decision = { ok: false, reason: "mode_unavailable", detail: "description_unreadable" };
+    }
+    if (!decision.ok) {
+      this.#log?.(modeUnavailableLine(decision.detail, WORKER_EXECUTOR_MODE));
+      return { ok: false, reason: decision.reason };
+    }
+    return this.#inner.reserve(input);
+  }
+
+  start(call: TransportCall, ctx: Parameters<RequesterTransport["start"]>[1]): Promise<TransportStartResult> {
+    return this.#inner.start(call, ctx);
+  }
+
+  collect(call: TransportCall, ctx: Parameters<RequesterTransport["collect"]>[1]): Promise<TransportCollectResult> {
+    return this.#inner.collect(call, ctx);
+  }
+}
+
+export interface WorkerExecutorWiring {
+  /** The configuration's witness, payer and acceptance choice. */
+  readonly config: Pick<PocConfig, "witnessOrigin" | "payerAddress" | "acceptance">;
+  /** WR3's `WorkerExecutorModeDeps`: the witness access, the funding key's `signText`, the payer and the binary pins. */
+  readonly mode: WorkerExecutorModeDeps;
+  readonly spendGate?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+  readonly log?: (line: string) => void;
+  readonly fetch?: typeof fetch;
+}
+
+/**
+ * Worker-executor mode per home (tasks section 4A, WT1; WR3's `EnsSeamDeps.workerExecutorFor`): for a home whose record
+ * says `worker-executor`, the two `HireDeps` members of the mode — `transportForHire` (WR3's factory, with the
+ * toolkit's checks in front of each reservation) and `workerExecutor` — built from ONE `workerExecutorHireDeps` call,
+ * so the witness origin the acceptance is checked for and the one the transport registers at are the same. For every
+ * other home (another mode, no record, an unreadable record) `undefined`: that hire runs in its own mode and never in
+ * this one (and the hire itself refuses a home recorded in this mode that arrives without the members).
+ */
+export function workerExecutorFor(wiring: WorkerExecutorWiring): (home: string) => Pick<HireDeps, "transportForHire" | "workerExecutor"> | undefined {
+  const members = workerExecutorHireDeps(wiring.mode);
+  const decide = async (): Promise<ModeDecision> => {
+    const described = await fetchWitnessDescription(wiring.config.witnessOrigin, wiring.fetch);
+    return modeDecision({ mode: WORKER_EXECUTOR_MODE, acceptance: wiring.config.acceptance === true, payer: wiring.config.payerAddress, advertisement: described.ok ? described.value.executionModes : undefined });
+  };
+  const factory: HireTransportFactory = (ctx) => new GatedWorkerExecutorTransport(members.transportForHire(ctx), { decide, ...(wiring.spendGate === undefined ? {} : { gate: wiring.spendGate }), ...(wiring.log === undefined ? {} : { log: wiring.log }) });
+  const forHome = { transportForHire: factory, workerExecutor: members.workerExecutor };
+  return (home) => {
+    const recorded = readHomeMode(home);
+    return recorded.state === "recorded" && recorded.mode === WORKER_EXECUTOR_MODE ? forHome : undefined;
+  };
+}
+
+/**
+ * Whether a home WITHOUT a mode record shows that it is a worker-executor home all the same (its record was removed):
+ * its hire input names the mode, or a call record plans this transport. Anything that cannot be read counts as a trace.
+ */
+export function workerExecutorTraces(home: string): boolean {
+  try {
+    const input = readJson(path.join(home, "hire-input.json"), 256 * 1024);
+    if (typeof input === "object" && input !== null && (input as { executor?: unknown }).executor !== undefined) return true;
+    const calls = path.join(home, "calls");
+    if (existsSync(calls)) {
+      for (const entry of readdirSync(calls)) {
+        const dir = path.join(calls, entry);
+        if (!statSync(dir).isDirectory()) continue;
+        const call = readJson(path.join(dir, "call.json"));
+        const planned = typeof call === "object" && call !== null ? (call as { planned?: { transport?: unknown }; execution?: { transport?: unknown } }) : undefined;
+        if (planned?.planned?.transport === WORKER_EXECUTOR_MODE || planned?.execution?.transport === WORKER_EXECUTOR_MODE) return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Whether a home WITHOUT a mode record shows that it is a requester-executor home all the same (its record was
  * removed): what only that mode leaves behind — the home's cleanup marker or prove lock; in a call directory a call
  * or execution record naming that transport, a session lock, a locally proved bundle or a run directory — or, for a
@@ -284,11 +463,13 @@ export function transportForHome(deps: ModeDeps): (home: string) => RequesterTra
   const preflight = requesterExecutorPreflight(deps);
   const clock = deps.now === undefined ? {} : { now: deps.now };
   return (home) => {
-    const recorded = readTaskMode(home);
+    const recorded = readHomeMode(home);
     if (recorded.state === "unreadable") return new UnreadableModeTransport(config.witnessOrigin, deps.log);
-    // No record is `witness-executor` only for a home that shows no trace of the other mode: a record that was there
-    // and is gone must not move a requester-executor task to SubEtha's executor.
-    if (recorded.state === "absent" && requesterExecutorTraces(home)) return new UnreadableModeTransport(config.witnessOrigin, deps.log);
+    // No record is `witness-executor` only for a home that shows no trace of another mode: a record that was there
+    // and is gone must not move a requester-executor or worker-executor task to SubEtha's executor.
+    if (recorded.state === "absent" && (requesterExecutorTraces(home) || workerExecutorTraces(home))) return new UnreadableModeTransport(config.witnessOrigin, deps.log);
+    // Worker-executor: the hire builds its own transport (the factory); this home's transport refuses everything.
+    if (recorded.state === "recorded" && recorded.mode === WORKER_EXECUTOR_MODE) return new WorkerExecutorHomeTransport(config.witnessOrigin, deps.log);
     if (recorded.state === "absent" || recorded.mode === "witness-executor") {
       const options = { home, witnessOrigin: config.witnessOrigin, access, signText, ...clock };
       return deps.spendGate === undefined ? new WitnessTransport(options) : new GatedWitnessTransport(options, deps.spendGate);

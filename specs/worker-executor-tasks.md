@@ -1310,7 +1310,7 @@ available only after WZ2.
 | WK3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WK3" below. Full suite on the integrated tree: 2336 passed, 1 skipped |
 | WR2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 7 | APPROVE | See "From WR2" below. Order with CZ1 / CZ3: WR2 first (CZ not started). Full suite on the integrated tree: 2799 passed, 1 skipped. Ownership extended by the coordinator to `ledger.ts` (two optional members), `router.ts` (quote binding on the timed path) and eight lines of the C2 resume test |
 | WR3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WR3" below. Order with CZ2: WR3 first (CZ not started). Full suite on the integrated tree: 3044 passed, 1 skipped. Ownership extended to one line of the C2 resume test |
-| WT1 | | | | | order with CZ1 / CZ3: |
+| WT1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WT1" below. Order with CZ1 / CZ3: WT1 first (CZ not started). Full suite on the integrated tree: 3082 passed, 1 skipped. Ownership extended to `agents/requester-mcp/src/tools.ts` (the description and the per-hire mode), `packages/toolkit/src/serve.ts` (pass-through) and the WS2 rows of `tests/witness/grant-stages.test.ts` |
 | WD1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WD1" below. Full suite on the integrated tree: 2962 passed, 1 skipped. Ownership extended to `live/src/guide.ts` (the llms.txt text) and one declaring line in two evidence files; the `WITNESS_NON_CLAIMS` blocker stays open as a follow-up |
 | WE1 | | | | | |
 | WE2 | | | | | WET-16: passed / skipped (no lab) |
@@ -1893,3 +1893,39 @@ The amendments listed as "to amend" in "From WR2", "From the statement fix" and 
 8.1, 8.3, 8.4, 9, 10, 12, 14.2, 16, 17 and section 4A of this document, each marked in place and listed in the
 design's 18.8. Nothing in them is new behaviour; each statement was checked against the code. Still to be shown,
 as the design now says: the largest bundle answer through the reverse proxy (WE2).
+
+### From WT1 (binding for WE1, WE2, CZ1, CR2, WN1 and the rollout; reviews `specs/reviews/worker-executor-wt1-review{1,2}.md`)
+
+- **The widened reader** (`packages/toolkit/src/witness-client.ts`): `modes` may hold up to three distinct entries
+  including `worker-executor`; `restricted.modes` may hold `requester-executor` and/or `worker-executor`.
+  Duplicates, four entries, a mode both public and restricted, and `witness-executor` as restricted stay
+  refused. Every description the previous (unreleased, C3) reader accepted is read to the same value (264
+  selected combinations). The released 0.1.2 reader ignores the mode members. **The deployment order stands:
+  release the toolkit with this reader and update clients before any non-zero worker stage.**
+  `tests/witness/grant-stages.test.ts` now expects the capability to parse at those stages.
+- **Selection:** `poc setup --mode worker-executor --acknowledge-worker-executor [--acceptance]`; the design 11.1
+  lines are printed first; the acknowledgement is required at every stage. The mode is proposed only at the
+  public stage, which means the witness lists it publicly AND this release's body-privacy state is
+  "demonstrated"; without the acknowledgement the proposal stops and writes nothing. **An existing
+  worker-executor configuration is never replaced by a setup without `--mode`** (it stops and names the options).
+  For the two older modes C3's rule is unchanged.
+- **No fallback:** a configuration of this mode against a witness that does not offer it is refused before
+  anything is resolved, committed or spent; the description is read fresh for every new hire's availability
+  check; the delegated option and a local worker are refused in this mode before anything is committed.
+- **Per-hire mode (design 12):** the toolkit's `hire_worker` takes an optional `mode`. The configured mode named
+  explicitly is accepted; `requester-executor` is accepted for one hire when the witness offers it to this
+  configuration now; `witness-executor` and `worker-executor` are never accepted from a tool input (setup
+  selects them, with an acknowledgement). A resumed task uses the mode recorded in its home. The tool's
+  description names the three modes and where each runs.
+- **Wiring:** `workerExecutorFor` (the per-home selector over one `workerExecutorHireDeps` call) is always passed
+  to the ENS seam; its `reserve` runs the spend gate, then the toolkit's own mode decision on a fresh
+  description, then WR3's transport. A home of this mode gets a refusing home transport from `transportFor`,
+  never the witness transport. The mode record of a home is written and read in `agents/requester-mcp/src/core.ts`
+  (`readHomeMode`, `writeHomeModeOnce`).
+- **Accepted for S1, moved to WN1:** `agents/requester/src/child-runner.ts` does not know the mode; a child
+  under a worker-executor root is refused (fail closed).
+- **Open, small:** the invalid `--mode` message of the CLI still lists two modes (a C3 test pins it); the
+  review's SHOULD — a reconstruction test after the configured mode changed, and a resumed requester-executor
+  hire chosen per hire under a worker-executor configuration — goes to WE1.
+- **Not shown by WT1:** a real killed process; the real runner and attach; the real Router client; `poc mcp` and
+  `poc serve` as processes; the `npm pack` output with the new imports; the public stage for real.

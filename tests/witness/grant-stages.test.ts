@@ -357,22 +357,24 @@ describe("GET /v1/witness at each stage: modes, the restriction contract, verifi
   const A = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
   const B = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359";
   /**
-   * `capability`: what the COMMITTED toolkit's capability parsing (`parseWitnessDescription(...).executionModes`)
-   * makes of the description. At worker-executor stage 0 it succeeds with the published modes. At every non-zero stage
-   * it FAILS today (`modes_malformed` / `restricted_malformed`), so a requester-executor home on this toolkit would see
-   * its own mode as unavailable: this is why the toolkit's reader (task WT1) must be widened and released BEFORE any
-   * non-zero stage of `WITNESS_WORKER_EXECUTOR` is deployed. These rows are expected to be updated by WT1, on purpose.
+   * `capability`: what the toolkit's capability parsing (`parseWitnessDescription(...).executionModes`) makes of the
+   * description. Since task WT1 widened the reader it succeeds at EVERY stage, with the published modes and
+   * restriction. `beforeWt1`: what the reader committed before WT1 (C3's) made of it — it failed at every non-zero
+   * stage, so a requester-executor home on such a toolkit would see its own mode as unavailable. That is why the
+   * widened toolkit is released, and clients updated, BEFORE any non-zero stage of `WITNESS_WORKER_EXECUTOR` is
+   * deployed (tasks section 10, "From WS2": the deployment order). `beforeWt1` is a record, asserted in
+   * tests/requester-remote/worker-executor-toolkit.test.ts against a copy of that reader.
    */
-  const cases: readonly { readonly name: string; readonly config: Partial<GatewayConfig>; readonly modes: string[]; readonly restricted: unknown; readonly capability: "ok" | "modes_malformed" | "restricted_malformed" }[] = [
-    { name: "worker-executor 0, requester-executor 1", config: { workerExecutor: "off", requesterExecutor: "on" }, modes: ["witness-executor", "requester-executor"], restricted: undefined, capability: "ok" },
-    { name: "worker-executor 0 with payers listed but nothing restricted", config: { workerExecutor: "off", requesterExecutor: "on", requesterExecutorPayers: [A] }, modes: ["witness-executor", "requester-executor"], restricted: undefined, capability: "ok" },
-    { name: "worker-executor 0, requester-executor restricted, with restricted profiles", config: { workerExecutor: "off", requesterExecutor: "restricted", requesterExecutorPayers: [A], restrictedProfiles: MARKED }, modes: ["witness-executor"], restricted: { modes: ["requester-executor"], profiles: MARKED, payers: [A] }, capability: "ok" },
-    { name: "worker-executor restricted", config: { workerExecutor: "restricted", requesterExecutor: "on", requesterExecutorPayers: [A] }, modes: ["witness-executor", "requester-executor"], restricted: { modes: ["worker-executor"], profiles: [], payers: [A] }, capability: "restricted_malformed" },
-    { name: "worker-executor restricted with an empty list", config: { workerExecutor: "restricted", requesterExecutor: "off" }, modes: ["witness-executor"], restricted: { modes: ["worker-executor"], profiles: [], payers: [] }, capability: "restricted_malformed" },
-    { name: "both modes restricted, with restricted profiles", config: { workerExecutor: "restricted", requesterExecutor: "restricted", requesterExecutorPayers: [A, B], restrictedProfiles: [...MARKED].reverse() }, modes: ["witness-executor"], restricted: { modes: ["requester-executor", "worker-executor"], profiles: [...MARKED].reverse(), payers: [A, B] }, capability: "restricted_malformed" },
-    { name: "worker-executor 1", config: { workerExecutor: "on", requesterExecutor: "on" }, modes: ["witness-executor", "requester-executor", "worker-executor"], restricted: undefined, capability: "modes_malformed" },
-    { name: "worker-executor 1, requester-executor 0, with restricted profiles", config: { workerExecutor: "on", requesterExecutor: "off", requesterExecutorPayers: [B], restrictedProfiles: MARKED }, modes: ["witness-executor", "worker-executor"], restricted: { modes: [], profiles: MARKED, payers: [B] }, capability: "modes_malformed" },
-    { name: "worker-executor 1, requester-executor restricted", config: { workerExecutor: "on", requesterExecutor: "restricted", requesterExecutorPayers: [A] }, modes: ["witness-executor", "worker-executor"], restricted: { modes: ["requester-executor"], profiles: [], payers: [A] }, capability: "modes_malformed" },
+  const cases: readonly { readonly name: string; readonly config: Partial<GatewayConfig>; readonly modes: string[]; readonly restricted: unknown; readonly capability: "ok"; readonly beforeWt1: "ok" | "modes_malformed" | "restricted_malformed" }[] = [
+    { name: "worker-executor 0, requester-executor 1", config: { workerExecutor: "off", requesterExecutor: "on" }, modes: ["witness-executor", "requester-executor"], restricted: undefined, capability: "ok", beforeWt1: "ok" },
+    { name: "worker-executor 0 with payers listed but nothing restricted", config: { workerExecutor: "off", requesterExecutor: "on", requesterExecutorPayers: [A] }, modes: ["witness-executor", "requester-executor"], restricted: undefined, capability: "ok", beforeWt1: "ok" },
+    { name: "worker-executor 0, requester-executor restricted, with restricted profiles", config: { workerExecutor: "off", requesterExecutor: "restricted", requesterExecutorPayers: [A], restrictedProfiles: MARKED }, modes: ["witness-executor"], restricted: { modes: ["requester-executor"], profiles: MARKED, payers: [A] }, capability: "ok", beforeWt1: "ok" },
+    { name: "worker-executor restricted", config: { workerExecutor: "restricted", requesterExecutor: "on", requesterExecutorPayers: [A] }, modes: ["witness-executor", "requester-executor"], restricted: { modes: ["worker-executor"], profiles: [], payers: [A] }, capability: "ok", beforeWt1: "restricted_malformed" },
+    { name: "worker-executor restricted with an empty list", config: { workerExecutor: "restricted", requesterExecutor: "off" }, modes: ["witness-executor"], restricted: { modes: ["worker-executor"], profiles: [], payers: [] }, capability: "ok", beforeWt1: "restricted_malformed" },
+    { name: "both modes restricted, with restricted profiles", config: { workerExecutor: "restricted", requesterExecutor: "restricted", requesterExecutorPayers: [A, B], restrictedProfiles: [...MARKED].reverse() }, modes: ["witness-executor"], restricted: { modes: ["requester-executor", "worker-executor"], profiles: [...MARKED].reverse(), payers: [A, B] }, capability: "ok", beforeWt1: "restricted_malformed" },
+    { name: "worker-executor 1", config: { workerExecutor: "on", requesterExecutor: "on" }, modes: ["witness-executor", "requester-executor", "worker-executor"], restricted: undefined, capability: "ok", beforeWt1: "modes_malformed" },
+    { name: "worker-executor 1, requester-executor 0, with restricted profiles", config: { workerExecutor: "on", requesterExecutor: "off", requesterExecutorPayers: [B], restrictedProfiles: MARKED }, modes: ["witness-executor", "worker-executor"], restricted: { modes: [], profiles: MARKED, payers: [B] }, capability: "ok", beforeWt1: "modes_malformed" },
+    { name: "worker-executor 1, requester-executor restricted", config: { workerExecutor: "on", requesterExecutor: "restricted", requesterExecutorPayers: [A] }, modes: ["witness-executor", "worker-executor"], restricted: { modes: ["requester-executor"], profiles: [], payers: [A] }, capability: "ok", beforeWt1: "modes_malformed" },
   ];
 
   for (const c of cases) {
@@ -407,15 +409,14 @@ describe("GET /v1/witness at each stage: modes, the restriction contract, verifi
       if (!parsed.ok) throw new Error(parsed.reason);
       expect(parsed.value.admission).toBe("on");
       expect(Object.keys(parsed.value.disclosures).sort()).toEqual(Object.keys(disclosures).sort());
-      // The committed toolkit's CAPABILITY parsing (the outer `ok` above does not include it): see `capability`.
+      // The toolkit's CAPABILITY parsing (the outer `ok` above does not include it): see `capability`. Widened by WT1:
+      // every stage is read, with the modes and the restriction exactly as published.
       const modes = parsed.value.executionModes;
-      if (c.capability === "ok") {
-        if (!modes.ok) throw new Error(`capability parsing failed: ${modes.reason}`);
-        expect(modes.modes).toEqual(c.modes);
-      } else {
-        // The CURRENT incompatibility, asserted on purpose: WT1 widens the reader and updates these rows.
-        expect(modes).toEqual({ ok: false, reason: c.capability });
-      }
+      expect(c.capability).toBe("ok");
+      if (!modes.ok) throw new Error(`capability parsing failed: ${modes.reason}`);
+      expect(modes.modes).toEqual(c.modes);
+      if (c.restricted === undefined) expect(modes.restricted).toBeUndefined();
+      else expect(modes.restricted).toEqual(c.restricted);
       const providers = providersOfCatalogue(parsed.value, 20_000n);
       if (!providers.ok) throw new Error(providers.reason);
       expect(providers.providers.length).toBeGreaterThan(0);
