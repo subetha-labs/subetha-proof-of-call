@@ -6,9 +6,10 @@
  * gateway double live in THIS process, so what the Router saw survives the kill.
  *
  * For each named point (packages/runtime/src/test-pause.ts) the daemon is started with that point selected; it blocks
- * there; the test sends SIGKILL. Then, as an operator would (DS-5): the restart is refused while the data-directory
- * lock of the dead process is there; after it is removed by hand the next start reports the per-home locks the dead
- * process left and does not resume the task; after those are removed by hand the next start resumes it. Asserted:
+ * there; the test sends SIGKILL. Then the service is simply started again (specs/requester-crash-recovery.md, DS-5
+ * as amended): NO lock is removed by the test. The restart takes the dead process's data-directory lock over, lists
+ * its per-home locks as eligible for a takeover, resumes the task, and the resumed work takes each lock over when it
+ * acquires it (each reported once). Asserted:
  * the hire ends `done`; no payment id is purchased twice and nothing is purchased beyond what the point allows; one
  * child, hired once (one `child_bound`, one child home, one `accept_task` at W2, one resolution of its name); the
  * journal and every node's ledger agree line for line; the delegated audit has no disagreement.
@@ -411,7 +412,7 @@ interface Killed {
 
 /**
  * Starts the daemon with `point` selected, submits a delegated hire, SIGKILLs the daemon at the point, then restarts it
- * as an operator would (DS-5) and waits until the resumed hire ended `done`.
+ * with nothing removed by hand (the dead process's locks are taken over) and waits until the resumed hire ended `done`.
  */
 async function killAndResume(point: TestPausePoint, atKill: (home: string, taskId: string, events: readonly TreeEvent[]) => void): Promise<Killed> {
   // 1. The daemon, with the point selected; a delegated hire submitted over its socket.
@@ -432,33 +433,51 @@ async function killAndResume(point: TestPausePoint, atKill: (home: string, taskI
   await kill(first);
   atKill(home, taskId, before.events);
 
-  // 3. Restart with the dead process's data-directory lock in place: refused, naming a stale lock (DS-5).
-  const refused = startDaemon();
-  expect((await refused.exited).code).toBe(3);
-  expect(refused.stderr()).toContain("is NOT running now (a stale lock)");
-  expect(existsSync(path.join(baseDir, LOCK_FILE))).toBe(true);
-  // The operator removes it by hand.
-  rmSync(path.join(baseDir, LOCK_FILE));
+  // 3. What the killed process left: the data-directory lock and its per-home locks, each naming the dead process.
+  //    From here on THE TEST REMOVES NO LOCK (specs/requester-crash-recovery.md): the restart has to take them over.
+  const deadPid = first.child.pid!;
+  const ownerLock = path.join(baseDir, LOCK_FILE);
+  const ownedByTheDead = [expect.stringMatching(new RegExp(`^owner\\.${deadPid}\\.`))];
+  expect(readdirSync(ownerLock)).toEqual(ownedByTheDead);
+  // An inspection (what the service does at start) calls every one of them eligible, and renames none.
+  const left = homeLocksOf(home);
+  expect(left.blocking).toEqual([]);
+  expect(left.eligible.length).toBeGreaterThan(0);
+  for (const lock of left.eligible) {
+    expect(lock).toMatchObject({ status: "eligible", pid: deadPid, line: `eligible for takeover: ${lock.lock} (process ${deadPid} is gone)` });
+    expect(readdirSync(lock.lock)).toEqual(ownedByTheDead);
+  }
+  expect(left.eligible.map((lock) => lock.lock)).toContain(path.join(home, "hire.lock"));
 
-  // 4. The next start reports the per-home locks the dead process left and does not resume the task.
-  const locks = homeLocksOf(home);
-  expect(locks.length).toBeGreaterThan(0);
-  const second = startDaemon();
-  const secondReady = await second.ready;
-  expect(secondReady.resumed).toEqual([]);
-  expect(secondReady.staleLocks).toEqual([{ taskId, locks }]);
-  second.child.kill("SIGTERM");
-  expect((await second.exited).code).toBe(0);
-  for (const lock of locks) rmSync(lock);
-
-  // 5. The next start resumes the task to its end.
+  // 4. The restart: it takes the data-directory lock over, resumes the task, and the task runs to its end.
   const daemon = startDaemon();
-  expect((await daemon.ready).resumed).toEqual([taskId]);
+  const ready = await daemon.ready;
+  expect(ready.resumed).toEqual([taskId]);
+  expect(ready.staleLocks).toEqual([]);
   const client = await connectDaemon(dataDir);
   if (client === undefined) throw new Error("no daemon");
   clients.push(client);
   const status = await ended(client, taskId);
   expect(status["state"], daemon.stderr()).toBe("done");
+
+  // 5. What the restarted process said. The data-directory lock: taken over once. Every home lock: forecast as
+  //    eligible at start, once; and taken over once by the resumed work that needed it — never before the forecast,
+  //    and never twice. A lock the resumed work had no use for is still the dead owner's entry: nothing takes a lock
+  //    over without acquiring it.
+  const count = (text: string): number => daemon.stderr().split("\n").filter((line) => line.includes(text)).length;
+  await waitFor(() => count(`took over ${path.join(home, "hire.lock")} from process ${deadPid}, which is gone (no such process; lock age `) >= 1, "the takeover line of the hire lock", 10_000);
+  expect(count(`took over ${ownerLock} from process ${deadPid}, which is gone (no such process; lock age `)).toBe(1);
+  expect(readdirSync(ownerLock)).toEqual([expect.stringMatching(new RegExp(`^owner\\.${ready.pid}\\.`))]);
+  for (const lock of left.eligible) {
+    expect(count(`eligible for takeover: ${lock.lock} (process ${deadPid} is gone)`)).toBe(1);
+    const takeovers = count(`took over ${lock.lock} from process ${deadPid}, which is gone (no such process; lock age `);
+    const now = readdirSync(lock.lock);
+    if (takeovers === 0) expect(now).toEqual(ownedByTheDead);
+    else expect({ takeovers, now }).toEqual({ takeovers: 1, now: ["free"] });
+  }
+  expect(count(`took over ${path.join(home, "hire.lock")} from process ${deadPid}`)).toBe(1);
+  expect(count("cannot be confirmed gone")).toBe(0);
+  expect(count("NOT resumed")).toBe(0);
   return { taskId, home, before, client, daemon };
 }
 

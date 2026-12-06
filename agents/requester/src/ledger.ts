@@ -1,6 +1,7 @@
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+import type { InboundRecord } from "../../../packages/protocol/src/index.js";
 import { fsHooks, writeAll } from "../../../packages/runtime/src/fsutil.js";
 
 import type { LedgerSummary } from "./policy.js";
@@ -12,16 +13,24 @@ import type { LedgerSummary } from "./policy.js";
 export type LedgerEvent =
   | { readonly type: "mandate_created"; readonly taskId: string }
   | { readonly type: "call_refused"; readonly reason: string; readonly host?: string; readonly path?: string }
-  | { readonly type: "call_reserved"; readonly callNumber: number; readonly orderId: string; readonly intentSha256: string; readonly quoteId: string; readonly paymentId: string; readonly total: string; readonly upstream: string; readonly routerFee: string }
+  | { readonly type: "call_reserved"; readonly callNumber: number; readonly orderId: string; readonly intentSha256: string; readonly quoteId: string; readonly paymentId: string; readonly total: string; readonly upstream: string; readonly routerFee: string; /** Worker-executor calls only: the mode the call was planned in (the call record's `planned` must agree). */ readonly planned?: "worker-executor" }
   | { readonly type: "call_signed"; readonly callNumber: number }
-  | { readonly type: "call_purchase"; readonly callNumber: number; readonly outcome: string; readonly reason?: string }
+  /**
+   * `inboundPayment`: on the purchase lines of a call paid in zUSDC only, from the signature on (every outcome but
+   * `not_signed`) — the payment record of the call exactly as `call.json` holds it (requester-executor design 6,
+   * 14.3: where the payment went). Absent on every line of a USDC call. `outcome` is free text in this type; among its
+   * values is `not_released` (design 14.9: a signed authorization that was not released to the Router), written by
+   * the recipient check when one is configured.
+   */
+  | { readonly type: "call_purchase"; readonly callNumber: number; readonly outcome: string; readonly reason?: string; readonly inboundPayment?: InboundRecord }
   | { readonly type: "call_handed_over"; readonly callNumber: number }
   /**
    * Witness design 6.1: the durable execution request. `requested` is written before the request is sent; the
    * outcome (`started`, `exists`, `unknown`, `refused`) after the answer. Never a second purchase.
    */
   | { readonly type: "call_execution"; readonly callNumber: number; readonly outcome: "requested" | "started" | "exists" | "unknown" | "refused"; readonly idempotencyKey: string; readonly reason?: string }
-  | { readonly type: "call_verdict"; readonly callNumber: number; readonly orderId: string; readonly verified: boolean; readonly unverifiedReason?: string; readonly routerStatus?: string };
+  /** `attributed`: worker-executor calls only (worker-executor design 8.4) — the second predicate, "worker attributed". */
+  | { readonly type: "call_verdict"; readonly callNumber: number; readonly orderId: string; readonly verified: boolean; readonly unverifiedReason?: string; readonly routerStatus?: string; readonly attributed?: boolean };
 
 export type LedgerLine = LedgerEvent & { readonly at: string };
 

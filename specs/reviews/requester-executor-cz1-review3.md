@@ -1,0 +1,5 @@
+- Verdict: APPROVE
+- Findings: None in the round-3 scope. Both corrections are sound:
+  - `agents/requester/src/router.ts:259`: snapshots the offer before all branches and key access. zUSDC signing uses the independently copied quote’s offer only after deep equality with the initial snapshot. Ordinary plain USDC signatures and error texts remain unchanged.
+  - `agents/requester/src/hire.ts:510`: validates `inboundPayment` immediately after call validation, before the recovery marker or ledger writes. Malformed records stop recovery with `call_record_inconsistent` through the existing stop mechanism. No other changes beyond the necessary import and guard/comment.
+- Carry-overs to record: No remaining defect identified that permits a wrong asset, an over-cap amount, or a recipient differing from the checked quote. Malformed inputs cause refusal. zUSDC still trusts the Router-provided recipient; Coordinator verification remains deferred to CZ3. Reviewed the two paths, snapshot/payer helpers, and added regression tests by reading only; tests were not run, and no files were modified.

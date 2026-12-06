@@ -4,8 +4,9 @@ import path from "node:path";
 
 import { privateKeyToAccount } from "viem/accounts";
 
-import { isChecksumAddress, isEnsName, isWitnessOrigin } from "../../protocol/src/index.js";
+import { isChecksumAddress, isEnsName, isWitnessOrigin, type InboundAsset } from "../../protocol/src/index.js";
 import { readJson } from "../../runtime/src/fsutil.js";
+import type { TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
 
 /**
  * The toolkit's local configuration (`<data dir>/config.json`, 0600). It holds paths and public values only: the
@@ -58,6 +59,38 @@ export interface PocConfig {
    * allowed names). Configuration only, never a constant in code. Optional: without it a delegated hire is refused.
    */
   readonly childNames?: readonly string[];
+  /**
+   * Who runs the TLS session and the proof of the paid calls of tasks created from now on (requester-executor design
+   * 7): chosen at setup, never changed by anything else. A configuration without the field (written before the modes
+   * existed) is `witness-executor`: the mode its user set up under. Existing tasks keep the mode recorded in their
+   * own home (`mode.json`). `worker-executor` (worker-executor design 12) is written only by a setup that selected it
+   * with its acknowledgement; a toolkit released before that mode reads such a configuration as incomplete and refuses
+   * to start, rather than running its tasks in another mode.
+   */
+  readonly executionMode?: TaskExecutionMode;
+  /**
+   * Set only by `poc setup --mode requester-executor --acceptance` or `poc setup --mode worker-executor --acceptance`
+   * for a payer on the witness's published acceptance list: this user takes part in restricted acceptance. Never a
+   * default.
+   */
+  readonly acceptance?: true;
+  /**
+   * The asset the tasks created from now on pay the witness Router in (requester-executor design 14.4, requirement
+   * Z-9). Written ONLY as `"zusdc"`, and only by `poc setup --inbound zusdc` after it showed what that means; a
+   * configuration without the field — every one written before the asset could be chosen, and every one that pays in
+   * USDC — is `usdc`. A task keeps the asset of its own mandate; nothing changes it afterwards.
+   */
+  readonly inboundAsset?: InboundAsset;
+}
+
+/** The inbound asset of the tasks this configuration creates: `usdc` unless the configuration says `zusdc`. */
+export function inboundAssetChoice(config: Pick<PocConfig, "inboundAsset">): InboundAsset {
+  return config.inboundAsset ?? "usdc";
+}
+
+/** The mode of the tasks this configuration creates. */
+export function executionModeOf(config: Pick<PocConfig, "executionMode">): TaskExecutionMode {
+  return config.executionMode ?? "witness-executor";
 }
 
 /** 1 to 16 distinct ENS names (the delegated terms' bound). */
@@ -114,7 +147,11 @@ export function parseConfig(value: unknown): PocConfig | undefined {
     typeof witness["seenAtMs"] === "number" &&
     (value["ensRpcUrl"] === undefined || (typeof value["ensRpcUrl"] === "string" && value["ensRpcUrl"].length <= 2048)) &&
     (value["ensUniversalResolver"] === undefined || (typeof value["ensUniversalResolver"] === "string" && /^0x[0-9a-fA-F]{40}$/.test(value["ensUniversalResolver"]))) &&
-    (value["childNames"] === undefined || childNamesValid(value["childNames"]));
+    (value["childNames"] === undefined || childNamesValid(value["childNames"])) &&
+    (value["executionMode"] === undefined || value["executionMode"] === "witness-executor" || value["executionMode"] === "requester-executor" || value["executionMode"] === "worker-executor") &&
+    (value["acceptance"] === undefined || value["acceptance"] === true) &&
+    // Absent = USDC. Any other value than the two assets makes the configuration incomplete: it is never read as USDC.
+    (value["inboundAsset"] === undefined || value["inboundAsset"] === "usdc" || value["inboundAsset"] === "zusdc");
   return ok ? (value as unknown as PocConfig) : undefined;
 }
 

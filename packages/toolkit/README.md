@@ -2,21 +2,82 @@
 
 `@subetha/proof-of-call` gives your own agent the requester's side of SubEtha Proof of Call. Your agent hires a
 worker agent under a mandate (which paid APIs, how much per call and in total, how many calls, until when). Each paid
-API call the worker asks for is paid by **you**, with **your** key, through the SubEtha Router. The call's TLS
-session runs on SubEtha's witness, and the zkTLS proof is verified **on your machine** before you decrypt the
-response. Base Sepolia test funds only.
+API call the worker asks for is paid by **you**, with **your** key, through the SubEtha Router. In the released
+toolkit (0.1.2) the call's TLS session runs on SubEtha's witness (witness-executor mode), and the zkTLS proof is
+verified **on your machine** before you decrypt the response. Base Sepolia test funds only. A second execution mode,
+in which your machine runs the session too, is built in this repository but not released or enabled: see
+[Execution modes](#execution-modes).
 
 ## Trust statement
 
-- **SubEtha's witness sees the request and the response of every paid call in plaintext** while it runs the TLS
-  session and the proof. It keeps them only in a per-execution temporary directory and removes them afterwards; that
-  is an operational control, not a cryptographic guarantee. The witness and the witness Router are run by the same
-  operator (SubEtha).
+- **witness-executor mode (the released toolkit): SubEtha's witness sees the request and the response of every paid
+  call in plaintext** while it runs the TLS session and the proof. It keeps them only in a per-execution temporary
+  directory and removes them afterwards; that is an operational control, not a cryptographic guarantee. The witness
+  and the witness Router are run by the same operator (SubEtha).
+- **requester-executor mode (built from this repository; not enabled on the public witness):** your machine runs the
+  TLS session and the proof, and SubEtha's executor is not used. SubEtha's Verifier still sees the request, including
+  the payment header SubEtha's Router issued, the status line and the receipt header, and the request with that header
+  stays on the witness host. <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence -->
+  The worker you hire receives the response afterwards, and whoever operates it or the provider learns it.
+- **worker-executor mode (built from this repository; not in the released toolkit):** the worker you hire runs the
+  TLS session and the proof on its own host and receives the payment credential of each call it runs. This
+  repository's toolkit source has the option (`--mode worker-executor --acknowledge-worker-executor`, with
+  `--acceptance` while the witness restricts the mode); the released 0.1.2 does not, and no worker host runs it. In one
+  local session on 2026-12-06 it ran two toolkit hires on testnets, paid in test zUSDC, with every party on one
+  machine ([record](../../docs/live-run-20261206.md)). See the repository README, section "Worker-executor mode (being
+  built)".
 - **The requester keeps its own keys and its own record.** Your funding key stays in a file on your machine and is
   read only when a payment or an execution request is signed. The proof is verified and the response decrypted
   locally; the ledger, the verdicts and the evidence stay in your data directory.
 - A paid execution can fail without a proof (a session or proof failure, a restart, a deadline). Nothing is refunded;
-  the call is then recorded as not verified.
+  the call is then recorded as not verified. Verification is a statement to someone who trusts SubEtha, not a
+  portable or trustless proof.
+
+## Execution modes
+
+**Stage, requester-executor mode:** implemented; automated tests passed; acceptance A-1 pending; not enabled on the public witness. No released toolkit has it: `@subetha/proof-of-call@0.1.2` on npm runs witness-executor mode only.
+
+**Stage, zUSDC inbound:** not built.
+
+Everything below in this section is about the toolkit built from this repository's source, not the released 0.1.2
+package, whose setup and commands are those of the sections after this one.
+
+- **Default mode: requester-executor.** `poc setup` selects it when the witness advertises it as generally available
+  (`modes` in `GET /v1/witness`) and this machine passes the checks; setup shows both modes' disclosures and the cost.
+  Your machine then runs the TLS session and the proof of every paid call.
+- **No silent downgrade.** When the witness does not offer the mode (the advertisement is omitted, malformed,
+  withdrawn or restricted, or the description cannot be read), setup **stops** and writes nothing. It continues only
+  with `--mode witness-executor --acknowledge-executor-plaintext` (interactively: by typing `witness-executor` after the
+  notice that SubEtha's executor will see the request and the response in plaintext). **Today the public witness does
+  not offer the mode, so a plain `poc setup` of a toolkit built from this repository stops**; pass those two flags to
+  use it in witness-executor mode.
+- `--mode requester-executor --acceptance`: for restricted acceptance only, when your own payer address is on the
+  witness's published acceptance list; setup refuses it for any other address. Never a default.
+- A task keeps the mode it was created in; a call is never run in the other mode. If the witness stops offering the
+  mode, new calls of such a task are refused before anything is quoted or signed; calls already paid are still
+  recovered, verified and audited.
+- **zUSDC inbound** (built in this source; the stage line above follows the execution record, where its text task
+  CZ2 is not yet recorded): `--inbound zusdc` at setup makes new tasks pay the witness Router in test zUSDC
+  instead of test USDC, only when the witness advertises it; setup never selects it on its own and never changes a
+  configuration's asset without `--inbound`; a task keeps the asset of its mandate. While the witness restricts it,
+  only with `--acceptance` and your payer on the witness's list. There is no pinned recipient: each order's
+  receiving address is prepared by the SubEtha Coordinator and compared with the witness Router's quote only,
+  bounded by the mandate; the check of that address through the Coordinator is not built. Not offered on the
+  public demonstration host. In one local session on 2026-12-06 three purchases were paid in test zUSDC on testnets:
+  one Router-only private purchase and two toolkit hires in worker-executor mode
+  ([record](../../docs/live-run-20261206.md)). Before that session every Proof of Call payment recorded in the
+  repository was in test USDC. Earlier zUSDC payments recorded there were separate Router handover checks on
+  2026-12-04, outside the Proof of Call flow.
+- **Cost and machine.** The proof runs on your machine: measured on an Apple-silicon Mac, about 4.2 s and 1.5 GiB of
+  memory per call; the machine requirement is 2 GiB of free memory. Supported platforms: those with a pinned `delivery` binary
+  (macOS arm64, Linux arm64).
+- **Slow links.** Not recommended on links around 1 Mbit/s or below: there the session can take longer than the
+  payment credential lasts.
+- **Paid but not verified.** A purchase allows one session. If the connection to SubEtha's Verifier drops, or your
+  machine stops, after the session was requested, or a slow link outlasts the credential, the call is paid but not
+  verified, it is never repeated, and nothing is refunded. A data directory whose stopped call left processes that
+  could not be confirmed gone buys nothing further, runs no session of a purchase already paid and makes no proof
+  until you resolve it.
 
 ## Install
 
@@ -169,6 +230,10 @@ cd packages/toolkit && npm pack        # builds dist/poc.mjs and writes subetha-
 npm install -g ./subetha-proof-of-call-0.1.2.tgz
 ```
 
+The source in this repository is ahead of the published 0.1.2 package although its version number is still 0.1.2:
+it has the execution-mode selection of [Execution modes](#execution-modes), so its `poc setup` stops against the
+public witness unless you pass `--mode witness-executor --acknowledge-executor-plaintext`.
+
 ## Commands
 
 | Command | What it does |
@@ -193,6 +258,24 @@ log to `<data dir>/serve.log`. It listens only on a Unix socket inside the data 
 listens on a network interface. On a stop request no new hire or call starts, and a call in flight is given up to two
 minutes to finish.
 
+Recovery after a crash is not unattended in every case. A service that was killed or crashed (rather than stopped
+with SIGTERM or SIGINT) can leave its locks behind: the data directory's (`owner.lock`) and, in each task's homes,
+the hire's (`hire.lock`), the planner's (`plan.lock`) and a call's decision lock (`verify.lock`). A lock whose owner
+process no longer exists, or that was written before the last boot, is taken over on the next start without a
+person: the start log lists such a lock of a task's home as `eligible for takeover` (a forecast), the process that
+takes a lock over logs `took over … which is gone` once, and the task resumes from its records through the
+unchanged resume rules (no purchase repeated, no counter reset, no deadline extended). Still blocked by design: a
+lock whose owner is still running; an owner whose pid now belongs to another process (on macOS and on Linux); a
+zombie owner; an owner that cannot be identified (also one in another container or on another machine); and a lock
+file in the old format left by an earlier build. A blocked data directory is refused, with a message naming the
+lock; a blocked lock in a task's home marks the task failed (`stale_lock`) instead of resuming it. If the owner is a
+requester that is still running, use it or stop it. Otherwise make sure no requester runs on the data directory,
+remove that lock by hand and start again. The start log's line `NOT resumed: lock file(s) left by a process that is
+gone` also appears when the lock's owner is still running; check before removing anything. A home quarantined as `cleanup_unconfirmed` (a process of an earlier run could not be confirmed stopped) also still
+needs a person: the resolver command for it is specified and not built yet. While anything stays blocked, a call
+already paid can pass its deadlines and end paid and not verified. Nothing of this was run on Linux, and a real
+reboot was not tested.
+
 ```sh
 poc serve                                   # terminal 1, keeps running
 
@@ -208,7 +291,8 @@ token's smallest unit. Each of the three exits 1 when no service is running on t
 on the same data directory while the service runs forwards its tools to it, so an agent session and the command line
 see the same hires.
 
-Delegated mode (the worker may hire sub-workers under the same mandate) is off unless asked for:
+Sub-workers (the hired worker may ask your requester to hire sub-workers under the same mandate) are off unless asked
+for:
 `poc serve submit … --delegated --max-children <n> --child-names <ens,…>`, with the sub-worker names allowed
 beforehand in the configuration (`poc setup --child-names <ens,…>`).
 
@@ -243,7 +327,7 @@ What an agent does with these tools (amounts in the token's smallest unit, 6 dec
 
 This is about `poc mcp` started on its own. When `poc serve` runs on the data directory, the hires belong to the
 service: closing or restarting the MCP session does not touch them, and the service resumes unfinished tasks when it
-starts again.
+starts again after a clean stop (after a crash, see "Recovery after a crash" above).
 
 On its own, the MCP server keeps its list of hires in memory and does not resume them when it starts again. After a restart
 (or a crash) `task_status`, `get_result` and `audit_task` answer `unknown_task` for hires started before it, and a hire

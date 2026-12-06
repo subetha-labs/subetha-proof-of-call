@@ -725,10 +725,29 @@ describe.skipIf(!existsSync(CHROME))("in a browser, with the keyboard only: reve
     let cdp: Cdp | undefined;
     try {
       const portFile = path.join(profile, "DevToolsActivePort");
-      for (let i = 0; i < 100 && !existsSync(portFile); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
-      const port = readFileSync(portFile, "utf8").split("\n")[0];
+      // Chrome creates the port file and writes it afterwards: a file that exists may still be empty or hold a partial
+      // first line. Poll until its first line is a whole port number (and a newline follows it), or Chrome exits, or
+      // the bound passes. 30 s: Chrome took over 10 s to write the file on a loaded machine.
+      const portWaitMs = 30_000;
+      const portWaitStarted = Date.now();
+      let port: number | undefined;
+      let lastSeen = "(no file)";
+      while (port === undefined) {
+        if (chrome.exitCode !== null || chrome.signalCode !== null) throw new Error(`Chrome exited (${chrome.exitCode ?? chrome.signalCode}) before writing ${portFile}`);
+        if (Date.now() - portWaitStarted > portWaitMs) throw new Error(`no valid DevTools port in ${portFile} within ${portWaitMs} ms; last content: ${JSON.stringify(lastSeen)}`);
+        try {
+          lastSeen = readFileSync(portFile, "utf8");
+        } catch {
+          lastSeen = "(no file)";
+        }
+        const first = /^(\d{1,5})\n/.exec(lastSeen)?.[1];
+        if (first !== undefined && Number(first) > 0 && Number(first) <= 65_535) port = Number(first);
+        else await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       const targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { type: string; webSocketDebuggerUrl: string }[];
-      cdp = await connect(targets.find((target) => target.type === "page")!.webSocketDebuggerUrl);
+      const page = targets.find((target) => target.type === "page");
+      if (page === undefined) throw new Error(`no page target among ${JSON.stringify(targets.map((target) => target.type))}`);
+      cdp = await connect(page.webSocketDebuggerUrl);
       const evaluate = async (expression: string): Promise<any> => (await cdp!.send("Runtime.evaluate", { expression, returnByValue: true })).result?.value;
       const press = async (name: string): Promise<void> => {
         const k = KEYS[name]!;

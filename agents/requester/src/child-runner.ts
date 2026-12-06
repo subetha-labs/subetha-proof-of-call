@@ -13,7 +13,7 @@
  * in the child's own home (`<root home>/children/<childTaskId>/`), with the child's mandate and the tree check of
  * `[root, child]` (DH-7, DB-2).
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -51,6 +51,58 @@ import { childHomeOf, readHireSeqs, TreeCorruptError, writeHireSeqs, type Budget
 import type { EnsWorker, HireApi, HireDelegation, HireResult } from "./hire.js";
 import { appendLedger, readLedger } from "./ledger.js";
 import { callDirOf, loadMandate } from "./plan-call.js";
+
+// ---------------------------------------------------------------------------------------------------------------
+// The execution mode of a task home (`<home>/mode.json`; requester-executor design 7, requirement E-9)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Who runs the TLS session and the proof of a task's paid calls: SubEtha's executor on the witness host, or the
+ * requester's own machine. What the user chooses; not the transport kind a call record stores (`witness-executor` is
+ * kind `witness`, `requester-executor` is kind `requester-executor`).
+ */
+export type ExecutionMode = "witness-executor" | "requester-executor";
+export const EXECUTION_MODES: readonly ExecutionMode[] = Object.freeze(["witness-executor", "requester-executor"]);
+export const TASK_MODE_VERSION = "subetha-task-mode-v1";
+export const TASK_MODE_FILE = "mode.json";
+
+/**
+ * What a home says about its mode. `absent`: no such file (a home created before the mode was recorded, or by a
+ * requester that has no mode: it is `witness-executor` for the toolkit). `unreadable`: something is at that name that
+ * is not exactly a mode record; it is never read as either mode.
+ */
+export type TaskModeRead = { readonly state: "absent" } | { readonly state: "recorded"; readonly mode: ExecutionMode } | { readonly state: "unreadable" };
+
+export function readTaskMode(home: string, afterFound?: () => void): TaskModeRead {
+  const file = path.join(home, TASK_MODE_FILE);
+  // `absent` only when the first look says so (ENOENT). Once something was found at that name, every failure to read
+  // it (no permission, gone again, not a file) is `unreadable`: it never throws and never turns into `absent`.
+  try {
+    lstatSync(file);
+  } catch (error) {
+    return (error as { code?: unknown }).code === "ENOENT" ? { state: "absent" } : { state: "unreadable" };
+  }
+  let raw: unknown;
+  try {
+    // `afterFound` is for tests (called between the first look and the read).
+    afterFound?.();
+    raw = readJson(file, 4096);
+  } catch {
+    return { state: "unreadable" };
+  }
+  if (!isRecord(raw) || Object.keys(raw).length !== 2 || raw["version"] !== TASK_MODE_VERSION) return { state: "unreadable" };
+  const mode = raw["mode"];
+  return mode === "witness-executor" || mode === "requester-executor" ? { state: "recorded", mode } : { state: "unreadable" };
+}
+
+/**
+ * Records a home's mode (0600, fsynced) when the home has none. An existing file is never rewritten, whatever it
+ * holds: the mode of a task is fixed when the task is created. Returns what the home says afterwards.
+ */
+export function writeTaskModeOnce(home: string, mode: ExecutionMode): TaskModeRead {
+  if (readTaskMode(home).state === "absent") writePrivateJson(path.join(home, TASK_MODE_FILE), { version: TASK_MODE_VERSION, mode });
+  return readTaskMode(home);
+}
 
 /** How R runs a child: the ENS resolution and the child's hire (hire-ens's seam in production, doubles in tests). */
 export interface ChildPorts {
@@ -505,6 +557,20 @@ export class HireSeqs {
   #ensureChildHome(mandate: ChildMandate): string {
     const home = privateDir(childHomeOf(this.#ctx.tree.rootHome, mandate.childTaskId));
     const mandateFile = path.join(home, "child-mandate.json");
+    // The child inherits its root's execution mode (requester-executor design 7, E-9): the root's record is copied
+    // before anything else of the child exists, so no call of the child can run under another mode. A root without a
+    // record has children without one. Anything else is a record R could not have written.
+    const rootMode = readTaskMode(this.#ctx.tree.rootHome);
+    const childMode = readTaskMode(home);
+    if (rootMode.state === "unreadable") throw new TreeCorruptError("root_mode_unreadable");
+    if (rootMode.state === "absent") {
+      if (childMode.state !== "absent") throw new TreeCorruptError("child_mode_differs");
+    } else if (childMode.state === "absent") {
+      if (existsSync(mandateFile) || existsSync(path.join(home, "mandate.json"))) throw new TreeCorruptError("child_mode_missing");
+      writeTaskModeOnce(home, rootMode.mode);
+    } else if (childMode.state !== "recorded" || childMode.mode !== rootMode.mode) {
+      throw new TreeCorruptError("child_mode_differs");
+    }
     const canonical = canonicalJson(mandate);
     if (existsSync(mandateFile)) {
       let raw: unknown;
@@ -596,8 +662,11 @@ export class HireSeqs {
           });
         }
         if (!ran.ok && ran.reason === "requester_stopping") return "stopping";
-        // A lock left in the child's home by a process that died: never a child outcome; R stops for this tree and
-        // the operator removes the lock by hand (it is never removed automatically).
+        // The child's `hire.lock` is held: `run` acquires it through the lock module and has already taken it over if
+        // its owner was confirmed dead, so this answer means a live owner, an owner that cannot be confirmed gone, a
+        // lock file of an older build, or an acquisition that threw. Never a child outcome; R stops for this tree. Such a lock is never removed
+        // or taken over automatically: a person resolves it (stops the live owner, or removes the lock by hand while
+        // no requester runs).
         if (!ran.ok && ran.reason === "hire_in_progress") throw new TreeCorruptError("child_hire_lock_held");
         entry = this.#pushStarted(entry, true);
         result = answeredOrNot(base, home, worker, ran);

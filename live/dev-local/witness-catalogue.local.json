@@ -1,0 +1,19 @@
+{
+  "version": "2026-12-06.dev-local-1",
+  "profiles": [
+    {
+      "id": "eth-snapshot",
+      "description": "ETH perpetual market snapshot: mark price, previous day price, 24h change (SubEtha's own x402 Provider)",
+      "method": "GET",
+      "host": "provider-x402-base.subethalabs.com",
+      "path": "/v1/eth/snapshot",
+      "profileId": "priv-a-x402-get",
+      "tlsMode": "proxy",
+      "upstream": { "protocol": "x402", "network": "eip155:84532", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1", "maxAmount": "10000" },
+      "inbound": [
+        { "asset": "usdc", "network": "eip155:84532", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "rail": "x402", "profileId": "priv-a-x402-get" },
+        { "asset": "zusdc", "network": "eip155:84532", "assetAddress": "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f", "rail": "subetha-exact", "profileId": "priv-a-zusdc-get", "restricted": true, "coordinator": { "origin": "https://facilitator-testnet.subethalabs.com", "providerId": "router-hosted" } }
+      ]
+    }
+  ]
+}

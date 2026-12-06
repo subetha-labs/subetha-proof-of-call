@@ -15,15 +15,17 @@
  *     of every call.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-import { MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
+import { inboundAssetOf, MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { blockLine, inspect, INSPECT_BUDGET_MS, type BlockedRow } from "../../../packages/runtime/src/owner-lock.js";
 import { auditAnyTask } from "../../requester/src/audit-children.js";
 import { isDelegatedVerdict, type TaskVerdictDelegated } from "../../requester/src/child-verdict.js";
 import { BudgetTree, childHomeOf, readHireSeqs, TreeCorruptError } from "../../requester/src/budget-tree.js";
+import { readTaskMode, TASK_MODE_FILE, TASK_MODE_VERSION, writeTaskModeOnce, type ExecutionMode } from "../../requester/src/child-runner.js";
 import { childPortsOf, type EnsHireSeam } from "../../requester/src/hire-ens.js";
 import { readHire, rootTermsOf, unfinishedHire, type EnsWorker, type HireApi, type HireDelegation } from "../../requester/src/hire.js";
 import { appendLedger, readLedger, summarize } from "../../requester/src/ledger.js";
@@ -90,6 +92,30 @@ export interface CoreDeps {
    */
   readonly transportFor?: (home: string) => RequesterTransport;
   /**
+   * Requester-executor design 7 (E-9): the execution mode of a task created now. When given, it is recorded in the
+   * new task's home as `mode.json` (`{ "version": "subetha-task-mode-v1", "mode": … }`, 0600, fsynced) before the
+   * mandate is written there, and never rewritten; sub-workers' homes copy it. Absent (the local requester server):
+   * no record is written.
+   */
+  readonly modeFor?: () => TaskExecutionMode;
+  /**
+   * Worker-executor mode (worker-executor design 12; requirements WC-2): asked before anything is resolved, committed
+   * or written for a NEW hire while `modeFor` says `worker-executor`. A refusal is answered `mode_unavailable` with its
+   * detail (which modes the witness offers now, and that only an explicitly chosen other mode proceeds); nothing is run
+   * in another mode. `note` is shown with a task of this mode that ended `mode_unavailable` later (the worker did not
+   * commit to the mode). Absent: no such check (the local requester server; the other modes).
+   */
+  readonly modeAvailability?: {
+    check(): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }>;
+    note(): string;
+  };
+  /**
+   * Design 12: whether a NEW hire may run in `mode`, a mode other than the configured one that the caller named
+   * explicitly for that hire (`hire_worker`'s `mode`). Asked before anything is resolved, committed or written; a
+   * refusal is `mode_not_allowed` with its detail. Absent: no other mode is ever allowed.
+   */
+  readonly modeChoice?: { check(mode: TaskExecutionMode): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }> };
+  /**
    * Witness design 6.2/6.4: hiring an ENS-named worker (`ensHireSeam` from agents/requester/src/hire-ens.ts: lane W's
    * resolver and pinned transport plugged into `hireWorker`). Absent when no ENS RPC is configured; `hireEns` then
    * answers `ens_worker_not_available` and nothing is committed, started or spent.
@@ -120,6 +146,60 @@ export interface DelegatedOption {
 
 const TASK_RECORD_VERSION = "subetha-requester-task-v1";
 const API_ID = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The mode of a task (`<home>/mode.json`): defined with the mode record in agents/requester/src/child-runner.ts. */
+export type { ExecutionMode };
+
+/**
+ * Worker-executor design 12: the third mode, in which the hired worker runs the TLS session and the proof on its own
+ * host. It is not one of `ExecutionMode`'s values: that type and its record reader (`readTaskMode`) belong to
+ * agents/requester/src/child-runner.ts, which this task does not edit. A task of this mode has no sub-workers
+ * (requirement WN-4: a hire with the delegated option is refused), so nothing copies its record to a child. The record
+ * has the same shape and the same file: `{ "version": "subetha-task-mode-v1", "mode": "worker-executor" }`.
+ */
+export const WORKER_EXECUTOR_MODE = "worker-executor";
+/** Every mode a task can be created in. */
+export type TaskExecutionMode = ExecutionMode | typeof WORKER_EXECUTOR_MODE;
+
+export type HomeModeRead = { readonly state: "absent" } | { readonly state: "recorded"; readonly mode: TaskExecutionMode } | { readonly state: "unreadable" };
+
+/**
+ * `readTaskMode` widened by the third mode, and by nothing else: what child-runner's reader recognises is answered
+ * exactly as it answers it; of what it calls `unreadable`, only a record that is EXACTLY
+ * `{ "version": "subetha-task-mode-v1", "mode": "worker-executor" }` (two members) is read as that mode. Everything else
+ * stays `unreadable` and is never run in any mode.
+ */
+export function readHomeMode(home: string): HomeModeRead {
+  const read = readTaskMode(home);
+  if (read.state !== "unreadable") return read;
+  const file = path.join(home, TASK_MODE_FILE);
+  try {
+    lstatSync(file);
+    const raw = readJson(file, 4096);
+    if (isRecord(raw) && Object.keys(raw).length === 2 && raw["version"] === TASK_MODE_VERSION && raw["mode"] === WORKER_EXECUTOR_MODE) return { state: "recorded", mode: WORKER_EXECUTOR_MODE };
+  } catch {
+    // Gone or unreadable after the first look: unreadable, never absent.
+  }
+  return { state: "unreadable" };
+}
+
+/**
+ * Records a home's mode (0600, fsynced) when the home has none; an existing file is never rewritten, whatever it holds.
+ * The two modes child-runner knows are written by `writeTaskModeOnce`; the third with the same record shape. Returns
+ * what the home says afterwards.
+ */
+export function writeHomeModeOnce(home: string, mode: TaskExecutionMode): HomeModeRead {
+  if (mode !== WORKER_EXECUTOR_MODE) {
+    writeTaskModeOnce(home, mode);
+    return readHomeMode(home);
+  }
+  if (readHomeMode(home).state === "absent") writePrivateJson(path.join(home, TASK_MODE_FILE), { version: TASK_MODE_VERSION, mode });
+  return readHomeMode(home);
+}
+
+/** What a `mode_unavailable` task of worker-executor mode says when no availability note was given. */
+const WORKER_EXECUTOR_UNAVAILABLE_NOTE =
+  "The hire could not be run in worker-executor mode (the worker did not commit to it for this witness and a published delivery binary, or the witness does not offer it). It was refused before anything was quoted, signed or paid, and nothing was run in another mode. To go on, choose another mode explicitly (poc setup --mode …) and hire again.";
 
 export type Result<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string; readonly detail: string };
 
@@ -162,22 +242,83 @@ interface TaskState {
   reportWritten?: boolean;
   /** Registered at a restart (DS-2) rather than hired by this process. */
   resumed?: boolean;
-  /** Lock files a dead process left in the task's homes (DS-5: reported, never removed automatically). */
+  /**
+   * Locks in the task's homes that are held and were not eligible for a takeover at the last start (DS-5: reported,
+   * never removed or taken over automatically): a live owner, an owner that cannot be confirmed gone, a lock file of
+   * an older build, or a lock that was not inspected in time.
+   */
   staleLocks?: readonly string[];
+  /** The start report of this task's locks (requester-crash-recovery 3.7), as found by the last `resumeTasks`. */
+  lockReport?: HomeLocks;
 }
 
-/** Per-home lock files (hire, planner, verification) under a task's requester home and its children's homes. */
-export function homeLocksOf(home: string): string[] {
-  const out: string[] = [];
+/** How long the locks of ONE task are inspected at a start (requester-crash-recovery 3.3). */
+export const HOME_LOCKS_BUDGET_MS = 5_000;
+
+/** One per-home lock that is not free, as an inspection found it. Nothing is changed by looking. */
+export interface HomeLock {
+  readonly lock: string;
+  /**
+   * `eligible`: its owner is dead by the lock module's table; whoever acquires it next takes it over (a forecast,
+   * not a takeover). `busy`: a live owner. `blocked`: the owner cannot be confirmed gone, or the lock was not
+   * inspected within the task's time (`row: "budget_exhausted"`, nothing was read).
+   */
+  readonly status: "eligible" | "busy" | "blocked";
+  readonly row?: BlockedRow;
+  readonly pid?: number;
+  /** `eligible`: the forecast line. `blocked`: the block line. `busy`: none (a live owner is told as before). */
+  readonly line?: string;
+}
+
+export interface HomeLocks {
+  /** Dead owners: the task is resumed, and the takeover happens when the resumed work acquires the lock. */
+  readonly eligible: readonly HomeLock[];
+  /** Live owners and owners that cannot be confirmed gone: any of these keeps the task from being resumed. */
+  readonly blocking: readonly HomeLock[];
+}
+
+/**
+ * The per-home locks (hire, planner, verification) under a task's requester home and its children's homes that are
+ * not free, each judged by the lock module's `inspect` — which renames nothing, creates nothing and does not wait.
+ * At most `HOME_LOCKS_BUDGET_MS` on the monotonic clock for the whole task: an inspection (itself bounded by the
+ * module) is started only while a whole one still fits, and every lock left over counts as blocked. Synchronous
+ * file-system calls cannot be interrupted and are not bounded by this (specification CR-13).
+ */
+export function homeLocksOf(home: string, options: { readonly inspect?: typeof inspect; readonly monotonicMs?: () => number } = {}): HomeLocks {
+  const look = options.inspect ?? inspect;
+  const monotonic = options.monotonicMs ?? ((): number => performance.now());
+  const began = monotonic();
+  const eligible: HomeLock[] = [];
+  const blocking: HomeLock[] = [];
+  const judge = (lock: string): void => {
+    if (!existsSync(lock)) return;
+    if (monotonic() - began + INSPECT_BUDGET_MS > HOME_LOCKS_BUDGET_MS) {
+      blocking.push({ lock, status: "blocked", row: "budget_exhausted", line: blockLine(lock, "budget_exhausted", undefined, undefined) });
+      return;
+    }
+    let found: ReturnType<typeof inspect>;
+    try {
+      // The module marks a block it was given a log for as reported by this process, so that a later acquisition of
+      // the same entry does not report it a second time. The line itself is taken from the answer.
+      found = look(lock, { log: () => undefined });
+    } catch {
+      blocking.push({ lock, status: "blocked", row: "lock_io_error", line: blockLine(lock, "lock_io_error", undefined, undefined) });
+      return;
+    }
+    if (found.status === "free") return;
+    if (found.status === "eligible") eligible.push({ lock, status: "eligible", pid: found.pid, line: found.message });
+    else if (found.status === "busy") blocking.push({ lock, status: "busy", ...(found.pid === undefined ? {} : { pid: found.pid }) });
+    else blocking.push({ lock, status: "blocked", row: found.row, ...(found.pid === undefined ? {} : { pid: found.pid }), line: found.message });
+  };
   const scan = (dir: string): void => {
-    for (const name of ["hire.lock", "plan.lock"]) if (existsSync(path.join(dir, name))) out.push(path.join(dir, name));
+    for (const name of ["hire.lock", "plan.lock"]) judge(path.join(dir, name));
     let calls: string[] = [];
     try {
       calls = readdirSync(path.join(dir, "calls"));
     } catch {
       calls = [];
     }
-    for (const call of calls.slice(0, 64)) if (existsSync(path.join(dir, "calls", call, "verify.lock"))) out.push(path.join(dir, "calls", call, "verify.lock"));
+    for (const call of calls.slice(0, 64)) judge(path.join(dir, "calls", call, "verify.lock"));
   };
   scan(home);
   let children: string[] = [];
@@ -187,7 +328,7 @@ export function homeLocksOf(home: string): string[] {
     children = [];
   }
   for (const child of children.slice(0, 16)) scan(path.join(home, "children", child));
-  return out;
+  return { eligible, blocking };
 }
 
 const DIGITS = /^[1-9][0-9]{0,17}$/;
@@ -214,6 +355,14 @@ export function units6(atomic: string | bigint): string {
   const whole = text.slice(0, -6);
   const frac = text.slice(-6).replace(/0+$/, "");
   return frac === "" ? whole : `${whole}.${frac}`;
+}
+
+/**
+ * The name of the token a mandate's amounts are in, for reading: "test USDC" or "test zUSDC" (from the protocol's
+ * `inboundAssetOf`). An inbound the protocol does not know keeps the earlier wording, "test USDC".
+ */
+export function inboundSymbol(inbound: { readonly network: string; readonly asset: string }): string {
+  return inboundAssetOf(inbound)?.symbol ?? "test USDC";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -397,6 +546,66 @@ export class RequesterCore {
     return `${prefix}-${(this.#deps.newId ?? (() => randomBytes(6).toString("hex")))()}`;
   }
 
+  /**
+   * Records the new task's execution mode in its home (E-9), before the mandate exists there: a home that has a
+   * mandate has its mode. Throws when the record cannot be written or is not the mode asked for (the task is then
+   * not created). Without a `modeFor` dependency nothing is written.
+   */
+  #recordMode(home: string, chosen?: TaskExecutionMode): void {
+    const modeFor = this.#deps.modeFor;
+    if (modeFor === undefined) return;
+    const mode = chosen ?? modeFor();
+    const recorded = writeHomeModeOnce(home, mode);
+    if (recorded.state !== "recorded" || recorded.mode !== mode) throw new Error("the task's execution mode could not be recorded");
+  }
+
+  /**
+   * A task of worker-executor mode that ended `mode_unavailable` (its home records that mode): what it means and the
+   * only way on. Nothing for any other task.
+   */
+  #modeNoteOf(task: TaskState): { readonly modeNote?: string } {
+    if (task.failure !== "mode_unavailable" || task.ens === undefined) return {};
+    const home = readHomeMode(task.dirs.home);
+    if (home.state !== "recorded" || home.mode !== WORKER_EXECUTOR_MODE) return {};
+    let note = WORKER_EXECUTOR_UNAVAILABLE_NOTE;
+    try {
+      note = this.#deps.modeAvailability?.note() ?? note;
+    } catch {
+      // The fixed note.
+    }
+    return { modeNote: note };
+  }
+
+  /**
+   * The mode of one new ENS hire (design 12: "a new hire with an explicitly named other mode"). Absent: the configured
+   * mode (or none, for a requester without modes). Named: the configured mode itself, or another mode that
+   * `modeChoice` allows for this configuration now; refused `mode_not_allowed` otherwise (an unknown value
+   * `bad_mode`). Nothing is resolved, committed or written before this answer.
+   */
+  async #hireMode(named: unknown): Promise<Result<TaskExecutionMode | undefined>> {
+    const configured = this.#deps.modeFor?.();
+    if (named === undefined) return { ok: true, value: configured };
+    if (named !== "witness-executor" && named !== "requester-executor" && named !== WORKER_EXECUTOR_MODE) return fail("bad_mode", "mode must be requester-executor, witness-executor or worker-executor.");
+    if (configured === undefined) return fail("mode_not_allowed", "This requester has no execution modes to choose from. Nothing was committed, contacted or spent.");
+    if (named === configured) return { ok: true, value: configured };
+    const choice = this.#deps.modeChoice;
+    let allowed: { readonly ok: true } | { readonly ok: false; readonly detail: string } = { ok: false, detail: `This requester runs ${configured} mode and cannot run ${named} mode for one hire.` };
+    if (choice !== undefined) {
+      try {
+        allowed = await choice.check(named);
+      } catch {
+        allowed = { ok: false, detail: `Whether ${named} mode can be used now could not be read.` };
+      }
+    }
+    if (!allowed.ok) return fail("mode_not_allowed", `${allowed.detail} Nothing was committed, contacted or spent; the hire is not run in any other mode.`);
+    return { ok: true, value: named };
+  }
+
+  /** Whether new tasks are created in worker-executor mode (the configured mode of the toolkit). */
+  #workerExecutorMode(): boolean {
+    return this.#deps.modeFor?.() === WORKER_EXECUTOR_MODE;
+  }
+
   /** Why nothing can be hired right now, if so. */
   #hiringOff(): { readonly ok: false; readonly error: string; readonly detail: string } | undefined {
     const off = (error: string, detail: string): { readonly ok: false; readonly error: string; readonly detail: string } => ({ ok: false, error, detail });
@@ -458,7 +667,7 @@ export class RequesterCore {
       ok: true,
       value: {
         mandateId: terms.id,
-        summary: `A worker hired under this mandate may be paid for calls to ${chosen.map((provider) => `${provider.method} https://${provider.host}${provider.path}`).join(", ")} only; at most ${units6(terms.perCallMax)} test USDC per call, ${units6(terms.totalMax)} in total, ${terms.maxCalls} call(s); until ${new Date(terms.expiresAtMs).toISOString()}.`,
+        summary: `A worker hired under this mandate may be paid for calls to ${chosen.map((provider) => `${provider.method} https://${provider.host}${provider.path}`).join(", ")} only; at most ${units6(terms.perCallMax)} ${inboundSymbol(this.#deps.inbound)} per call, ${units6(terms.totalMax)} in total, ${terms.maxCalls} call(s); until ${new Date(terms.expiresAtMs).toISOString()}.`,
         allowedApis: chosen.map((provider) => provider.id),
         perCallMaxAtomic: terms.perCallMax,
         totalMaxAtomic: terms.totalMax,
@@ -475,6 +684,9 @@ export class RequesterCore {
     const terms = this.#mandates.get(input.mandateId);
     if (terms === undefined) return fail("unknown_mandate", "No mandate with this id; create one with create_mandate.");
     if (!(WORKER_KINDS as readonly string[]).includes(input.worker)) return fail("bad_worker", `worker must be one of: ${WORKER_KINDS.join(", ")}.`);
+    // Worker-executor mode runs the call on a hired worker's own host, named by ENS: a local worker is not such a
+    // worker, and its task is never created in another mode instead.
+    if (this.#workerExecutorMode()) return fail("mode_unavailable", "New tasks of this requester are created in worker-executor mode, which hires a worker by ENS name (hire_worker with an ENS name). A local worker cannot run it, and nothing is run in another mode. Nothing was committed, started or spent.");
     const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
     if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
     if (this.#now() >= terms.expiresAtMs) return fail("mandate_expired", "This mandate has expired; create a new one.");
@@ -509,6 +721,7 @@ export class RequesterCore {
     try {
       const dir = privateDir(path.join(this.#deps.baseDir, id));
       dirs = { home: privateDir(path.join(dir, "requester-home")), handoffDir: privateDir(path.join(dir, "handoff")), workDir: privateDir(path.join(dir, "worker-home")), reportFile: path.join(dir, "report.html") };
+      this.#recordMode(dirs.home);
       writePrivateJson(path.join(dirs.home, "mandate.json"), parsed.value);
       appendLedger(path.join(dirs.home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, this.#now);
       writePrivateJson(path.join(dirs.handoffDir, "agent-task.json"), envelope.value);
@@ -548,11 +761,18 @@ export class RequesterCore {
    * the total cap committed and the task created; the hire runs in the background like a local one (one hire at a
    * time) and the task id is returned at once.
    */
-  async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string; readonly delegated?: DelegatedOption }): Promise<Result<Record<string, unknown>>> {
+  async hireEns(input: { readonly mandateId: string; readonly task: string; readonly name: string; readonly delegated?: DelegatedOption; readonly mode?: TaskExecutionMode }): Promise<Result<Record<string, unknown>>> {
     const off = this.#hiringOff();
     if (off !== undefined) return off;
     const terms = this.#mandates.get(input.mandateId);
     if (terms === undefined) return fail("unknown_mandate", "No mandate with this id; create one with create_mandate.");
+    // Design 12 (WC-2): the mode of THIS hire. Absent: the configured mode. Named: an explicit choice for this one hire,
+    // accepted only when it is the configured mode or one `modeChoice` allows now; anything else is refused here, before
+    // anything is resolved or committed — never replaced by another mode.
+    const chosen = await this.#hireMode(input.mode);
+    if (!chosen.ok) return this.#guard(chosen);
+    const mode = chosen.value;
+    const workerExecutor = mode === WORKER_EXECUTOR_MODE;
     // Delegated mode (DH-1): checked before anything is resolved or committed.
     let delegated: DelegatedOption | undefined;
     if (input.delegated !== undefined) {
@@ -566,6 +786,9 @@ export class RequesterCore {
       if (!terms.providers.every((provider) => API_ID.test(provider.id))) return fail("bad_delegation", "A provider id of this mandate cannot be offered to a sub-worker (ids must start with a letter, at most 32 characters).");
       delegated = { maxChildren: option.maxChildren, childNames: [...option.childNames] };
     }
+    // Worker-executor mode (requirement WN-4): no sub-hire exists in this mode, so the delegated option is refused
+    // before anything is resolved, committed or written; the hire is never run in another mode instead.
+    if (delegated !== undefined && workerExecutor) return fail("hire_not_allowed", "Sub-workers (the delegated option) are not available in worker-executor mode. Hire without the delegated option, or choose another mode explicitly (poc setup --mode …). Nothing was committed, started or spent.");
     if (typeof input.name !== "string" || !/^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,8}$/.test(input.name)) return fail("bad_worker", "worker.name must be an ENS name such as research.subetha-agents.eth.");
     const instruction = typeof input.task === "string" ? plainText(input.task).trim() : "";
     if (instruction.length === 0 || instruction.length > 500) return fail("bad_task", "task is the job in words, 1 to 500 characters.");
@@ -574,6 +797,17 @@ export class RequesterCore {
     if (seam === undefined) return fail("ens_worker_not_available", "Hiring a worker by ENS name needs an ENS RPC (poc setup --ens-rpc-url, or ENS_RPC_URL). Nothing was committed, started or spent.");
     const room = this.#roomFor(terms);
     if (room !== undefined) return room;
+    // Worker-executor mode (design 12, WC-2): the witness must offer the mode to this requester now; otherwise
+    // `mode_unavailable` with the modes it does offer, before the name is resolved or anything is committed.
+    if (workerExecutor && this.#deps.modeAvailability !== undefined) {
+      let available: { readonly ok: true } | { readonly ok: false; readonly detail: string };
+      try {
+        available = await this.#deps.modeAvailability.check();
+      } catch {
+        available = { ok: false, detail: "Whether the witness offers worker-executor mode could not be read." };
+      }
+      if (!available.ok) return this.#guard(fail("mode_unavailable", `${available.detail} Nothing was committed, contacted or spent, and nothing is run in another mode.`));
+    }
 
     let resolved: Awaited<ReturnType<EnsHireSeam["resolve"]>>;
     try {
@@ -614,6 +848,7 @@ export class RequesterCore {
       const dir = privateDir(path.join(this.#deps.baseDir, id));
       // No worker runs here: `workDir` is never created for an ENS hire.
       dirs = { home: privateDir(path.join(dir, "requester-home")), handoffDir: privateDir(path.join(dir, "handoff")), workDir: path.join(dir, "worker-home"), reportFile: path.join(dir, "report.html") };
+      this.#recordMode(dirs.home, mode);
       writePrivateJson(path.join(dirs.home, "mandate.json"), parsed.value);
       appendLedger(path.join(dirs.home, "ledger.jsonl"), { type: "mandate_created", taskId: id }, this.#now);
     } catch {
@@ -719,13 +954,18 @@ export class RequesterCore {
       this.#tasks.set(name, task);
       const verdictMissing = hire?.result !== undefined && !existsSync(path.join(dirs.home, "task-verdict.json"));
       if (unfinishedHire(dirs.home) || hire === undefined || verdictMissing) {
-        // Only the owner of the data directory gets here, so a per-home lock is left by a process that is gone:
-        // reported, never removed automatically (DS-5); the task waits for the operator.
+        // The per-home locks, each judged by the lock module (requester-crash-recovery 3.3). A lock whose owner is
+        // confirmed dead is ELIGIBLE: nothing is taken over here; the task is queued, and the takeover happens when
+        // the resumed hire acquires that lock. Any other lock that is held — a live owner (holding the data
+        // directory does not exclude a requester command run directly on a home), an owner that cannot be confirmed
+        // gone, a lock file of an older build — is reported, never removed or taken over (DS-5), and the task waits
+        // for the operator.
         const locks = homeLocksOf(dirs.home);
-        if (locks.length > 0) {
+        if (locks.eligible.length > 0 || locks.blocking.length > 0) task.lockReport = locks;
+        if (locks.blocking.length > 0) {
           task.state = "failed";
           task.failure = "stale_lock";
-          task.staleLocks = locks;
+          task.staleLocks = locks.blocking.map((entry) => entry.lock);
           continue;
         }
         if (seam === undefined) {
@@ -753,9 +993,18 @@ export class RequesterCore {
     return queued;
   }
 
-  /** Stale per-home locks found at the last `resumeTasks`, by task (DS-5). */
+  /** The per-home locks that kept a task from being resumed at the last `resumeTasks`, by task (DS-5). */
   staleLocks(): { readonly taskId: string; readonly locks: readonly string[] }[] {
     return [...this.#tasks.values()].filter((task) => task.staleLocks !== undefined).map((task) => ({ taskId: task.id, locks: task.staleLocks! }));
+  }
+
+  /**
+   * The start report (requester-crash-recovery 3.7): for every unfinished task whose homes hold a lock that is not
+   * free, the locks that are eligible for a takeover (a forecast: nothing was taken over by looking) and the ones
+   * that keep the task from being resumed.
+   */
+  lockReport(): { readonly taskId: string; readonly eligible: readonly HomeLock[]; readonly blocking: readonly HomeLock[] }[] {
+    return [...this.#tasks.values()].filter((task) => task.lockReport !== undefined).map((task) => ({ taskId: task.id, eligible: task.lockReport!.eligible, blocking: task.lockReport!.blocking }));
   }
 
   /** The delegated part of an ENS task's view: its children (from R's own records). */
@@ -991,7 +1240,8 @@ export class RequesterCore {
           return { type: "ended", why: event.why };
         }),
         ...(task.failure === undefined ? {} : { failure: task.failure }),
-        ...(task.staleLocks === undefined ? {} : { staleLocks: task.staleLocks, staleLockNote: "A requester process that is gone left these lock files. Make sure no requester runs on this data directory, remove them by hand, and restart: the task then resumes from its records." }),
+        ...this.#modeNoteOf(task),
+        ...(task.staleLocks === undefined ? {} : { staleLocks: task.staleLocks, staleLockNote: "These locks are held and their owners could not be confirmed gone (a requester that is still running, an owner whose identity could not be checked, or a lock file of an older version), so nothing was taken over and the task was not resumed. Make sure no requester runs on this data directory, remove them by hand, and restart: the task then resumes from its records." }),
         ...(task.state === "done" || task.state === "failed" ? { next: "Call get_result." } : { next: "Wait again with waitSeconds." }),
       },
     });
@@ -1027,7 +1277,7 @@ export class RequesterCore {
     }
     const spent = {
       consumedAtomic: consumed,
-      consumed: `${units6(consumed)} test USDC`,
+      consumed: `${units6(consumed)} ${inboundSymbol(task.mandate.inbound)}`,
       totalMaxAtomic: task.mandate.totalMax,
       perCallMaxAtomic: task.mandate.perCallMaxTotal,
       reservedCalls: calls,

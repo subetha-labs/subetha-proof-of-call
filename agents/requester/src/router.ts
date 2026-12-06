@@ -4,7 +4,9 @@ import { pathToFileURL } from "node:url";
 
 import { privateKeyToAccount } from "viem/accounts";
 
-import { createPrivateRouterClient, createX402Payer, envelopeBytesOf, type InboundOfferView, type PrivateQuoteView } from "../../../packages/router-client/src/index.js";
+import { ZUSDC_PIN, type InboundPin } from "../../../packages/protocol/src/index.js";
+import { createPrivateRouterClient, createX402Payer, envelopeBytesOf, privateBindingOf, type InboundOfferView, type PrivateQuoteView } from "../../../packages/router-client/src/index.js";
+import { checkInboundPin, plainDataSnapshot } from "./policy.js";
 
 /**
  * The requester's view of the SubEtha Router (pre-existing work). Only the requester talks to the Router API.
@@ -41,12 +43,23 @@ export type StatusResult = { readonly found: true; readonly projection: unknown 
 
 export interface RouterPort {
   privateQuote(input: { profileId: string; requestId: string; intentB64: string }): Promise<QuoteResult>;
-  privatePurchase(input: { quote: PrivateQuote; requestId: string; credential: string }): Promise<PurchaseResult>;
+  /**
+   * `executeTimeoutMs` (worker-executor design 2, optional; ms): how long this one purchase request may take before
+   * the client gives up and answers `unknown` (possibly paid, never repeated). Absent: the client's own default
+   * (180,000). A port that does not know the member ignores it.
+   */
+  privatePurchase(input: { quote: PrivateQuote; requestId: string; credential: string; executeTimeoutMs?: number }): Promise<PurchaseResult>;
   privateAttest(input: { paymentId: string; ownerKey: string; bundleB64: string }): Promise<AttestResult>;
   privateRecord(input: { paymentId: string; ownerKey: string }): Promise<RecordResult>;
   status(paymentId: string, ownerKey: string): Promise<StatusResult>;
-  /** Signs the inbound x402 payment for the approved offer with the requester's funding key. Never called for the worker. */
-  signInbound(offer: unknown): Promise<string>;
+  /**
+   * Signs the inbound x402 payment for the approved offer with the requester's funding key. Never called for the worker.
+   *
+   * `context` (optional, a second argument a port may ignore): passed by the planner for a call paid in zUSDC only —
+   * the quote the offer belongs to, so that a port holding the zUSDC pin can apply every row of it itself, with its
+   * own clock, before it reads the key. A USDC call is signed with the offer alone, exactly as before.
+   */
+  signInbound(offer: unknown, context?: { readonly quote: PrivateQuote }): Promise<string>;
   /**
    * EIP-191 `personal_sign` with the same funding key (witness design 7.3), key read at signing time only. Only ever
    * called with a text R built from its own records (the execution request). Optional: absent on doubles that do not
@@ -61,6 +74,58 @@ export type RouterFromEnv = { readonly ok: true; readonly router: RouterPort } |
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Equal as JSON values: same type, same members (key order irrelevant), same elements in order. Never throws. */
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((entry, index) => sameJsonValue(entry, right[index]));
+  }
+  if (!isRecord(left) || !isRecord(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameJsonValue(left[key], right[key]));
+}
+
+/**
+ * The quote-binding check of the Router client, kept by the PORT for purchases that go through its second (timed)
+ * client. The client that issued a quote remembers a snapshot of everything the quote binds and the request id, and
+ * refuses a purchase whose quote changed since (`quote_binding_changed`) or that names another request id
+ * (`request_id_changed`); the second client issued nothing and would check neither. So the port takes the same
+ * snapshot (`privateBindingOf`, the client's own function) of every quote it hands out and applies the same two
+ * refusals, with the client's own outcome and reasons, BEFORE a timed purchase is sent. A quote the port has no
+ * snapshot of — never issued by it, or issued more than 1,024 quotes ago (the oldest snapshot goes first) — is
+ * refused on the timed path with the client's `quote_not_issued_by_client`: what cannot be checked is not bought.
+ * (The ordinary path is the client's own, unchanged.)
+ */
+function quoteBindings(): { note(quote: PrivateQuote, requestId: string): void; refusal(quote: PrivateQuote, requestId: string): PurchaseResult | undefined } {
+  const issued = new Map<string, { readonly binding: string | undefined; readonly requestId: string }>();
+  const bindingOf = (quote: PrivateQuote): string | undefined => {
+    try {
+      return privateBindingOf(quote as unknown as PrivateQuoteView);
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    note(quote, requestId) {
+      if (!isRecord(quote) || typeof quote.quoteId !== "string") return;
+      issued.delete(quote.quoteId);
+      if (issued.size >= 1024) issued.delete(issued.keys().next().value as string);
+      issued.set(quote.quoteId, { binding: bindingOf(quote), requestId });
+    },
+    refusal(quote, requestId) {
+      const snapshot = isRecord(quote) && typeof quote.quoteId === "string" ? issued.get(quote.quoteId) : undefined;
+      // No snapshot — a quote this port never issued, or one whose snapshot was dropped — cannot be checked, so it
+      // is not bought on the timed path (the timed client would accept it unchecked). The client's own answer for a
+      // quote it did not issue.
+      if (snapshot === undefined) return { outcome: "resource_mismatch", reason: "quote_not_issued_by_client" };
+      // A snapshot that could not be taken, or a quote that can no longer be read, is a changed quote.
+      if (snapshot.binding === undefined || bindingOf(quote) !== snapshot.binding) return { outcome: "resource_mismatch", reason: "quote_binding_changed" };
+      if (requestId !== snapshot.requestId) return { outcome: "resource_mismatch", reason: "request_id_changed" };
+      return undefined;
+    },
+  };
 }
 
 /**
@@ -137,19 +202,45 @@ export function routerFromAccess(
   access: { readonly baseUrl: string; readonly principalId: string; readonly token: string },
   readKey: () => string | undefined,
   /**
-   * The inbound terms R trusts independently of the quote (the toolkit: the witness Router recipient trusted at
-   * setup, Base Sepolia, test USDC). When given, an offer that pays anyone else, on another network or in another
-   * asset is refused before the key is read.
+   * The inbound terms R trusts independently of the quote: ONE pin, for one asset (requester-executor design 14.3).
+   * When given, an offer that does not satisfy it is refused before the key is read, and an offer in the other asset
+   * is never signed — there is no fallback between assets.
+   *  - `usdc` (the toolkit: the witness Router recipient trusted at setup, Base Sepolia, test USDC): an offer that
+   *    pays anyone else, on another network or in another asset is refused. The form `{ payTo, network, asset }` this
+   *    argument had before the pin was discriminated is read as that pin, unchanged.
+   *  - `zusdc` (`ZUSDC_PIN`): there is no pinned recipient, so the signer needs the QUOTE the offer belongs to
+   *    (`context.quote`, whose `source.offer` must be the offer given) and applies every row of `checkInboundPin` to
+   *    it with `now()` — the lifetime bound of the authorization is therefore checked at the signer too, on the
+   *    signer's own clock. Without the quote nothing is signed.
    */
-  expectInbound?: { readonly payTo: string; readonly network: string; readonly asset: string },
+  expectInbound?: InboundPin | { readonly payTo: string; readonly network: string; readonly asset: string },
+  /** The signer's clock (ms since epoch) for the zUSDC lifetime bound. */
+  now: () => number = Date.now,
 ): RouterPort {
-  const client = createPrivateRouterClient({ baseUrl: access.baseUrl, principalId: access.principalId, token: access.token, allowUnissuedQuotes: true });
+  // Both forms of a pin carry `assetAddress`; the earlier triple does not (its `asset` is the token address).
+  const pin: InboundPin | undefined = expectInbound === undefined ? undefined : "assetAddress" in expectInbound ? expectInbound : { asset: "usdc", network: expectInbound.network, assetAddress: expectInbound.asset, payTo: expectInbound.payTo };
+  const clientOptions = { baseUrl: access.baseUrl, principalId: access.principalId, token: access.token, allowUnissuedQuotes: true };
+  const client = createPrivateRouterClient(clientOptions);
+  // A purchase with its own timeout (`executeTimeoutMs`) goes through a second client instance with the same access
+  // and that timeout, made on first use. Without the member: `client`, with its default, exactly as before.
+  const bindings = quoteBindings();
+  let timed: { readonly executeTimeoutMs: number; readonly client: ReturnType<typeof createPrivateRouterClient> } | undefined;
+  const purchaseClient = (executeTimeoutMs: number | undefined): ReturnType<typeof createPrivateRouterClient> => {
+    if (executeTimeoutMs === undefined) return client;
+    if (timed === undefined || timed.executeTimeoutMs !== executeTimeoutMs) timed = { executeTimeoutMs, client: createPrivateRouterClient({ ...clientOptions, executeTimeoutMs }) };
+    return timed.client;
+  };
   return {
     async privateQuote(input) {
-      return (await client.privateQuote(input)) as QuoteResult;
+      const result = (await client.privateQuote(input)) as QuoteResult;
+      if (result.ok) bindings.note(result.quote, input.requestId);
+      return result;
     },
     async privatePurchase(input) {
-      return (await client.privatePurchase({ quote: input.quote as unknown as PrivateQuoteView, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
+      // The timed path only: the issuing client's own check, made here (the ordinary path has it in `client`).
+      const refused = input.executeTimeoutMs === undefined ? undefined : bindings.refusal(input.quote, input.requestId);
+      if (refused !== undefined) return refused;
+      return (await purchaseClient(input.executeTimeoutMs).privatePurchase({ quote: input.quote as unknown as PrivateQuoteView, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
     },
     async privateAttest(input) {
       return (await client.privateAttest(input)) as AttestResult;
@@ -160,13 +251,41 @@ export function routerFromAccess(
     async status(paymentId, ownerKey) {
       return fetchStatus(access, paymentId, ownerKey);
     },
-    async signInbound(offer) {
+    async signInbound(offerIn, context) {
+      // ONE plain-data copy of the offer, taken first, on every branch (`plainDataSnapshot`: own data properties only;
+      // an accessor, another prototype or a non-enumerable term refuses the offer). Everything below — the pin, the
+      // token's classification, the chain id and the credential — reads that copy and nothing else: the object the
+      // caller passed is not read again, so no term can answer one value to a check and another to the signature.
+      // For an ordinary plain offer the copy holds the same values, and what is signed is what always was.
+      let offer: unknown = plainDataSnapshot(offerIn);
       if (!isRecord(offer) || typeof offer["network"] !== "string") throw new Error("the offer has no network");
-      if (expectInbound !== undefined) {
-        const same = (a: unknown, b: string): boolean => typeof a === "string" && a.toLowerCase() === b.toLowerCase();
-        if (!same(offer["payTo"], expectInbound.payTo) || offer["network"] !== expectInbound.network || !same(offer["asset"], expectInbound.asset)) {
+      const same = (a: unknown, b: string): boolean => typeof a === "string" && a.toLowerCase() === b.toLowerCase();
+      if (pin !== undefined && pin.asset === "usdc") {
+        if (!same(offer["payTo"], pin.payTo) || offer["network"] !== pin.network || !same(offer["asset"], pin.assetAddress)) {
           throw new Error("the offer does not pay the trusted Router recipient in the expected asset");
         }
+      }
+      // The zUSDC token is signed for under the zUSDC pin and under nothing else. A pin of the USDC form (the
+      // discriminated one, or the earlier triple, which is read as it) that names the zUSDC token is not a USDC pin
+      // and signs nothing; and an offer in the zUSDC token is not signed by a port that holds a USDC pin or no pin
+      // at all — such a port has no rail, nonce, validity, lifetime or cap to hold it to. Both before the key is read.
+      if (pin !== undefined && pin.asset === "usdc" && same(pin.assetAddress, ZUSDC_PIN.assetAddress)) throw new Error("a pin of the USDC form cannot name the zUSDC token; nothing is signed under it");
+      if ((pin === undefined || pin.asset !== "zusdc") && same(offer["asset"], ZUSDC_PIN.assetAddress)) throw new Error("a zUSDC offer is signed only under the zUSDC pin, with the quote it belongs to");
+      if (pin !== undefined && pin.asset === "zusdc") {
+        // No pinned recipient: every row of the pin is checked on the quote this offer belongs to, here, now, before
+        // the key is read. What is checked and what is signed are ONE plain-data copy: the quote and the offer given
+        // are each copied as plain JSON data (`plainDataSnapshot`: own data properties only — an accessor, another
+        // prototype or a member that is only inherited refuses or drops out), the offer's copy must equal the offer
+        // inside the quote's copy, the pin is applied to the quote's copy, and the offer INSIDE THAT COPY is what the
+        // signer signs. Nothing is read again from the objects the caller passed. Without the quote, or for another
+        // offer, nothing is signed.
+        const quote = plainDataSnapshot(context?.quote);
+        const given = offer;
+        if (!isRecord(quote) || !isRecord(quote["source"]) || !isRecord(given) || !sameJsonValue(quote["source"]["offer"], given)) throw new Error("a zUSDC offer is signed only with the quote it belongs to");
+        const pinned = checkInboundPin(pin, quote as unknown as PrivateQuote, now());
+        if (!pinned.ok) throw new Error(`the offer does not satisfy the zUSDC pin (${pinned.reason})`);
+        offer = quote["source"]["offer"];
+        if (!isRecord(offer) || typeof offer["network"] !== "string") throw new Error("the offer has no network");
       }
       const key = readKey();
       if (key === undefined || !/^0x[0-9a-fA-F]{64}$/.test(key)) throw new Error("the funding key is not available");
@@ -215,16 +334,32 @@ export async function routerFromEnv(env: Readonly<Record<string, string | undefi
   if (typeof createRouterClient !== "function" || typeof createX402Payer !== "function" || typeof envelopeBytesOf !== "function") {
     return { ok: false, reason: "the Router checkout does not export the expected functions" };
   }
-  const client = (createRouterClient as (options: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>>)({ baseUrl, principalId, token, allowUnissuedQuotes: true });
+  type CheckoutClient = Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const makeClient = createRouterClient as (options: unknown) => CheckoutClient;
+  const clientOptions = { baseUrl, principalId, token, allowUnissuedQuotes: true };
+  const client = makeClient(clientOptions);
+  // As in `routerFromAccess`: a purchase with its own timeout goes through a second client instance, made on first use.
+  const bindings = quoteBindings();
+  let timed: { readonly executeTimeoutMs: number; readonly client: CheckoutClient } | undefined;
+  const purchaseClient = (executeTimeoutMs: number | undefined): CheckoutClient => {
+    if (executeTimeoutMs === undefined) return client;
+    if (timed === undefined || timed.executeTimeoutMs !== executeTimeoutMs) timed = { executeTimeoutMs, client: makeClient({ ...clientOptions, executeTimeoutMs }) };
+    return timed.client;
+  };
 
   return {
     ok: true,
     router: {
       async privateQuote(input) {
-        return (await client["privateQuote"]!(input)) as QuoteResult;
+        const result = (await client["privateQuote"]!(input)) as QuoteResult;
+        if (isRecord(result) && result.ok) bindings.note(result.quote, input.requestId);
+        return result;
       },
       async privatePurchase(input) {
-        return (await client["privatePurchase"]!({ quote: input.quote, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
+        // The timed path only, as in `routerFromAccess`.
+        const refused = input.executeTimeoutMs === undefined ? undefined : bindings.refusal(input.quote, input.requestId);
+        if (refused !== undefined) return refused;
+        return (await purchaseClient(input.executeTimeoutMs)["privatePurchase"]!({ quote: input.quote, requestId: input.requestId, approval: { approved: true, quoteId: input.quote.quoteId }, credential: input.credential })) as PurchaseResult;
       },
       async privateAttest(input) {
         return (await client["privateAttest"]!(input)) as AttestResult;

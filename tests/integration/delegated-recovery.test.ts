@@ -3,9 +3,11 @@
  * opens the journal and the records from disk: no second purchase, no second reservation, no second child (same
  * child task id).
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { startDaemon as startLockOwner, type Daemon as LockOwner } from "../runtime/owner-lock-daemon.js";
 
 import { childHomeOf, readHireSeqs, readTreeEvents, TreeCorruptError, treeFile, type BudgetTree } from "../../agents/requester/src/budget-tree.js";
 import { readLedger } from "../../agents/requester/src/ledger.js";
@@ -29,7 +31,10 @@ beforeEach(async () => {
   child.script = [{ seq: 1, apiId: "eth-price" }, "done"];
   child.claims = [{ text: "ETH is 3120.55 USDC", callNumber: 1, quote: "3120.55" }];
 });
+/** Real separate processes that hold a lock through the real lock module; killed after each test (and by their own deadline). */
+const lockOwners: LockOwner[] = [];
 afterEach(async () => {
+  for (const owner of lockOwners.splice(0)) await owner.kill();
   await d.world.cleanup();
 });
 
@@ -257,14 +262,54 @@ describe("acceptance test 4: crash and restart", () => {
     await expect(restart()).rejects.toBeInstanceOf(TreeCorruptError);
   });
 
-  it("a lock left in the child's home by a dead process stops R for the tree; the child is not ended", async () => {
+  it("a lock FILE of an older build in the child's home stops R for the tree, as before; the child is not ended and the file is left as it is", async () => {
     await crashedRun(crashAfter("bind"));
     const home = childHomeOf(d.world.home, childTaskId);
-    const { mkdirSync } = await import("node:fs");
     mkdirSync(home, { recursive: true });
-    writeFileSync(path.join(home, "hire.lock"), "");
+    const lock = path.join(home, "hire.lock");
+    rmSync(lock, { recursive: true, force: true });
+    writeFileSync(lock, "");
+    const before = statSync(lock);
+    await expect(restart()).rejects.toMatchObject({ code: "child_hire_lock_held" });
     await expect(restart()).rejects.toBeInstanceOf(TreeCorruptError);
     expect(types()).toEqual(["tree_root", "child_bound"]);
+    const after = statSync(lock);
+    expect({ file: after.isFile(), ino: after.ino, mtimeMs: after.mtimeMs, size: after.size }).toEqual({ file: true, ino: before.ino, mtimeMs: before.mtimeMs, size: 0 });
+  });
+
+  it("a hire lock held in the child's home by a LIVE process stops R for the tree, as before; the child is not ended and the owner's entry stays", async () => {
+    await crashedRun(crashAfter("bind"));
+    const home = childHomeOf(d.world.home, childTaskId);
+    mkdirSync(home, { recursive: true });
+    const lock = path.join(home, "hire.lock");
+    const owner = startLockOwner();
+    lockOwners.push(owner);
+    await owner.ready();
+    expect((await owner.acquire(lock)).status).toBe("held");
+    const entry = readdirSync(lock);
+    await expect(restart()).rejects.toMatchObject({ code: "child_hire_lock_held" });
+    expect(types()).toEqual(["tree_root", "child_bound"]);
+    expect(readdirSync(lock)).toEqual(entry);
+  });
+
+  it("a hire lock left in the child's home by a process that was KILLED is taken over: R resumes the same child, with one purchase", async () => {
+    await crashedRun(crashAfter("bind"));
+    const home = childHomeOf(d.world.home, childTaskId);
+    mkdirSync(home, { recursive: true });
+    const lock = path.join(home, "hire.lock");
+    const owner = startLockOwner();
+    lockOwners.push(owner);
+    await owner.ready();
+    expect((await owner.acquire(lock)).status).toBe("held");
+    await owner.kill();
+    expect(readdirSync(lock)).toEqual([expect.stringMatching(new RegExp(`^owner\\.${owner.pid}\\.`))]);
+    const { result } = await restart();
+    expect(result.ok && result.ended).toBe("done");
+    expect(types()).toEqual(["tree_root", "child_bound", "tree_reserved", "child_ended"]);
+    expect(events()[1]).toMatchObject({ node: { taskId: childTaskId } });
+    expect(d.world.router.counts.purchase).toBe(1);
+    expect(child.calls.filter((tool) => tool === "accept_task")).toHaveLength(1);
+    expect(readdirSync(lock)).toEqual(["free"]);
   });
 
   it("a child's answer that cites a sub-child is not authenticated (a child may not hire)", async () => {

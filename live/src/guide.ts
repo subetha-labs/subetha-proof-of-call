@@ -4,7 +4,7 @@
  * limit the service does not have.
  */
 import { FEE_NOTE, formatUnits6, RELAYER_NOTE } from "../../agents/requester/src/report.js";
-import { NON_CLAIMS } from "../../packages/protocol/src/index.js";
+import { BODY_PRIVACY_STATE, bodyPrivacySentence, NON_CLAIMS } from "../../packages/protocol/src/index.js";
 import { rateLimitsOf, type LiveConfig } from "./config.js";
 import { SEPOLIA_RPC_CHECK } from "./hire-directory.js";
 import { paidRunTakes } from "./model.js";
@@ -221,9 +221,10 @@ because the response body and the proof bundle are not published. A requester ru
 itself, and "poc audit" re-checks them from its own files.
 
 What /hire does not say: SubEtha's executor sees the request and response in plaintext; the Verifier sees the full
-GET request (with its payment header) but not the response body; SubEtha operates the requester, the witness and
-the demonstration worker here; the ENS signature says only that the key the name resolved to when hired accepted
-this task and signed this answer (not who the signer is, who owns the name, or that the answer is right). Every
+GET request (with its payment header); SubEtha operates the requester, the witness and the demonstration worker
+here; the ENS signature says only that the key the name resolved to when hired accepted this task and signed this
+answer (not who the signer is, who owns the name, or that the answer is right).
+${bodyPrivacySentence(BODY_PRIVACY_STATE)} (On /hire SubEtha's executor sees the response anyway.) Every
 /api/hire/<id> answer carries "disclosures" and "nonClaims".
 
 `;

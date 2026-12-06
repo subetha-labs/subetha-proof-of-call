@@ -32,6 +32,15 @@ const hire: HireBinding = {
 };
 const SECRET = "3".repeat(64);
 
+/** A fresh throwaway signer whose EIP-55 spelling has an uppercase letter (so its lowercase spelling is invalid). */
+function mixedCaseSigner(): ReturnType<typeof signerFromPrivateKey> {
+  for (let i = 0; i < 64; i++) {
+    const signer = signerFromPrivateKey(generatePrivateKey());
+    if (signer.address !== signer.address.toLowerCase()) return signer;
+  }
+  throw new Error("no key with a mixed-case checksum address in 64 tries");
+}
+
 describe("acceptance (7.1, K-2, K-3, AT-7)", () => {
   it("W signs the protocol text; R verifies it against the resolved address", async () => {
     const signed = await signAcceptance(worker, { hire, task, taskSecret: SECRET }, own, NOW);
@@ -70,7 +79,19 @@ describe("acceptance (7.1, K-2, K-3, AT-7)", () => {
     const twin = `${signed.signature.slice(0, 66)}${(n - s).toString(16).padStart(64, "0")}${v}`;
     expect(await verifyAcceptance(hire, task, twin, worker.address, NOW)).toMatchObject({ valid: false, reason: "signature_malformed" });
     expect(await verifyAcceptance(hire, task, signed.signature, worker.address, hire.expiresAtMs)).toMatchObject({ valid: false, reason: "acceptance_expired" });
-    expect(await verifyAcceptance(hire, task, signed.signature, worker.address.toLowerCase(), NOW)).toMatchObject({ valid: false, reason: "expected_address_invalid" });
+  });
+
+  it("an expected address that is not in its EIP-55 spelling is refused, even for the key that signed", async () => {
+    // Not `worker.address.toLowerCase()`: `worker` is random per run, and about one key in 4,000 has a checksum with no
+    // uppercase letter, whose lowercase spelling IS the valid EIP-55 one. A key whose checksum spelling has an
+    // uppercase letter makes the lowercase spelling invalid on every run.
+    const signer = mixedCaseSigner();
+    const lower = signer.address.toLowerCase();
+    expect(lower).not.toBe(signer.address);
+    const signed = await signAcceptance(signer, { hire, task, taskSecret: SECRET }, own, NOW);
+    if (!signed.ok) throw new Error("sign");
+    expect(await verifyAcceptance(hire, task, signed.signature, signer.address, NOW)).toEqual({ valid: true, text: signed.text });
+    expect(await verifyAcceptance(hire, task, signed.signature, lower, NOW)).toMatchObject({ valid: false, reason: "expected_address_invalid" });
   });
 
   // Every line of the 7.1 text changed in turn: R's rebuilt text then differs from what W signed.

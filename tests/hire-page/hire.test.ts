@@ -31,13 +31,13 @@ import { TaskStore } from "../../agents/worker-service/src/store.js";
 import { llmsTxt } from "../../live/src/guide.js";
 import { outputGuard } from "../../live/src/guard.js";
 import { SEPOLIA_RPC_CHECK } from "../../live/src/hire-directory.js";
-import { DEFAULT_INSTRUCTION, HireDesk, hireConfigOf, hireNoscript, OPERATOR_NOTE_LABEL, OUTSIDER_CHECK_SCOPE, signedPaymentOf, signedTextsOf, untrustedText, type HireConfig, type HireDeskDeps, type HireGate, type HireProvider } from "../../live/src/hire.js";
+import { DEFAULT_INSTRUCTION, HIRE_DISCLOSURES, HIRE_EXECUTION_MODE, HireDesk, hireConfigOf, hireNoscript, OPERATOR_NOTE_LABEL, OUTSIDER_CHECK_SCOPE, signedPaymentOf, signedTextsOf, untrustedText, type HireConfig, type HireDeskDeps, type HireGate, type HireProvider } from "../../live/src/hire.js";
 import { initializeBudget } from "../../live/src/limits.js";
 import { createLiveServer } from "../../live/src/server.js";
 import { LiveService } from "../../live/src/service.js";
 import type { EnsSnapshot } from "../../packages/identity/src/ens.js";
 import { signerFromPrivateKey, type IdentitySigner } from "../../packages/identity/src/sign.js";
-import { canonicalFinalOrder, COMMON_OPERATOR_NON_CLAIM, ENS_SIGNATURE_NON_CLAIM, HIRE_RECORD_VERSION, TASK_NON_CLAIMS, WITNESS_NON_CLAIMS } from "../../packages/protocol/src/index.js";
+import { BODY_PRIVACY_STATE, bodyPrivacySentence, canonicalFinalOrder, COMMON_OPERATOR_NON_CLAIM, ENS_SIGNATURE_NON_CLAIM, HIRE_RECORD_VERSION, TASK_NON_CLAIMS, WITNESS_NON_CLAIMS } from "../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import { CANARY, fakeLab, fakeRouter, sessionRecorded, type FakeLab, type FakeRouter } from "../fakes.js";
 import { makeTestCert, TEST_HOSTNAME } from "../identity/tls-fixture.js";
@@ -321,6 +321,9 @@ describe("/hire end to end (doubles behind the sponsored requester)", () => {
     expect(done.contrast.answer.text).toBe(done.hire.answer.text);
     expect(done.contrast.claims.every((claim: { matched: boolean }) => !claim.matched)).toBe(true);
     expect(done.disclosures.executorSeesPlaintext).toContain("plaintext");
+    // Requirement C-3: the hire names its execution mode, and the mode disclosure travels with it.
+    expect(done.executionMode).toEqual(HIRE_EXECUTION_MODE);
+    expect(done.disclosures.mode).toBe(HIRE_DISCLOSURES.mode);
     expect(done.nonClaims.length).toBeGreaterThan(3);
     // /hire: every call through the witness, an ENS worker, and SubEtha runs the requester too.
     expect(done.nonClaims).toEqual([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS, ENS_SIGNATURE_NON_CLAIM, COMMON_OPERATOR_NON_CLAIM]);
@@ -340,7 +343,8 @@ describe("/hire end to end (doubles behind the sponsored requester)", () => {
     const html = await page.text();
     expect(html).toContain("Sponsored requester; team test funds.");
     expect(html).toContain("SubEtha's executor sees the request and the response in plaintext.");
-    expect(html).toContain("The Verifier sees the request, not the response body.");
+    expect(html).toContain("The Verifier sees the request.");
+    expect(html).toContain(bodyPrivacySentence(BODY_PRIVACY_STATE));
     expect(html).toContain("What the ENS signature says.");
     expect(html).toContain(`<code>${worker.signer.address}</code>`);
     // The no-JavaScript view shows the contrast's answer too.
@@ -378,8 +382,10 @@ describe("/hire end to end (doubles behind the sponsored requester)", () => {
     };
     const filesUnder = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)])).sort();
     const filesBefore = filesUnder(home);
-    // The record files a finished plain hire leaves in its home (beside the call directory).
-    expect(readdirSync(home).sort()).toEqual(["calls", "hire-input.json", "hire.json", "ledger.jsonl", "mandate.json", "task-verdict.json", "worker-answer.json"]);
+    // The record files a finished plain hire leaves in its home (beside the call directory), and its two lock
+    // directories: they stay for good (specs/requester-crash-recovery.md 3.1), given back — each holds the free baton.
+    expect(readdirSync(home).sort()).toEqual(["calls", "hire-input.json", "hire.json", "hire.lock", "ledger.jsonl", "mandate.json", "plan.lock", "task-verdict.json", "worker-answer.json"]);
+    for (const lock of ["hire.lock", "plan.lock"]) expect(readdirSync(path.join(home, lock))).toEqual(["free"]);
     expect(await served()).toMatchObject(VERIFIED);
     const callDir = callDirFor(home, 1);
     // The ledger and the stored task verdict stay as they are; only the call's own records change.

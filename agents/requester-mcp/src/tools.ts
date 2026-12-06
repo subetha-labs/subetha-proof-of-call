@@ -12,9 +12,16 @@ import type { OpenResult } from "./budget.js";
 import { registerResolveWorker } from "./ens-tools.js";
 import { RequesterCore, WORKER_KINDS, type Result } from "./core.js";
 
-/** What the operator is told when the data directory cannot be owned. A lock is never removed for them. */
+/**
+ * What the operator is told when the data directory cannot be owned. A lock is never removed for them.
+ *
+ * A live owner and a lock file of an older build (`old_format`) are told as they always were. A lock whose owner
+ * could not be confirmed gone for another reason is told with the lock module's own line (specification 3.7), which
+ * names the lock, the reason, the recorded pid and the age, and says that nothing was taken over.
+ */
 export function lockMessage(refused: Exclude<OpenResult, { ok: true }>, variable = "REQUESTER_DATA_DIR"): string {
   if (refused.reason !== "data_directory_in_use") return `the data directory (${variable}) cannot be used`;
+  if (refused.row !== undefined && refused.row !== "old_format" && refused.blockLine !== undefined) return `the data directory (${variable}) is locked and was not taken over: ${refused.blockLine}`;
   const owner = refused.ownerPid === undefined ? "its owner is not readable from the lock" : `the lock names process ${refused.ownerPid}, which ${refused.ownerAlive === true ? "is running" : "is not running now"}`;
   return `the data directory (${variable}) has a lock file: ${owner}. If a requester server is running on it, use that one or stop it. If none is running, remove the lock file by hand and start again: ${refused.lockFile}`;
 }
@@ -180,15 +187,16 @@ export function toolkitServerFor(core: ToolkitCore, version: string, ens: { read
     {
       title: "Hire a worker by ENS name under a mandate",
       description:
-        "Hire a worker found by its ENS name (Sepolia) and give it a task under a mandate. worker is always an object: {\"kind\": \"ens\", \"name\": \"research.subetha-agents.eth\"} (look the name up first with resolve_worker). The name is resolved again for this hire and its endpoint pinned; the worker must sign its acceptance with the resolved address before anything is paid. The worker decides which of the allowed APIs to ask for; the requester checks each request against the mandate, pays the Router with its own key, has the call's TLS session run on SubEtha's witness, verifies the proof itself and gives the worker the verified response. Returns a taskId at once; follow it with task_status and get_result.",
+        "Hire a worker found by its ENS name (Sepolia) and give it a task under a mandate. worker is always an object: {\"kind\": \"ens\", \"name\": \"research.subetha-agents.eth\"} (look the name up first with resolve_worker). The name is resolved again for this hire and its endpoint pinned; the worker must sign its acceptance with the resolved address before anything is paid. The worker decides which of the allowed APIs to ask for; the requester checks each request against the mandate, pays the Router with its own key, and has each paid call's TLS session and proof run in the hire's execution mode: requester-executor (on this requester's machine), witness-executor (on SubEtha's executor) or worker-executor (on the hired worker's own host). The mode is the one chosen at poc setup; mode names another one for this hire only, and is accepted only when this configuration may use it now — otherwise the hire is refused before anything is resolved, committed or paid, and it is never run in a mode you did not choose. The requester verifies each proof itself before the worker gets the result. Returns a taskId at once; follow it with task_status and get_result.",
       inputSchema: {
         mandateId: z.string().max(80).describe("From create_mandate."),
         task: z.string().min(1).max(500).describe("The job in words. It must be answerable from the allowed APIs."),
         worker: ENS_WORKER.describe("The worker to hire: {\"kind\": \"ens\", \"name\": \"<ENS name>\"}."),
         delegated: DELEGATED_INPUT,
+        mode: z.enum(["requester-executor", "witness-executor", "worker-executor"]).optional().describe("Optional: the execution mode of this hire, named explicitly. Absent: the mode chosen at poc setup."),
       },
     },
-    async (input) => textOf(await core.hireEns({ mandateId: input.mandateId, task: input.task, name: input.worker.name, ...(input.delegated === undefined ? {} : { delegated: { maxChildren: input.delegated.maxChildren, childNames: input.delegated.childNames } }) })),
+    async (input) => textOf(await core.hireEns({ mandateId: input.mandateId, task: input.task, name: input.worker.name, ...(input.delegated === undefined ? {} : { delegated: { maxChildren: input.delegated.maxChildren, childNames: input.delegated.childNames } }), ...(input.mode === undefined ? {} : { mode: input.mode }) })),
   );
   registerCommonOf(server, core);
   return server;

@@ -6,7 +6,11 @@
  * funding key. `forbiddenEnvNames` lists environment names that look like one of those; the service refuses to start
  * while any is set, so a misconfigured unit cannot hand the worker a spending capability by accident.
  */
-import { isAgentEndpoint, isEnsName, MAX_TASK_CALLS } from "../../../packages/protocol/src/witness.js";
+import path from "node:path";
+
+import { isAgentEndpoint, isEnsName, isWitnessOrigin, MAX_TASK_CALLS } from "../../../packages/protocol/src/witness.js";
+import type { ExecutorConfig } from "./executor.js";
+import { unboundedLocalAllowed } from "./storage-check.js";
 
 /**
  * `claude-cli` is deliberately not offered: the hosted service must bound output tokens per turn, which only the API
@@ -31,6 +35,12 @@ export interface WorkerServiceConfig {
   readonly host: string;
   readonly port: number;
   readonly limits: WorkerLimits;
+  /**
+   * Worker-executor mode (specs/worker-executor-design.md 7.1): present when `WORKER_EXECUTOR=1`, or when
+   * `WORKER_EXECUTION_DIR` is set with the switch off (the hard switch: the startup of 7.4 still reconciles what an
+   * earlier run left). Absent otherwise — the configuration of the two existing modes is unchanged.
+   */
+  readonly executor?: ExecutorConfig;
 }
 
 export interface WorkerLimits {
@@ -122,9 +132,13 @@ export function workerConfigFromEnv(env: Readonly<Record<string, string | undefi
   const childWaitRaw = env["WORKER_CHILD_WAIT_MS"];
   const childWaitMs = childWaitRaw === undefined || childWaitRaw.trim() === "" ? undefined : int(childWaitRaw, 0, 1000, 4 * 60 * 60_000);
   if (childWaitRaw !== undefined && childWaitRaw.trim() !== "" && childWaitMs === undefined) return { ok: false, reason: "WORKER_CHILD_WAIT_MS must be 1000..14400000" };
+  const host = get("WORKER_HOST") || "127.0.0.1";
+  const executor = executorConfigFromEnv(env, dataDir, host);
+  if (executor !== undefined && !executor.ok) return executor;
   return {
     ok: true,
     config: {
+      ...(executor === undefined ? {} : { executor: executor.config }),
       dataDir,
       signerKeyFile,
       ...(expectedAddress === "" ? {} : { expectedAddress }),
@@ -133,10 +147,68 @@ export function workerConfigFromEnv(env: Readonly<Record<string, string | undefi
       brain,
       ...(model === "" ? {} : { model }),
       maxTokens,
-      host: get("WORKER_HOST") || "127.0.0.1",
+      host,
       port,
       limits: { maxOpenTasks, supplyTimeoutMs, taskWallMs, maxAcceptsPerHour, maxAcceptsPerDay, ...(childWaitMs === undefined ? {} : { childWaitMs }) },
     },
+  };
+}
+
+/**
+ * The worker-executor variables (specs/worker-executor-tasks.md 4A): `WORKER_EXECUTOR` (`0` default, or `1`),
+ * `WORKER_EXECUTOR_PAUSE_FILE` (optional), `WORKER_WITNESS_ORIGINS` (comma-separated origins), `SUBETHA_ZKTLS_DELIVERY_BIN`,
+ * `SUBETHA_ZKTLS_SRS_DAT`, `WORKER_DELIVERY_SHA256` (64 lowercase hex: the pin every v2 acceptance commits to),
+ * `WORKER_RUN_DIR` (apart from both data directories), `WORKER_EXECUTION_DIR` (dedicated to the execution store: not
+ * the data directory, not containing it, not under its `tasks/`), `WORKER_EXECUTOR_STORAGE` (`capped` default, or `unbounded-local`, which is refused unless the
+ * listener and every witness origin are loopback).
+ *
+ * `undefined` when the switch is off and no execution directory is configured. With the switch off and an execution
+ * directory set (the hard switch of design 7.5), the run root is still required, so that startup can reconcile what an
+ * earlier run left; the other values are then optional. The forbidden-variable refusal above runs first, whatever these
+ * say. Error messages name the variable, never its value.
+ */
+function executorConfigFromEnv(env: Readonly<Record<string, string | undefined>>, dataDir: string, host: string): { readonly ok: true; readonly config: ExecutorConfig } | { readonly ok: false; readonly reason: string } | undefined {
+  const get = (name: string): string => (env[name] ?? "").trim();
+  const switchValue = get("WORKER_EXECUTOR");
+  if (switchValue !== "" && switchValue !== "0" && switchValue !== "1") return { ok: false, reason: "WORKER_EXECUTOR must be 0 or 1" };
+  const on = switchValue === "1";
+  const executionDir = get("WORKER_EXECUTION_DIR");
+  if (!on && executionDir === "") return undefined;
+  if (executionDir === "") return { ok: false, reason: "WORKER_EXECUTION_DIR is required with WORKER_EXECUTOR=1" };
+  const resolvedExec = path.resolve(executionDir);
+  const resolvedData = path.resolve(dataDir);
+  const inside = (child: string, parent: string): boolean => child === parent || child.startsWith(`${parent}${path.sep}`);
+  // Dedicated to the execution store: it holds none of the task store's files (not the data directory, not one that
+  // contains it, nothing under its `tasks/`). A directory of its own under the data directory is allowed.
+  if (inside(resolvedData, resolvedExec) || inside(resolvedExec, path.join(resolvedData, "tasks"))) return { ok: false, reason: "WORKER_EXECUTION_DIR must be a directory of its own, apart from the task store of WORKER_DATA_DIR" };
+  const runDir = get("WORKER_RUN_DIR");
+  if (runDir === "") return { ok: false, reason: "WORKER_RUN_DIR is required with WORKER_EXECUTION_DIR" };
+  const resolvedRun = path.resolve(runDir);
+  if (inside(resolvedRun, resolvedExec) || inside(resolvedExec, resolvedRun) || inside(resolvedRun, resolvedData) || inside(resolvedData, resolvedRun)) return { ok: false, reason: "WORKER_RUN_DIR must be apart from WORKER_EXECUTION_DIR and WORKER_DATA_DIR" };
+  const storage = get("WORKER_EXECUTOR_STORAGE") || "capped";
+  if (storage !== "capped" && storage !== "unbounded-local") return { ok: false, reason: "WORKER_EXECUTOR_STORAGE must be capped or unbounded-local" };
+  const origins = get("WORKER_WITNESS_ORIGINS")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter((origin) => origin !== "");
+  if (!origins.every((origin) => isWitnessOrigin(origin))) return { ok: false, reason: "WORKER_WITNESS_ORIGINS must list witness origins (https, or http on loopback)" };
+  const deliveryBin = get("SUBETHA_ZKTLS_DELIVERY_BIN");
+  const srsDat = get("SUBETHA_ZKTLS_SRS_DAT");
+  const deliverySha256 = get("WORKER_DELIVERY_SHA256");
+  if (deliverySha256 !== "" && !/^[0-9a-f]{64}$/.test(deliverySha256)) return { ok: false, reason: "WORKER_DELIVERY_SHA256 must be 64 lowercase hex" };
+  if (on) {
+    if (origins.length === 0) return { ok: false, reason: "WORKER_WITNESS_ORIGINS is required with WORKER_EXECUTOR=1" };
+    if (deliveryBin === "") return { ok: false, reason: "SUBETHA_ZKTLS_DELIVERY_BIN is required with WORKER_EXECUTOR=1" };
+    if (srsDat === "") return { ok: false, reason: "SUBETHA_ZKTLS_SRS_DAT is required with WORKER_EXECUTOR=1" };
+    if (deliverySha256 === "") return { ok: false, reason: "WORKER_DELIVERY_SHA256 is required with WORKER_EXECUTOR=1" };
+  }
+  if (storage === "unbounded-local" && !unboundedLocalAllowed(host, origins)) {
+    return { ok: false, reason: "WORKER_EXECUTOR_STORAGE=unbounded-local needs a loopback WORKER_HOST and loopback WORKER_WITNESS_ORIGINS" };
+  }
+  const pauseFile = get("WORKER_EXECUTOR_PAUSE_FILE");
+  return {
+    ok: true,
+    config: { on, ...(pauseFile === "" ? {} : { pauseFile }), witnessOrigins: origins, deliveryBin, srsDat, deliverySha256, runDir, executionDir, storage },
   };
 }
 

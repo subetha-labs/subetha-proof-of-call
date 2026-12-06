@@ -11,15 +11,35 @@
  * Every call after `accept_task` must carry the task secret (only its sha256 is stored). The service holds no Router
  * token, payment credential or funding key: its only capabilities are its identity key and, for a model brain, the
  * model credential the SDK finds in the environment.
+ *
+ * Task creation is public: `accept_task` answers `task_conflict` for a task id already taken (v1 and worker-executor
+ * acceptances alike) — an explicit property of the protocol — so the service does not claim task-existence privacy
+ * against a caller who can create tasks.
+ *
+ * Worker-executor mode (specs/worker-executor-design.md 3.5, 3.6; only with an executor, `deps.executor`):
+ * - `accept_task` with the `executor` member takes `AcceptTaskInputV2` and signs the v2 acceptance — only while the
+ *   executor is enabled (`WORKER_EXECUTOR=1`, no pause file, startup made it ready); otherwise `mode_unavailable`. The
+ *   accepted v2 body (with its targets) is persisted as the task, and is PROJECTED TO v1 (`taskBodyV1Of`) before the
+ *   brain is constructed or run: the brain, its prompts and every v1 code path see ids and descriptions only.
+ * - `reserve_execution`, `execute_call`, `execution_state` go to the executor; the task store's view of the task is
+ *   built only for a request whose envelope authenticated.
+ * - `supply_result` of such a task is v2 (`responseSha256`, no text); the brain gets THIS WORKER's own copy of the
+ *   response text only when its raw body's digest equals the one R supplied. The final answer is v2.
+ * During a worker-executor call the service holds, per call, one single-use payment header — in the run directory
+ * only (the runner's), never in the task store, a log or the model's input.
  */
 import { timingSafeEqual } from "node:crypto";
 
 import {
+  answerSha256,
   callOutcomeOf,
   canonicalJson,
+  claimsSha256,
+  MAX_ACCEPTANCE_AHEAD_MS,
   MAX_ANSWER_CHARS,
   MAX_CLAIMS,
   MAX_NEXT_ACTION_RETRY_MS,
+  MAX_SEQ,
   parseAcceptTaskInput,
   sha256Hex,
   suppliedEntryOf,
@@ -32,12 +52,25 @@ import {
   type TaskBody,
   type WorkerResult,
 } from "../../../packages/protocol/src/witness.js";
+import {
+  acceptanceSha256V2,
+  acceptanceTextV2,
+  answerTextV2,
+  parseAcceptTaskInputV2,
+  parseSupplyResultInputV2,
+  suppliedRowsSha256V2,
+  taskBodyV1Of,
+  type ExecutionStateOutput,
+  type ReserveExecutionOutput,
+  type TaskBodyV2,
+} from "../../../packages/protocol/src/execution-grant.js";
 import type { AnswerClaim } from "../../../packages/protocol/src/types.js";
 import { signAcceptance, signAnswer, type IdentitySigner } from "../../../packages/identity/src/sign.js";
 import { runBrainWithPort, type Brain } from "../../worker/src/agent.js";
 import { MEMORY_ONLY_LABEL } from "../../worker/src/brains.js";
 import type { WorkerLimits } from "./config.js";
-import { WORKER_TASK_VERSION, type StoredSupply, type StoredTask, type TaskStore } from "./store.js";
+import { TASK_PRESENT_UNAUTHENTICATED, type StoredTaskView, type TaskLookup, type WorkerExecutor } from "./executor.js";
+import { WORKER_TASK_VERSION, type StoredSupply, type StoredSupplyV2, type StoredTask, type TaskStore } from "./store.js";
 import { parseDelegatedSupplyInput, type DelegatedNextAction, type DelegatedTerms } from "../../../packages/protocol/src/delegated.js";
 import { signDelegatedAnswer } from "../../../packages/identity/src/delegated-sign.js";
 import type { HireOutcome, HireRequest } from "../../worker/src/agent.js";
@@ -79,14 +112,72 @@ export interface WorkerServiceDeps {
    * the restart rule (`start`) recovers every task from what the store holds.
    */
   readonly onFatal?: () => void;
+  /** Worker-executor mode: the executor (its `startup()` already run). Absent: the service is exactly the v1 service. */
+  readonly executor?: WorkerExecutor;
 }
 
 export const WORKER_UNAVAILABLE = "worker_unavailable";
+/** `accept_task`'s refusal of a worker-executor hire this worker does not take now (WW-1; design 3.6, 7.5). */
+export const MODE_UNAVAILABLE = "mode_unavailable";
 
 function pendingRequest(task: StoredTask): StoredTask["requests"][number] | undefined {
   const supplied = new Set(task.supplied.map((entry) => entry.seq));
   return task.requests.find((request) => !supplied.has(request.seq));
 }
+
+/** Whether the task is a worker-executor hire (its acceptance is v2 and its `task` the v2 body). */
+function isExecutorTask(task: StoredTask): task is StoredTask & { readonly task: TaskBodyV2; readonly executor: NonNullable<StoredTask["executor"]> } {
+  return task.executor !== undefined;
+}
+
+/** What the brain and every v1 code path see: the v1 body — for a worker-executor hire, ids and descriptions only. */
+function v1BodyOf(task: StoredTask): TaskBody {
+  return isExecutorTask(task) ? taskBodyV1Of(task.task) : (task.task as TaskBody);
+}
+
+const TASK_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+/** Compared against when no task exists, so that a missing task costs the same comparison as a wrong secret. */
+const NO_TASK_SECRET_SHA256 = sha256Hex("subetha-worker-service: no task");
+
+/** The complete bounded envelope of the three executor tools: a task id, a 64-hex secret, a seq from 1 to `MAX_SEQ`. */
+function fullEnvelopeOf(raw: unknown): boolean {
+  if (taskIdOf(raw) === undefined) return false;
+  const record = raw as Record<string, unknown>;
+  const secret = record["taskSecret"];
+  const seq = record["seq"];
+  return typeof secret === "string" && /^[0-9a-f]{64}$/.test(secret) && typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 1 && seq <= MAX_SEQ;
+}
+
+function taskIdOf(raw: unknown): string | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const taskId = (raw as Record<string, unknown>)["taskId"];
+  return typeof taskId === "string" && TASK_ID_PATTERN.test(taskId) ? taskId : undefined;
+}
+
+/**
+ * The executor's view of a stored task (tasks 4A `StoredTaskView`). `live`: accepted, not ended (no result, not
+ * closing), before its deadline — so a task under the restart rule, whose request is re-published until R supplies it,
+ * is still live and its call can still be made and verified for R. The current request is the brain's published,
+ * unsupplied call request (never a delegated hire row).
+ */
+export function taskViewOf(task: StoredTask, nowMs: number): StoredTaskView {
+  const pending = pendingRequest(task);
+  const live = task.result === undefined && task.closing === undefined && nowMs < task.deadlineAtMs;
+  return {
+    taskId: task.taskId,
+    taskSecretSha256: task.secretSha256,
+    deadlineAtMs: task.deadlineAtMs,
+    live,
+    requester: task.hire.requester,
+    ...(isExecutorTask(task)
+      ? { executor: { witnessOrigin: task.executor.witnessOrigin, acceptanceSha256: acceptanceSha256V2(task.acceptance.text), task: task.task, deliverySha256: task.executor.deliverySha256 } }
+      : {}),
+    ...(pending !== undefined && pending.hire === undefined && pending.apiId !== undefined ? { currentRequest: { seq: pending.seq, apiId: pending.apiId } } : {}),
+  };
+}
+
+/** A worker-executor tool's answer at the service: the executor's output, or the existing tools' error codes. */
+export type ExecutorToolAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
 
 function cleanText(value: unknown, max: number): string {
   const text = typeof value === "string" ? value : "";
@@ -119,7 +210,7 @@ export class WorkerService {
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   /** Waiters for the one outstanding request of each task. */
-  private readonly waiters = new Map<string, { readonly seq: number; readonly resolve: (supply: StoredSupply | StoredChildSupply | undefined) => void; readonly timer: NodeJS.Timeout }>();
+  private readonly waiters = new Map<string, { readonly seq: number; readonly resolve: (supply: StoredSupply | StoredChildSupply | StoredSupplyV2 | undefined) => void; readonly timer: NodeJS.Timeout }>();
   /** Tasks whose brain has not stopped yet (they hold an open-task unit even after their result is signed). */
   private readonly running = new Set<string>();
   private readonly controllers = new Map<string, AbortController>();
@@ -206,6 +297,18 @@ export class WorkerService {
     return this.failed;
   }
 
+  /** The worker-executor executor, when this service has one (the MCP layer serves the three tools only then). */
+  get executor(): WorkerExecutor | undefined {
+    return this.deps.executor;
+  }
+
+  /** The executor's view of a stored task, now (tasks 4A `StoredTaskView`); undefined for an unknown task. */
+  taskView(taskId: string): StoredTaskView | undefined {
+    if (!TASK_ID_PATTERN.test(taskId)) return undefined;
+    const task = this.deps.store.get(taskId);
+    return task === undefined ? undefined : taskViewOf(task, this.now());
+  }
+
   /**
    * The bounded wait for one supply. A hire seq (delegated mode) waits longer: the child runs inside it (DH-10), so
    * the parent's supply wait covers the child's acceptance window, wall time and R's supply margin.
@@ -240,7 +343,9 @@ export class WorkerService {
     if (this.failed) return undefined;
     if (typeof taskId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(taskId)) return undefined;
     const task = this.deps.store.get(taskId);
-    if (task === undefined || !secretMatches(secret, task.secretSha256)) return undefined;
+    // A missing task makes the same comparison as a wrong secret (against a dummy digest); every answer is unchanged.
+    const matched = secretMatches(secret, task?.secretSha256 ?? NO_TASK_SECRET_SHA256);
+    if (task === undefined || !matched) return undefined;
     return task;
   }
 
@@ -253,6 +358,9 @@ export class WorkerService {
 
   private async acceptOne(raw: unknown): Promise<AcceptTaskOutput> {
     if (this.failed) return { accepted: false, reason: WORKER_UNAVAILABLE };
+    // Worker-executor mode: only an input with an `executor` member, and only on a service with an executor. Without
+    // one, the member is refused by the v1 parser exactly as before (an unknown key).
+    if (this.deps.executor !== undefined && typeof raw === "object" && raw !== null && !Array.isArray(raw) && Object.hasOwn(raw, "executor")) return this.acceptExecutor(raw, this.deps.executor);
     // Delegated mode (DH-2): only an input with a `delegated` member takes the delegated parser; the 7.1 text is
     // built from `{hire, task, taskSecret}` exactly as on the default path.
     let terms: DelegatedTerms | undefined;
@@ -305,6 +413,131 @@ export class WorkerService {
     return { accepted: true, signer: signed.signer, signature: signed.signature };
   }
 
+  /**
+   * `accept_task` in worker-executor mode (design 3.5, 3.6): `AcceptTaskInputV2`, strictly. An identical repeat returns
+   * the stored acceptance (nothing new is signed); a different input for the task id is `task_conflict`. A new
+   * acceptance only while the executor is enabled (switch on, ready, no pause file) — otherwise `mode_unavailable` —
+   * for a witness origin on this worker's allow-list, under the 7.1 sign conditions and the same open-task and accept
+   * caps as every hire. The text signed is `acceptanceTextV2` with this worker's configured binary pin; the v2 body is
+   * persisted with the task.
+   */
+  private async acceptExecutor(raw: unknown, executor: WorkerExecutor): Promise<AcceptTaskOutput> {
+    const parsed = parseAcceptTaskInputV2(raw);
+    if (!parsed.ok) return { accepted: false, reason: parsed.reason };
+    const { hire, task, taskSecret } = parsed.value;
+    const witnessOrigin = parsed.value.executor.witnessOrigin;
+    const existing = this.deps.store.get(task.taskId);
+    if (existing !== undefined) {
+      const same =
+        existing.executor !== undefined &&
+        canonicalJson({ hire: existing.hire, task: existing.task, witnessOrigin: existing.executor.witnessOrigin }) === canonicalJson({ hire, task, witnessOrigin }) &&
+        secretMatches(taskSecret, existing.secretSha256);
+      return same ? { accepted: true, signer: existing.acceptance.signer, signature: existing.acceptance.signature } : { accepted: false, reason: "task_conflict" };
+    }
+    if (this.stopped) return { accepted: false, reason: "worker_stopping" };
+    if (!executor.enabled()) return { accepted: false, reason: MODE_UNAVAILABLE };
+    if (!executor.config.witnessOrigins.includes(witnessOrigin)) return { accepted: false, reason: "witness_not_allowed" };
+    const nowMs = this.now();
+    // The 7.1 sign conditions, as `acceptanceSignable` applies them to a v1 input.
+    if (hire.endpoint !== this.deps.own.endpoint) return { accepted: false, reason: "endpoint_not_mine" };
+    if (!this.deps.own.ensNames.includes(hire.ensName)) return { accepted: false, reason: "ens_name_not_mine" };
+    if (!(hire.expiresAtMs > nowMs) || hire.expiresAtMs - nowMs > MAX_ACCEPTANCE_AHEAD_MS) return { accepted: false, reason: "acceptance_expiry" };
+    const all = this.deps.store.all();
+    const open = all.filter((entry) => entry.result === undefined || this.running.has(entry.taskId)).length;
+    if (open >= this.deps.limits.maxOpenTasks) return { accepted: false, reason: "too_many_tasks" };
+    const acceptedWithin = (windowMs: number): number => all.filter((entry) => typeof entry.acceptedAtMs === "number" && entry.acceptedAtMs > nowMs - windowMs).length;
+    if (acceptedWithin(60 * 60_000) >= this.deps.limits.maxAcceptsPerHour || acceptedWithin(24 * 60 * 60_000) >= this.deps.limits.maxAcceptsPerDay) {
+      this.log("worker: accept refused by the global accept cap");
+      return { accepted: false, reason: "accept_rate_limited" };
+    }
+    const deliverySha256 = executor.config.deliverySha256;
+    const text = acceptanceTextV2(hire, task, { deliverySha256, witnessOrigin });
+    const signature = await this.deps.signer.signText(text);
+    const stored: StoredTask = {
+      version: WORKER_TASK_VERSION,
+      taskId: task.taskId,
+      hire,
+      task,
+      secretSha256: sha256Hex(taskSecret),
+      acceptance: { text, signer: this.deps.signer.address, signature },
+      acceptedAtMs: nowMs,
+      deadlineAtMs: hire.expiresAtMs + this.deps.limits.taskWallMs,
+      brain: this.deps.brainName,
+      requests: [],
+      supplied: [],
+      executor: { mode: "worker-executor", witnessOrigin, deliverySha256 },
+    };
+    this.put(stored);
+    this.launch(task.taskId);
+    return { accepted: true, signer: this.deps.signer.address, signature };
+  }
+
+  // ---- worker-executor tools (design 3.5): the task store's view, then the executor ----------------------------
+
+  /**
+   * The executor's view of the task named by a tool request — built only AFTER the request's complete bounded envelope
+   * (task id, 64-hex secret, seq) has authenticated against the stored digest. Every request with a valid envelope goes
+   * through the same sequence of operations (one task-store read, one sha256, one `timingSafeEqual` against the task's
+   * digest or a dummy one); the view (transcript traversal, acceptance digest) is built for an authenticated caller
+   * only. Otherwise the executor gets no view and answers through its own authentication (the retained record's digest,
+   * or the unknown-task answer).
+   */
+  private viewFor(raw: unknown): TaskLookup {
+    if (!fullEnvelopeOf(raw)) return undefined;
+    const looked = this.lookUpEnvelope(raw);
+    if (looked.task === undefined) return undefined; // absent: the executor may authenticate against a retained record
+    // Present but not this secret: unauthorized, never a retained-record fallback (the present task's digest rules).
+    // Differs from the absent case only in that the executor compares against its dummy digest instead of a record's.
+    if (!looked.matched) return TASK_PRESENT_UNAUTHENTICATED;
+    return this.viewOfTask(looked.task);
+  }
+
+  /** Builds the executor's view of an AUTHENTICATED task (a seam: tests count its calls). */
+  viewOfTask(task: StoredTask): StoredTaskView {
+    return taskViewOf(task, this.now());
+  }
+
+  private executorAnswer<T>(output: T | { readonly unauthorized: true } | { readonly inputInvalid: true }): ExecutorToolAnswer<T> {
+    if (typeof output === "object" && output !== null && (output as { unauthorized?: unknown }).unauthorized === true) return { ok: false, error: "unauthorized" };
+    if (typeof output === "object" && output !== null && (output as { inputInvalid?: unknown }).inputInvalid === true) return { ok: false, error: "input_invalid" };
+    return { ok: true, value: output as T };
+  }
+
+  /**
+   * The bounded identity envelope (a valid task id and a 64-hex secret) authenticated by the same sequence of
+   * operations for every caller: one task-store read, one sha256, one `timingSafeEqual` (against a dummy digest when the
+   * task is missing). The file read itself takes variable time; nothing here claims constant time.
+   */
+  private authenticatedEnvelope(raw: unknown): StoredTask | undefined {
+    const looked = this.lookUpEnvelope(raw);
+    return looked.matched ? looked.task : undefined;
+  }
+
+  /** The task named by the envelope (if any) and whether the secret is ITS secret; one read and one comparison. */
+  private lookUpEnvelope(raw: unknown): { readonly task: StoredTask | undefined; readonly matched: boolean } {
+    const taskId = taskIdOf(raw);
+    const secret = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>)["taskSecret"] : undefined;
+    if (taskId === undefined || typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) return { task: undefined, matched: false };
+    const task = this.deps.store.get(taskId);
+    const matched = secretMatches(secret, task?.secretSha256 ?? NO_TASK_SECRET_SHA256);
+    return { task, matched: matched && task !== undefined };
+  }
+
+  reserveExecution(raw: unknown): ExecutorToolAnswer<ReserveExecutionOutput> {
+    if (this.failed || this.deps.executor === undefined) return { ok: false, error: WORKER_UNAVAILABLE };
+    return this.executorAnswer(this.deps.executor.reserve(raw, this.viewFor(raw)));
+  }
+
+  async executeCall(raw: unknown): Promise<ExecutorToolAnswer<ExecutionStateOutput>> {
+    if (this.failed || this.deps.executor === undefined) return { ok: false, error: WORKER_UNAVAILABLE };
+    return this.executorAnswer(await this.deps.executor.execute(raw, this.viewFor(raw)));
+  }
+
+  executionState(raw: unknown): ExecutorToolAnswer<ExecutionStateOutput> {
+    if (this.failed || this.deps.executor === undefined) return { ok: false, error: WORKER_UNAVAILABLE };
+    return this.executorAnswer(this.deps.executor.state(raw, this.viewFor(raw)));
+  }
+
   nextAction(taskId: unknown, secret: unknown): ToolAnswer<NextAction | DelegatedNextAction> {
     if (this.failed) return { ok: false, error: WORKER_UNAVAILABLE };
     const task = this.authorized(taskId, secret);
@@ -318,6 +551,15 @@ export class WorkerService {
 
   async supplyResult(raw: unknown): Promise<ToolAnswer<{ readonly ok: true; readonly seq: number }>> {
     if (this.failed) return { ok: false, error: WORKER_UNAVAILABLE };
+    // On a service with an executor the bounded identity envelope (task id, secret) is authenticated FIRST, by the same
+    // sequence of operations for every caller; an unauthenticated supply is `unauthorized` at once. Only then is the
+    // parser chosen: v2 (and only v2) for a worker-executor task, the existing parsers otherwise. Without an executor
+    // nothing changes.
+    if (this.deps.executor !== undefined) {
+      const authenticated = this.authenticatedEnvelope(raw);
+      if (authenticated === undefined) return { ok: false, error: "unauthorized" };
+      if (authenticated.executor !== undefined) return this.supplyResultV2(raw);
+    }
     // Equals `parseSupplyResultInput` for every witness outcome; adds `child_result` (delegated mode, DH-8).
     const parsed = parseDelegatedSupplyInput(raw);
     if (!parsed.ok) return { ok: false, error: parsed.reason };
@@ -349,6 +591,60 @@ export class WorkerService {
     return { ok: true, value: { ok: true, seq: input.seq } };
   }
 
+  /**
+   * `supply_result` v2 (design 3.5, WR-5): outcome, call number and the digest of the response R decrypted — no text.
+   * The same idempotency and ordering rules as v1.
+   */
+  private async supplyResultV2(raw: unknown): Promise<ToolAnswer<{ readonly ok: true; readonly seq: number }>> {
+    const parsed = parseSupplyResultInputV2(raw);
+    if (!parsed.ok) return { ok: false, error: parsed.reason };
+    const input = parsed.value;
+    const task = this.authorized(input.taskId, input.taskSecret);
+    if (task === undefined || !isExecutorTask(task)) return { ok: false, error: "unauthorized" };
+    const supply: StoredSupplyV2 = {
+      taskId: input.taskId,
+      seq: input.seq,
+      outcome: input.outcome,
+      ...(input.callNumber === undefined ? {} : { callNumber: input.callNumber }),
+      ...(input.responseSha256 === undefined ? {} : { responseSha256: input.responseSha256 }),
+    };
+    const previous = task.supplied.find((entry) => entry.seq === input.seq);
+    if (previous !== undefined) return canonicalJson(previous) === canonicalJson(supply) ? { ok: true, value: { ok: true, seq: input.seq } } : { ok: false, error: "supply_conflict" };
+    const pending = pendingRequest(task);
+    if (pending === undefined || pending.seq !== input.seq) return { ok: false, error: "seq_unknown" };
+    if (task.result !== undefined || task.closing !== undefined) return { ok: false, error: "task_closed" };
+    this.put({ ...task, supplied: [...task.supplied, supply] });
+    if (task.restarted === true) {
+      const timer = this.recoveryTimers.get(task.taskId);
+      if (timer !== undefined) clearTimeout(timer);
+      this.recoveryTimers.delete(task.taskId);
+      this.deps.executor?.takeResponse(task.taskId, input.seq);
+      await this.finish(task.taskId, { answer: this.fixed(RESTART_ANSWER), claims: [] });
+    } else {
+      const waiter = this.waiters.get(task.taskId);
+      if (waiter !== undefined && waiter.seq === input.seq) {
+        clearTimeout(waiter.timer);
+        this.waiters.delete(task.taskId);
+        waiter.resolve(supply);
+      }
+    }
+    return { ok: true, value: { ok: true, seq: input.seq } };
+  }
+
+  /**
+   * The `CallPort` outcome of a v2 supply: `verified` gives the brain THIS WORKER's own copy of the response text, and
+   * only when the digest of its raw body equals the one R supplied (R decrypted and verified exactly those bytes);
+   * otherwise the brain gets a refusal and no text. The held response is dropped in every case.
+   */
+  private outcomeV2(taskId: string, apiId: string, supply: StoredSupplyV2): CallOutcome {
+    const held = this.deps.executor?.takeResponse(taskId, supply.seq);
+    const callNumber = supply.callNumber === undefined ? {} : { callNumber: supply.callNumber };
+    if (supply.outcome !== "verified") return { ok: false, reason: supply.outcome, ...callNumber };
+    if (held === undefined) return { ok: false, reason: "response_unavailable", ...callNumber };
+    if (supply.callNumber === undefined || supply.responseSha256 === undefined || held.sha256 !== supply.responseSha256) return { ok: false, reason: "response_mismatch", ...callNumber };
+    return { ok: true, callNumber: supply.callNumber, apiId, responseText: held.text };
+  }
+
   getResult(taskId: unknown, secret: unknown): ToolAnswer<WorkerResult | { readonly kind: "waiting"; readonly retryAfterMs: number }> {
     if (this.failed) return { ok: false, error: WORKER_UNAVAILABLE };
     const task = this.authorized(taskId, secret);
@@ -367,9 +663,11 @@ export class WorkerService {
   private callApi(taskId: string, apiId: string): Promise<CallOutcome> {
     const task = this.deps.store.get(taskId);
     if (task === undefined || task.result !== undefined || task.closing !== undefined || this.stopped) return Promise.resolve({ ok: false, reason: "task_closed" });
-    if (!task.task.apis.some((api) => api.id === apiId)) return Promise.resolve({ ok: false, reason: "unknown_api_id" });
+    const body = v1BodyOf(task);
+    if (!body.apis.some((api) => api.id === apiId)) return Promise.resolve({ ok: false, reason: "unknown_api_id" });
     // The worker's own bound; the requester enforces its own (maxCalls + 4), whatever the worker does.
-    if (task.requests.length >= task.task.maxCalls + 4) return Promise.resolve({ ok: false, reason: "worker_request_limit" });
+    if (task.requests.length >= body.maxCalls + 4) return Promise.resolve({ ok: false, reason: "worker_request_limit" });
+    const executorTask = isExecutorTask(task);
     if (pendingRequest(task) !== undefined || this.waiters.has(taskId)) return Promise.resolve({ ok: false, reason: "call_in_progress" });
     const seq = task.requests.length + 1;
     // Published (fsync) before next_action can return it.
@@ -378,6 +676,8 @@ export class WorkerService {
     return new Promise<CallOutcome>((resolve) => {
       const timer = setTimeout(() => {
         this.waiters.delete(taskId);
+        // A worker-executor call's response held in memory is dropped at the supply timeout.
+        if (executorTask) this.deps.executor?.takeResponse(taskId, seq);
         // No later supply can enter the transcript: the task closes and its result is signed without this seq.
         this.guarded(() => {
           const current = this.deps.store.get(taskId);
@@ -391,10 +691,17 @@ export class WorkerService {
         timer,
         resolve: (supply) => {
           if (supply === undefined) {
+            if (executorTask) this.deps.executor?.takeResponse(taskId, seq);
             resolve({ ok: false, reason: "supply_timeout" });
             return;
           }
-          resolve(isChildSupply(supply) ? { ok: false, reason: "supply_kind_mismatch" } : callOutcomeOf({ ...supply, taskSecret: "" }, apiId));
+          if (executorTask) {
+            // Only `supplyResultV2` resolves a worker-executor task's waiter.
+            resolve(this.outcomeV2(taskId, apiId, supply as StoredSupplyV2));
+            return;
+          }
+          const v1 = supply as StoredSupply | StoredChildSupply;
+          resolve(isChildSupply(v1) ? { ok: false, reason: "supply_kind_mismatch" } : callOutcomeOf({ ...v1, taskSecret: "" }, apiId));
         },
       });
     });
@@ -417,11 +724,13 @@ export class WorkerService {
       throw error;
     }
     if (task === undefined || task.result !== undefined || task.closing !== undefined || this.stopped) return Promise.resolve({ ok: false, reason: "task_closed" });
-    if (task.requests.length >= task.task.maxCalls + 4) return Promise.resolve({ ok: false, reason: "worker_request_limit" });
+    const body = v1BodyOf(task);
+    if (task.requests.length >= body.maxCalls + 4) return Promise.resolve({ ok: false, reason: "worker_request_limit" });
     if (pendingRequest(task) !== undefined || this.waiters.has(taskId)) return Promise.resolve({ ok: false, reason: "call_in_progress" });
     const seq = task.requests.length + 1;
     const nowMs = this.now();
-    const built = hireActionFor(task.delegated, task.task.apis.map((api) => api.id), task.requests, task.supplied, request, seq, nowMs);
+    // A worker-executor task has no delegated terms (its accept parser refuses them): `hireActionFor` refuses here.
+    const built = hireActionFor(task.delegated, body.apis.map((api) => api.id), task.requests, task.supplied as readonly (StoredSupply | StoredChildSupply)[], request, seq, nowMs);
     if (!built.ok) return Promise.resolve({ ok: false, reason: built.reason });
     const row: StoredRequest = { seq, atMs: nowMs, hire: built.action };
     const waitMs = this.supplyWaitMsOf(row);
@@ -439,7 +748,7 @@ export class WorkerService {
         resolve({ ok: false, reason: "supply_timeout" });
       }, Math.max(0, Math.min(waitMs, deadlineAtMs - nowMs)));
       timer.unref?.();
-      this.waiters.set(taskId, { seq, timer, resolve: (supply) => resolve(supply === undefined ? { ok: false, reason: "supply_timeout" } : hireOutcomeOf(supply)) });
+      this.waiters.set(taskId, { seq, timer, resolve: (supply) => resolve(supply === undefined ? { ok: false, reason: "supply_timeout" } : hireOutcomeOf(supply as StoredSupply | StoredChildSupply)) });
     });
   }
 
@@ -451,12 +760,14 @@ export class WorkerService {
     const controller = new AbortController();
     this.controllers.set(taskId, controller);
     const port: CallPort = { callApi: (apiId) => this.callApi(taskId, apiId) };
-    const brain = this.deps.brainFor(task.task);
+    // A worker-executor task's v2 body is projected to v1 BEFORE the brain exists: no target reaches the model.
+    const body = v1BodyOf(task);
+    const brain = this.deps.brainFor(body);
     const note = (line: string): void => this.log(`worker task ${sha256Hex(taskId).slice(0, 12)}: ${cleanText(line, 300).replace(/\n/g, " ")}`);
     // Delegated mode: the brain gets a hire port only when the terms let this task hire (a child task never does).
     const terms = task.delegated;
     const delegation = canHire(terms) ? { childNames: terms.childNames, maxChildren: terms.maxChildren, budget: terms.budget, port: { hireWorker: (request: HireRequest) => this.hireWorker(taskId, request) } } : undefined;
-    const brainRun = runBrainWithPort(brain, task.task, port, note, controller.signal, delegation);
+    const brainRun = runBrainWithPort(brain, body, port, note, controller.signal, delegation);
     // The open-task unit is held until the brain itself has stopped, not only until the result is signed.
     void brainRun.finally(() => {
       this.running.delete(taskId);
@@ -525,13 +836,21 @@ export class WorkerService {
       return Promise.reject(error);
     }
     const pending = pendingRequest(closed);
+    // Worker-executor mode: the task is closed, so its held responses are dropped and an unconsumed reservation of it
+    // released (design 7.1, task end). Its executions are not touched: they run to their end and stay retrievable.
+    const executorTask = isExecutorTask(closed);
+    if (executorTask) this.deps.executor?.taskEnded(taskId);
     // Delegated mode (DH-9): the delegated supplied/claims digests (equal to the witness ones without child rows).
     const delegated = closed.delegated !== undefined;
-    const entries: SuppliedEntry[] = delegated ? [] : closed.supplied.map((entry) => suppliedEntryOf({ ...(entry as StoredSupply), taskSecret: "" }));
+    const entries: SuppliedEntry[] = delegated || executorTask ? [] : closed.supplied.map((entry) => suppliedEntryOf({ ...(entry as StoredSupply), taskSecret: "" }));
     const sign = (body: { readonly taskId: string; readonly answer: string; readonly claims: readonly AnswerClaim[] }) =>
-      delegated ? signDelegatedAnswer(this.deps.signer, closed.acceptance.text, body, delegatedEntriesOf(closed.supplied)) : signAnswer(this.deps.signer, closed.acceptance.text, body, entries);
+      executorTask
+        ? this.signAnswerV2(closed, body)
+        : delegated
+          ? signDelegatedAnswer(this.deps.signer, closed.acceptance.text, body, delegatedEntriesOf(closed.supplied as readonly (StoredSupply | StoredChildSupply)[]))
+          : signAnswer(this.deps.signer, closed.acceptance.text, body, entries);
     const run = (async () => {
-      let body = { taskId, ...(delegated ? cleanDelegatedResult(produced, childTaskIdsOf(closed.supplied)) : cleanResult(produced)) };
+      let body = { taskId, ...(delegated ? cleanDelegatedResult(produced, childTaskIdsOf(closed.supplied as readonly (StoredSupply | StoredChildSupply)[])) : cleanResult(produced)) };
       let signed: { readonly signature: string };
       try {
         signed = await sign(body);
@@ -553,5 +872,21 @@ export class WorkerService {
     })().finally(() => this.finishing.delete(taskId));
     this.finishing.set(taskId, run);
     return run;
+  }
+
+  /**
+   * The v2 answer (design 3.5, WR-5): text 7.2 with the v2 first line over the v2 acceptance, the answer, the claims
+   * and the outcome-only supplied rows `[seq, outcome, callNumber|null, responseSha256|null]` — no response text.
+   */
+  private async signAnswerV2(task: StoredTask, body: { readonly taskId: string; readonly answer: string; readonly claims: readonly AnswerClaim[] }): Promise<{ readonly text: string; readonly signature: string }> {
+    const rows = (task.supplied as readonly StoredSupplyV2[]).map((entry) => [entry.seq, entry.outcome, entry.callNumber ?? null, entry.responseSha256 ?? null] as const);
+    const text = answerTextV2({
+      acceptanceSha256: acceptanceSha256V2(task.acceptance.text),
+      taskId: body.taskId,
+      answerSha256: answerSha256(body.answer),
+      claimsSha256: claimsSha256(body.claims),
+      suppliedSha256: suppliedRowsSha256V2(rows),
+    });
+    return { text, signature: await this.deps.signer.signText(text) };
   }
 }

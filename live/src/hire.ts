@@ -36,7 +36,7 @@ import { callDirFor, readExecution, type RequesterTransport } from "../../agents
 import { delegatedAnswerTextFor } from "../../packages/identity/src/delegated-sign.js";
 import { normalizeEnsName } from "../../packages/identity/src/ens.js";
 import { recoverTextSignerSync } from "../../packages/identity/src/sign.js";
-import { AGENT_ANSWER_VERSION, answerTextFor, MANDATE_VERSION, parseMandate, sha256Hex, taskNonClaims, type AllowedApi, type HireRecord, type Mandate } from "../../packages/protocol/src/index.js";
+import { AGENT_ANSWER_VERSION, answerTextFor, BODY_PRIVACY_STATE, bodyPrivacySentence, MANDATE_VERSION, parseMandate, sha256Hex, taskNonClaims, type AllowedApi, type HireRecord, type Mandate } from "../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../packages/runtime/src/lab.js";
 import { ConfigError, EXPLORER_TX, NETWORK, USDC } from "./config.js";
@@ -279,14 +279,25 @@ export const HIRE_DISCLOSURES = Object.freeze({
   workerKind:
     "What runs behind a worker's name (an LLM agent, a script) is the operator's statement. Where SubEtha operates the worker and has declared it, it is shown as worker.operatorNote. The requester cannot check it: it sees the worker's signatures and the calls it paid for and verified itself, not the program behind the endpoint.",
   executorSeesPlaintext: "SubEtha's executor sees the request and the response in plaintext: it runs the TLS client. The requester decrypts its own copy, but that hides nothing from SubEtha.",
-  verifierSees: "The Verifier sees the full GET request, including its payment header, and the status line and receipt header. It does not see the response body through the protocol.",
+  // The body-privacy sentence is the release state's (worker-executor WD-7); amended 2026-12-06 (coordinator decision, D1).
+  verifierSees: `The Verifier sees the full GET request, including its payment header, and the status line and receipt header. ${bodyPrivacySentence(BODY_PRIVACY_STATE)}`,
   trust: "Call verification trusts SubEtha as the witness and, in proxy mode, its provider-facing network path. It is a statement to a requester who trusts SubEtha, not a portable or trustless proof.",
   ensSignature:
     "The ENS signature says only that the key this name resolved to when hired accepted this task and signed this answer. It does not establish who the signer is, who owns the name, who ran the TLS session, or that the answer is correct.",
   answer: "The answer's correctness is not checked. A sentence without a matched quote is not checked at all, and a real value can be quoted inside a false sentence.",
   noRefund: "A paid call can end without a proof bundle (the executor failed, a restart, a deadline). The payment is not refunded and the call is recorded as not verified.",
   plaintextHandling: "Removing the executor's plaintext after each execution is an operational control, not a cryptographic guarantee.",
+  // Requester-executor design 8.4 (requirements C-3, D-4), as amended 2026-12-06: the body-privacy sentence is the
+  // release state's (`bodyPrivacySentence`, worker-executor WD-7), and the toolkit sentence states that no released
+  // toolkit has the mode. Task S updates that toolkit sentence at F2 (design 8.4).
+  mode: `This page's sponsored requester uses witness-executor mode: SubEtha's executor runs the TLS client. The toolkit also has a requester-executor mode, where your own machine runs it; that mode is not yet in a released toolkit or enabled on the public witness. ${bodyPrivacySentence(BODY_PRIVACY_STATE)} On this page that would change nothing: SubEtha is the requester here and operates the demonstration workers, which receive the response.`,
 });
+
+/** The execution mode of every `/hire` hire (requirement C-3): shown with each hire, on the page and in its JSON. */
+export const HIRE_EXECUTION_MODE = Object.freeze({
+  mode: "witness-executor",
+  label: "Execution mode: witness-executor (SubEtha's executor runs the TLS client and sees the request and the response in plaintext)",
+} as const);
 
 /** The `nonClaims` of a `/hire` view: the task list plus the witness, ENS signature and common-operator lines. */
 export const HIRE_NON_CLAIMS: readonly string[] = taskNonClaims({ ensWorker: true, commonOperator: true });
@@ -1363,6 +1374,7 @@ export class HireDesk {
       requester: { id: this.#config.requesterId, label: "Sponsored requester; team test funds", operatedBy: "SubEtha" },
       instruction: meta.delegated !== undefined && this.#config.delegated !== undefined ? this.#config.delegated.instruction : this.#config.instruction,
       ...(delegated === undefined ? {} : { mode: "nested" }),
+      executionMode: HIRE_EXECUTION_MODE,
       hire: main,
       ...(delegated === undefined ? {} : { delegated }),
       contrast,
@@ -2240,6 +2252,7 @@ export function hireNoscript(view: unknown): string {
   const textOf = (record: unknown): string => (isRecord(record) ? escapeHtml(record["text"]) : escapeHtml(record));
   row("Hire", `<code>${escapeHtml(v["id"])}</code> (${escapeHtml(v["state"])})`);
   row("Requester", "Sponsored requester; team test funds (operated by SubEtha)");
+  row("Execution mode", escapeHtml(HIRE_EXECUTION_MODE.label));
   // The server's own decision (`verificationOf`), only read here.
   const verification = isRecord(v["verification"]) ? v["verification"] : undefined;
   if (verification !== undefined) {

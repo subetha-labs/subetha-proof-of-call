@@ -400,6 +400,14 @@ together with its sha256, then moves the record to `bundle_ready`, then removes 
 - Retention: a terminal record's bundle may be evicted after 7 days or when bundles exceed 500 MB (oldest terminal
   first); the record stays as a **tombstone** (state, digests, `bundle: { kept: false, ... }`) for at least 90 days, so the replay
   latch outlives the bundle. Non-terminal records are never evicted. Stated in `GET /v1/witness`.
+  (Amended 2026-12-06 (coordinator decision): the 90 days are a minimum, not a maximum. No maximum is promised in
+  this increment, and the witness evicts no record today: execution records (tombstones included), the Verifier
+  front's session records and the worker-executor grant records are all kept. Grant records hold the payer's and the
+  grantee's addresses. The description's `retention` object is exactly `{ bundleDays: 7, bundleMaxBytes: 524288000,
+  recordDays: 90, recordMinDays: 90, recordsEvicted: false, nonTerminalRecordsEvicted: false }` at every stage of
+  every mode: `bundleDays` and `bundleMaxBytes` are enforced bounds; `recordDays` is kept unchanged for older readers
+  and means the same minimum as `recordMinDays`; `recordsEvicted: false` says no record is deleted. Members are only
+  added, so the 0.1.2 reader, which does not read `retention`, is unaffected.)
 - Rollback keeps the authenticated `GET` reachable (section 12); only admission is removed.
 
 ## 5. Execution state machine

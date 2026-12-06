@@ -1,4 +1,82 @@
-import { callNonClaims, parseProofCheck, VERDICT_VERSION, type Amounts, type LocalChecks, type ProofCheck, type RouterChecks, type TlsMode, type Verdict, type WorkResult } from "../../../packages/protocol/src/index.js";
+import {
+  BODY_PRIVACY_STATE,
+  callNonClaims,
+  parseProofCheck,
+  REQUESTER_EXECUTOR_NON_CLAIMS,
+  VERDICT_VERSION,
+  workerExecutorNonClaims,
+  type Amounts,
+  type BodyPrivacyState,
+  type ExecutionTransportKind,
+  type InboundRecord,
+  type LocalChecks,
+  type ProofCheck,
+  type RouterChecks,
+  type TlsMode,
+  type Verdict,
+  type WorkResult,
+} from "../../../packages/protocol/src/index.js";
+
+// ---------------------------------------------------------------------------------------------------------------
+// The non-claims of a verdict, by transport kind and by the release's body-privacy state (WM-7, WD-7)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * The part of the request-visibility non-claim that does not depend on the body-privacy state: everything up to the
+ * clause about the response body. Requester-executor design 8.2 and worker-executor design 11.2 share it.
+ */
+const REQUEST_VISIBILITY_NON_CLAIM_PREFIX =
+  "that the request stayed private from SubEtha: SubEtha's Verifier sees the full request, including its payment header, and the status line and receipt header, and the request with that header remains on the witness host; ";
+
+/** One frozen list per mode and state, so the same question gets the same array every time. */
+const modeLists = new Map<string, readonly string[]>();
+
+/**
+ * The lines a transport kind's MODE adds to a verdict's non-claims, for a body-privacy state (default: the release's
+ * `BODY_PRIVACY_STATE`) — what `callNonClaims` and `taskNonClaims` take as `modeLines`. `undefined` for `local` and
+ * `witness`, whose lists are fixed in the protocol module.
+ *  - `worker-executor`: the seven lines of worker-executor design 11.2 (`workerExecutorNonClaims`).
+ *  - `requester-executor`: the five lines of requester-executor design 8.2. Demonstrated: that design's own list
+ *    (`REQUESTER_EXECUTOR_NON_CLAIMS`, the very array). Inconclusive and contrary: the same lines with the clause
+ *    about the response body in the first replaced by the state's sentence. That line is not typed here a second
+ *    time: it is the line design 11.2 defines as exactly "the request-visibility non-claim of RE design 8.2 with the
+ *    state's sentence", taken from `workerExecutorNonClaims(state)` by its fixed beginning.
+ * Throws for an unknown state.
+ */
+export function modeNonClaims(kind: ExecutionTransportKind, state: BodyPrivacyState = BODY_PRIVACY_STATE): readonly string[] | undefined {
+  if (kind !== "worker-executor" && kind !== "requester-executor") return undefined;
+  const key = `${kind}|${state}`;
+  const known = modeLists.get(key);
+  if (known !== undefined) return known;
+  // Throws for a state that is not one of the three.
+  const worker = workerExecutorNonClaims(state);
+  let lines: readonly string[];
+  if (kind === "worker-executor") lines = worker;
+  else if (state === "demonstrated") lines = REQUESTER_EXECUTOR_NON_CLAIMS;
+  else {
+    const line = worker.find((candidate) => candidate.startsWith(REQUEST_VISIBILITY_NON_CLAIM_PREFIX));
+    if (line === undefined || !REQUESTER_EXECUTOR_NON_CLAIMS[0]!.startsWith(REQUEST_VISIBILITY_NON_CLAIM_PREFIX)) throw new Error("request-visibility non-claim");
+    lines = Object.freeze([line, ...REQUESTER_EXECUTOR_NON_CLAIMS.slice(1)]);
+  }
+  modeLists.set(key, lines);
+  return lines;
+}
+
+/**
+ * A call verdict's `nonClaims` as this requester writes and checks them: `callNonClaims` with the lines of the kind's
+ * mode for the body-privacy state (default: the release's). For `local` and `witness` it is `callNonClaims` itself.
+ */
+export function verdictNonClaims(kind: ExecutionTransportKind, payment?: Pick<InboundRecord, "asset" | "recipientCheck">, state: BodyPrivacyState = BODY_PRIVACY_STATE): readonly string[] {
+  const lines = modeNonClaims(kind, state);
+  if (lines === undefined) return callNonClaims(kind, payment);
+  if (payment !== undefined && payment.asset === "zusdc") return callNonClaims(kind, payment, lines);
+  const key = `call|${kind}|${state}`;
+  const known = modeLists.get(key);
+  if (known !== undefined) return known;
+  const list = callNonClaims(kind, undefined, lines);
+  modeLists.set(key, list);
+  return list;
+}
 
 /** What the requester expects, from its own records only. */
 export interface Expectation {
@@ -106,8 +184,19 @@ export function decideVerdict(input: {
   readonly decryptedBundleSha256?: string;
   /** A failed bundle-digest binding (witness 6.3, `router_bundle_unbound`), checked before decryption. */
   readonly bindingFailure?: string;
-  /** The transport the call was executed through; `witness` adds the witness lines to `nonClaims`. Default `local`. */
-  readonly transport?: "local" | "witness";
+  /**
+   * The transport the call was executed through: `witness` adds the witness lines to `nonClaims`, `requester-executor`
+   * the lines of that mode (requester-executor design 8.2), `worker-executor` the lines of that mode (worker-executor
+   * design 11.2) — the last two worded for the release's body-privacy state (`verdictNonClaims`). Default `local`.
+   */
+  readonly transport?: ExecutionTransportKind;
+  /**
+   * The payment record of a call paid in zUSDC, exactly as the call's own record (`call.json`) holds it; absent for a
+   * USDC call. The verdict carries it under the same name, and `nonClaims` then end with the zUSDC lines for it
+   * (`verdictNonClaims(transport, inboundPayment)`): the unverified-recipient pair, or the verified form when the
+   * record says `coordinator_verified`. Without it the verdict is the one before this member existed, byte for byte.
+   */
+  readonly inboundPayment?: InboundRecord;
 }): Verdict {
   const { expect, router, decrypt, result } = input;
   const proofCheck: ProofCheck | undefined = input.proofCheck ?? (decrypt?.verifiedBundleBeforeDecrypt === true ? { by: "requester", verifiedBundleBeforeDecrypt: true } : undefined);
@@ -155,6 +244,37 @@ export function decideVerdict(input: {
     },
     amounts: expect.amounts,
     unverifiedReason: reason,
-    nonClaims: callNonClaims(input.transport ?? "local"),
+    nonClaims: verdictNonClaims(input.transport ?? "local", input.inboundPayment),
+    ...(input.inboundPayment === undefined ? {} : { inboundPayment: input.inboundPayment }),
   };
+}
+
+type AttributionResult = NonNullable<Verdict["attribution"]>;
+
+/** The `attribution` member of a call that is not verified: never attributed, and none of its evidence is evaluated. */
+export const NOT_VERIFIED_ATTRIBUTION: AttributionResult = Object.freeze({ attributed: false, grant: false, sessionRecord: false, statement: false, reason: "not_verified" });
+
+/**
+ * Worker-executor design 8.3, 8.4: the verdict of a call of that mode with its second predicate, "worker attributed".
+ * `evidence` is what the caller computed from the saved files. The rules of the predicate are enforced HERE, whatever
+ * was computed:
+ *  - a call that is not verified is never attributed, and its attribution says only that (`NOT_VERIFIED_ATTRIBUTION`);
+ *  - `attributed` is true only when the call is verified and each of the three pieces of evidence is exactly `true`;
+ *  - a verified call that is not attributed carries a reason;
+ *  - `verified` and every other member of the verdict are returned as they are: attribution never changes them.
+ */
+export function withAttribution(verdict: Verdict, evidence: AttributionResult): Verdict {
+  return { ...verdict, attribution: attributionMember(verdict.verified, evidence) };
+}
+
+/** The `attribution` member `withAttribution` writes for a call with this `verified` and this computed evidence. */
+export function attributionMember(verified: boolean, evidence: AttributionResult): AttributionResult {
+  if (verified !== true) return NOT_VERIFIED_ATTRIBUTION;
+  const grant = evidence.grant === true;
+  const sessionRecord = evidence.sessionRecord === true;
+  const statement = evidence.statement === true;
+  // The definition, not the caller's own `attributed`: all three, and nothing else.
+  const attributed = grant && sessionRecord && statement;
+  const reason = typeof evidence.reason === "string" && evidence.reason.length > 0 ? evidence.reason : "evidence_missing";
+  return { attributed, grant, sessionRecord, statement, ...(attributed ? {} : { reason }) };
 }

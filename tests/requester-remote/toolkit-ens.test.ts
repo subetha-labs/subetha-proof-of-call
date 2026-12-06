@@ -13,7 +13,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HireBudget } from "../../agents/requester-mcp/src/budget.js";
 import { RequesterCore, type Provider } from "../../agents/requester-mcp/src/core.js";
@@ -38,6 +38,19 @@ import { PAY_TO, USDC } from "../helpers.js";
 import { makeTestCert, TEST_HOSTNAME } from "../identity/tls-fixture.js";
 import { startGatewayDouble, type GatewayDouble } from "./gateway-double.js";
 import { newWorld, TARGET, type World } from "./world.js";
+
+/**
+ * Durability is not what this file checks (tests/durability.test.ts and the stores' own tests do): the fsync of every
+ * durable write is skipped here; the writes, renames, modes and contents stay real. Measured on this machine, one ENS
+ * hire makes 162 fsyncs (~560 ms of its ~680 ms) and the pacing test makes two hires; with fsync skipped a hire takes
+ * ~56 ms. While other test files fsync at the same time, each fsync and every file-system call queued behind it waits
+ * longer, which is how this test reached 32 s in a full run.
+ */
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const fsyncSync = (_fd: number): void => undefined;
+  return { ...actual, fsyncSync, default: { ...actual, fsyncSync } };
+});
 
 const NAME = "research.subetha-agents.eth";
 const PROVIDER: Provider = { id: "eth-price", description: "Reference ETH price in USDC", method: "GET", host: TARGET.host, path: TARGET.path, profileId: "priv-a-x402-get", upstream: { protocol: "x402", network: "eip155:84532", asset: USDC, payTo: PAY_TO, maxAmount: "10000" } };
@@ -289,7 +302,8 @@ describe("toolkit MCP server: hiring by ENS name", () => {
     // Stopped after the signed acceptance and before any request: nothing quoted or paid, nothing marked ended.
     expect(readHire(home)?.acceptance?.valid).toBe(true);
     expect(world.router.counts.quote).toBe(0);
-    expect(existsSync(path.join(home, "hire.lock"))).toBe(false);
+    // The hire lock was given back: its directory holds the free baton, nobody's entry.
+    expect(readdirSync(path.join(home, "hire.lock"))).toEqual(["free"]);
     // Resumed from the record (no new resolution): it runs to its end.
     const before = resolutions;
     const resumed = await seamOf().run({ home, handoffDir: path.join(baseDir, taskId, "handoff"), trust: "lab-fixture-ca", worker: readHire(home)!.worker as never, instruction: "Report the ETH reference price.", apis: [{ id: PROVIDER.id, description: PROVIDER.description, target: { method: "GET", host: PROVIDER.host, path: PROVIDER.path } }] });
@@ -308,7 +322,7 @@ describe("toolkit MCP server: hiring by ENS name", () => {
     };
     const notEnded = (): void => {
       expect((readJson(path.join(world.home, "hire-input.json")) as Record<string, unknown>)["ended"]).toBeUndefined();
-      expect(existsSync(path.join(world.home, "hire.lock"))).toBe(false);
+      expect(readdirSync(path.join(world.home, "hire.lock"))).toEqual(["free"]);
     };
 
     it("a stop asked during the quote pacing plans nothing; the resumed hire plans that request then", async () => {

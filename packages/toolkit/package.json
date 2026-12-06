@@ -24,6 +24,7 @@
   },
   "files": [
     "dist/poc.mjs",
+    "dist/gated-supervise.mjs",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"

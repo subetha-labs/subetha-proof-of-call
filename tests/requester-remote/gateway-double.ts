@@ -204,6 +204,11 @@ export async function startGatewayDouble(options: {
       response.destroy();
     });
   });
+  // No idle close from this side (Node's default is 5 s). Under heavy load a gap of more than 5 s between two requests
+  // let this server close a pooled keep-alive socket in the same moment as the client (global fetch) sent its next
+  // POST on it: ECONNRESET, read by the transport as `witness_unreachable`. The client still closes its idle sockets
+  // itself, and `close()` below ends every connection.
+  server.keepAliveTimeout = 0;
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   (double as { origin: string }).origin = origin;

@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-05.2",
+  "version": "2026-12-05.3",
   "profiles": [
     {
       "id": "eth-snapshot",
@@ -9,7 +9,11 @@
       "path": "/v1/eth/snapshot",
       "profileId": "priv-a-x402-get",
       "tlsMode": "proxy",
-      "upstream": { "protocol": "x402", "network": "eip155:84532", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1", "maxAmount": "10000" }
+      "upstream": { "protocol": "x402", "network": "eip155:84532", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x901404CCf8A4e61050fc3CAe4A26b05fDc136fE1", "maxAmount": "10000" },
+      "inbound": [
+        { "asset": "usdc", "network": "eip155:84532", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "rail": "x402", "profileId": "priv-a-x402-get" },
+        { "asset": "zusdc", "network": "eip155:84532", "assetAddress": "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f", "rail": "subetha-exact", "profileId": "priv-a-zusdc-get", "restricted": true, "coordinator": { "origin": "https://facilitator-testnet.subethalabs.com", "providerId": "<witness provider id>" } }
+      ]
     },
     {
       "id": "hello",
@@ -19,7 +23,11 @@
       "path": "/hello",
       "profileId": "priv-3p-x402-get",
       "tlsMode": "proxy",
-      "upstream": { "protocol": "x402", "network": "eip155:84532", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B", "maxAmount": "1000" }
+      "upstream": { "protocol": "x402", "network": "eip155:84532", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0xb3e7993Ed2FC2C79FFF220620240f298BBa9bF5B", "maxAmount": "1000" },
+      "inbound": [
+        { "asset": "usdc", "network": "eip155:84532", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "rail": "x402", "profileId": "priv-3p-x402-get" },
+        { "asset": "zusdc", "network": "eip155:84532", "assetAddress": "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f", "rail": "subetha-exact", "profileId": "priv-3p-zusdc-get", "restricted": true, "coordinator": { "origin": "https://facilitator-testnet.subethalabs.com", "providerId": "<witness provider id>" } }
+      ]
     }
   ]
 }

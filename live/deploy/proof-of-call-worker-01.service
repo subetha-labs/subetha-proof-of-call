@@ -6,11 +6,21 @@
 # key (the service refuses to start while any variable whose name looks like one is set). Its public endpoint is
 # https://witness.subethalabs.com/worker-01/mcp (worker-01's ENS agent-endpoint[mcp] record); Caddy rewrites that path
 # to this process's /mcp on loopback. Deterministic brain (WORKER_BRAIN=scripted): no model credential.
+#
+# Worker-executor mode (SPECIFIED, NOT YET IMPLEMENTED: tasks WK2, WK3): worker-01 runs on the demo host, which is the
+# witness host, where no executor is switched on (WO-1; changing that needs a requirements revision by the owner). It
+# keeps WORKER_EXECUTOR=0. A copy of it on an approved worker host would need what proof-of-call-worker.service
+# describes (the run-root lines from step K3 on), of its OWN: a separate 32 MiB tmpfs owned by pocworker01 (never the research worker's run root), e.g.
+#
+#   tmpfs  /run/proof-of-call-worker-01-run  tmpfs  size=32m,mode=0700,uid=<uid-of-pocworker01>,gid=<gid-of-pocworker01>,nosuid,nodev,noexec  0  0
+#
+# the commented lines below, resource limits from its own WX-3, and the owner's go-ahead. Not verified on a host.
 
 [Unit]
 Description=SubEtha Proof of Call sub-worker worker-01 (MCP)
 After=network-online.target
 Wants=network-online.target
+# worker-executor only: RequiresMountsFor=/run/proof-of-call-worker-01-run
 
 [Service]
 User=pocworker01
@@ -33,6 +43,8 @@ ProtectHome=yes
 # Its task store. The identity key file (WORKER_SIGNER_KEY_FILE) lives under /etc/proof-of-call-worker-01 (directory
 # 0700, file 0600, both owned by pocworker01) and is only read.
 ReadWritePaths=/var/lib/proof-of-call-worker-01
+# worker-executor only (its execution directory is a subdirectory of the line above):
+# ReadWritePaths=/run/proof-of-call-worker-01-run
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
@@ -50,7 +62,9 @@ LockPersonality=yes
 UMask=0077
 LimitCORE=0
 
-# Smaller than the research worker: no model loop, at most 4 open tasks.
+# Smaller than the research worker: no model loop, at most 4 open tasks. Far too small for the executor (the proof
+# alone needs about 1.07 GiB in WX-1); with the executor off, and while KillMode=control-group kills no call because
+# none runs, these stay.
 MemoryHigh=256M
 MemoryMax=384M
 TasksMax=64

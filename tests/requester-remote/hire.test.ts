@@ -3,7 +3,7 @@
  * (7.1 acceptance, 7.2 answer, with its own identity key), and the witness transport against the gateway double.
  * The ENS resolution is a fixed snapshot (lane W's resolver is integrated later).
  */
-import { readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hireWorker, readHire, type EnsWorker, type HireApi, type WorkerClient } from "../../agents/requester/src/hire.js";
 import { readLedger } from "../../agents/requester/src/ledger.js";
 import { acceptanceText, answerTextFor, COMMON_OPERATOR_NON_CLAIM, ENS_SIGNATURE_NON_CLAIM, suppliedEntryOf, TASK_NON_CLAIMS, WITNESS_NON_CLAIMS, type AcceptTaskInput, type SupplyResultInput } from "../../packages/protocol/src/index.js";
+import { ownerEntryName } from "../../packages/runtime/src/owner-lock.js";
+import { startDaemon as startLockOwner, type Daemon as LockOwner } from "../runtime/owner-lock-daemon.js";
 import { newWorld, TARGET, withGateway, type World } from "./world.js";
 
 let world: World;
@@ -99,11 +101,42 @@ class WorkerDouble implements WorkerClient {
 
 let worker: WorkerDouble;
 const snapshot = (): EnsWorker => ({ kind: "ens", ensName: "research.subetha-agents.eth", chainId: 11155111, address: worker.address, blockNumber: "7000000", blockHash: `0x${"ab".repeat(32)}`, agentContext: "research worker", endpoints: { mcp: "https://worker.example/mcp" }, pinnedAddress: "203.0.113.5" });
-const hire = async () =>
+const hire = async (log?: (line: string) => void) =>
   hireWorker(
-    { router: world.router, lab: world.lab, transport: world.transport!, worker, now: world.now, sleep: world.sleep },
+    { router: world.router, lab: world.lab, transport: world.transport!, worker, now: world.now, sleep: world.sleep, ...(log === undefined ? {} : { log }) },
     { home: world.home, handoffDir: world.handoff, trust: "lab-fixture-ca", worker: snapshot(), requester: world.payer, instruction: "Report the ETH reference price.", apis: [API], idleTimeoutMs: 30_000 },
   );
+
+/**
+ * Owners of a lock that are REAL separate processes using the real lock module (`tests/runtime/owner-lock-daemon.ts`).
+ * A "killed" owner is such a process ended with SIGKILL while it holds the lock; a "live" one still runs. Every one
+ * is killed after the test, and ends itself at its own hard deadline.
+ */
+const lockOwners: LockOwner[] = [];
+async function liveOwner(lock: string): Promise<LockOwner> {
+  const owner = startLockOwner();
+  lockOwners.push(owner);
+  await owner.ready();
+  const answer = await owner.acquire(lock);
+  if (answer.status !== "held") throw new Error(`the owner process did not get the lock: ${JSON.stringify(answer)}`);
+  return owner;
+}
+/** One process that held all of `locks` and was killed with SIGKILL: what a killed requester leaves. */
+async function killedOwner(...locks: string[]): Promise<{ pid: number }> {
+  const owner = startLockOwner();
+  lockOwners.push(owner);
+  await owner.ready();
+  for (const lock of locks) {
+    const answer = await owner.acquire(lock);
+    if (answer.status !== "held") throw new Error(`the owner process did not get the lock: ${JSON.stringify(answer)}`);
+  }
+  await owner.kill();
+  for (const lock of locks) expect(readdirSync(lock)).toEqual([expect.stringMatching(new RegExp(`^owner\\.${owner.pid}\\.`))]);
+  return { pid: owner.pid };
+}
+afterEach(async () => {
+  for (const owner of lockOwners.splice(0)) await owner.kill();
+});
 
 beforeEach(async () => {
   worker = new WorkerDouble();
@@ -426,14 +459,21 @@ describe("hire: resume", () => {
       return run(args, timeout, log);
     };
     await expect(hire()).rejects.toThrow("crash");
-    const { rmSync } = await import("node:fs");
-    rmSync(path.join(world.home, "hire.lock"), { force: true });
-    rmSync(path.join(world.home, "plan.lock"), { force: true });
+    // What a REAL kill at that point leaves and the thrown error does not: the hire lock and the plan lock, naming
+    // a process that no longer exists. Nothing is removed by hand: the next run takes both over.
+    const dead = await killedOwner(path.join(world.home, "hire.lock"), path.join(world.home, "plan.lock"));
     expect(readHire(world.home)!.seqs[0]!.history.at(-1)).toMatchObject({ state: "planning", callNumber: 1 });
     expect(readLedger(path.join(world.home, "ledger.jsonl")).some((line) => line.type === "call_reserved")).toBe(false);
-    const result = await hire();
+    const lines: string[] = [];
+    const result = await hire((line) => void lines.push(line));
     expect(result.ok && result.ended).toBe("done");
     expect(world.router.counts.purchase).toBe(1);
+    // Each lock was taken over once, by the run that then held it, and said so once.
+    for (const name of ["hire.lock", "plan.lock"]) {
+      expect(lines.filter((line) => line.includes(`took over ${path.join(world.home, name)} from process ${dead.pid}, which is gone (no such process; lock age `))).toHaveLength(1);
+      expect(readdirSync(path.join(world.home, name))).toEqual(["free"]);
+    }
+    expect(lines.filter((line) => line.includes("took over"))).toHaveLength(2);
   });
 
   it("planning with a ledger line → resume that call only (never a new purchase)", async () => {
@@ -449,14 +489,109 @@ describe("hire: resume", () => {
       return run(args, timeout, log);
     };
     await expect(hire()).rejects.toThrow("crash");
-    const { rmSync } = await import("node:fs");
-    rmSync(path.join(world.home, "hire.lock"), { force: true });
-    rmSync(path.join(world.home, "plan.lock"), { force: true });
+    // As above: the locks of a killed process, taken over by the next run; no file removed.
+    await killedOwner(path.join(world.home, "hire.lock"), path.join(world.home, "plan.lock"));
     const result = await hire();
     expect(result.ok && result.ended).toBe("done");
     expect(worker.supplied[0]).toMatchObject({ outcome: "verified", callNumber: 1 });
     expect(world.router.counts.purchase).toBe(1);
     expect(world.router.counts.sign).toBe(1);
+  });
+
+  it("a decision lock held by a live process on the NEXT unreserved call number: that seq ends refused (failed:lock:another_call_is_being_planned) with nothing reserved, signed or bought; the hire goes on with the next seq", async () => {
+    worker.script = [{ seq: 1, apiId: "eth-price" }, { seq: 2, apiId: "eth-price" }, "done"];
+    const lock = path.join(world.home, "calls", "1", "verify.lock");
+    let owner: LockOwner | undefined;
+    let entry: string[] = [];
+    let calls = 0;
+    /** The Router double's counters and the ledger, as they stand when the hire is about to plan the second seq. */
+    let afterFirst: unknown;
+    const result = await hireWorker(
+      {
+        router: world.router,
+        lab: world.lab,
+        transport: world.transport!,
+        worker,
+        now: world.now,
+        sleep: world.sleep,
+        beforeCall: async () => {
+          calls += 1;
+          if (calls === 1) {
+            // Somebody (a recorder, another process) holds the decision lock of call 1, which is not reserved yet.
+            mkdirSync(path.dirname(lock), { recursive: true });
+            owner = await liveOwner(lock);
+            entry = readdirSync(lock);
+          } else if (calls === 2) {
+            afterFirst = {
+              counts: { quote: world.router.counts.quote, sign: world.router.counts.sign, purchase: world.router.counts.purchase },
+              ledger: readLedger(path.join(world.home, "ledger.jsonl")).map((line) => line.type),
+              seq1: readHire(world.home)!.seqs[0]!.history.map((step) => [step.state, (step as { reason?: string }).reason]),
+              lock: readdirSync(lock),
+            };
+            expect((await owner!.release(lock)).result).toBe("released");
+          }
+        },
+      },
+      { home: world.home, handoffDir: world.handoff, trust: "lab-fixture-ca", worker: snapshot(), requester: world.payer, instruction: "Report the ETH reference price.", apis: [API], idleTimeoutMs: 30_000 },
+    );
+    // Seq 1: terminal refusal; nothing was quoted, reserved, signed or bought for it, and the holder's entry stayed.
+    expect(afterFirst).toEqual({ counts: { quote: 0, sign: 0, purchase: 0 }, ledger: [], seq1: expect.arrayContaining([["refused", "failed:lock:another_call_is_being_planned"]]), lock: entry });
+    // ... and it is ended for good: already supplied to the worker as failed with that reason, never planned again.
+    expect((afterFirst as { seq1: unknown[][] }).seq1.at(-1)![0]).toBe("supplied");
+    expect(worker.supplied[0]).toMatchObject({ seq: 1, outcome: "failed", reason: "lock:another_call_is_being_planned" });
+    // The hire went on: seq 2 was planned (as call 1, the number that was never reserved), paid once and verified.
+    expect(result.ok && result.ended).toBe("done");
+    expect(calls).toBe(2);
+    expect({ quote: world.router.counts.quote, sign: world.router.counts.sign, purchase: world.router.counts.purchase }).toEqual({ quote: 1, sign: 1, purchase: 1 });
+    expect(readLedger(path.join(world.home, "ledger.jsonl")).filter((line) => line.type === "call_reserved").map((line) => line.callNumber)).toEqual([1]);
+    expect(worker.supplied.map((item) => [item.seq, item.outcome])).toEqual([[1, "failed"], [2, "verified"]]);
+    expect(readHire(world.home)!.seqs[0]!.history.at(-1)).toMatchObject({ state: "supplied" });
+  });
+
+  it("a hire lock held by a LIVE run refuses a second run as before (hire_in_progress) and is left as it is; released, the hire runs", async () => {
+    worker.script = [{ seq: 1, apiId: "eth-price" }, "done"];
+    const lock = path.join(world.home, "hire.lock");
+    const owner = await liveOwner(lock);
+    const entry = readdirSync(lock);
+    expect(await hire()).toEqual({ ok: false, reason: "hire_in_progress" });
+    expect(readdirSync(lock)).toEqual(entry);
+    expect(worker.calls).toEqual([]);
+    expect(world.router.counts.quote).toBe(0);
+    expect((await owner.release(lock)).result).toBe("released");
+    const result = await hire();
+    expect(result.ok && result.ended).toBe("done");
+  });
+
+  it("a hire lock FILE of an older build refuses the run as before and is left byte for byte; removed by hand, the hire runs", async () => {
+    worker.script = [{ seq: 1, apiId: "eth-price" }, "done"];
+    const lock = path.join(world.home, "hire.lock");
+    writeFileSync(lock, "");
+    const before = statSync(lock);
+    expect(await hire()).toEqual({ ok: false, reason: "hire_in_progress" });
+    const after = statSync(lock);
+    expect(after.isFile()).toBe(true);
+    expect(readFileSync(lock).length).toBe(0);
+    expect({ ino: after.ino, mtimeMs: after.mtimeMs }).toEqual({ ino: before.ino, mtimeMs: before.mtimeMs });
+    expect(worker.calls).toEqual([]);
+    rmSync(lock);
+    const result = await hire();
+    expect(result.ok && result.ended).toBe("done");
+  });
+
+  it("a hire lock whose owner cannot be confirmed gone is never taken over; it is reported once, however often the hire is asked", async () => {
+    worker.script = [{ seq: 1, apiId: "eth-price" }, "done"];
+    const lock = path.join(world.home, "hire.lock");
+    const dead = await killedOwner(lock);
+    // The same dead pid under an entry without a boot id: nothing confirms the death.
+    rmSync(lock, { recursive: true });
+    const entry = ownerEntryName({ pid: dead.pid, start: "u", pidns: "u", bootId: "u", machineId: "u", atMs: 1, token: "0123456789abcdef0123456789abcdef" });
+    mkdirSync(path.join(lock, entry), { recursive: true });
+    const lines: string[] = [];
+    for (let asked = 0; asked < 3; asked += 1) expect(await hire((line) => void lines.push(line))).toEqual({ ok: false, reason: "hire_in_progress" });
+    expect(readdirSync(lock)).toEqual([entry]);
+    expect(worker.calls).toEqual([]);
+    expect(lines.filter((line) => line.includes(`requester: ${lock} is held and its owner cannot be confirmed gone (boot_unknown; process ${dead.pid}; lock age `))).toHaveLength(1);
+    expect(lines.some((line) => line.includes("took over"))).toBe(false);
   });
 
   for (const next of ["done", "another seq"] as const) {

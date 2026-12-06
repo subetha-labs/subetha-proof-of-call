@@ -10,7 +10,20 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * Durability is not what this file checks (tests/durability.test.ts does): the fsync of every durable write the
+ * service and its steps make is skipped here; the writes, renames, modes and contents stay real. Measured on this
+ * machine, a verified run makes 99 fsyncs and spends ~1.5 s of its ~1.6 s in them and in the file-system calls queued
+ * behind them; with fsync skipped it takes ~20 ms. While other test files fsync at the same time, every one of those
+ * calls waits longer, which is how a test here passed 30 s (and an `afterEach` waiting for queued runs passed 10 s).
+ */
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const fsyncSync = (_fd: number): void => undefined;
+  return { ...actual, fsyncSync, default: { ...actual, fsyncSync } };
+});
 
 import { FEE_NOTE, partiesFromEnv, RELAYER_NOTE, renderReport, reportInputFromEvidence, VERIFIED_HEADLINE, VERIFIED_LEAD } from "../agents/requester/src/report.js";
 import { NON_CLAIMS } from "../packages/protocol/src/index.js";
@@ -210,6 +223,8 @@ describe("limits, said in words and in the refusal", () => {
     const paidLimited = await post({ scenario: "verified" });
     expect(paidLimited.status).toBe(429);
     expect(((await paidLimited.json()) as { retryAfterSeconds: number }).retryAfterSeconds).toBeGreaterThan(3500);
+    // The four accepted runs finish here, inside the test's own time, not in `afterEach` (which has 10 s).
+    await live.idle();
   });
 });
 
