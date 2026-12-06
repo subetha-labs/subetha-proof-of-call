@@ -117,6 +117,8 @@ export interface ServeHandle {
 }
 
 const NEW_WORK_OPS: ReadonlySet<string> = new Set(["list_providers", "create_mandate", "hire_worker", "submit"]);
+/** How far ahead a submit's optional `notAfterMs` may lie. */
+export const MAX_NOT_AFTER_AHEAD_MS = 3_600_000;
 
 /** The requests the socket answers. Every answer is the core's guarded `Result`. */
 export async function answer(core: RequesterCore, resolve: EnsResolutionPort | undefined, op: string, args: Record<string, unknown>, newWork?: NewWorkGate): Promise<Result<unknown>> {
@@ -143,6 +145,14 @@ export async function answer(core: RequesterCore, resolve: EnsResolutionPort | u
     }
     case "submit": {
       // `poc serve submit`: a mandate and a hire in one request.
+      // Optional `notAfterMs` (absolute ms, set by the caller; the CLI never sends it): checked here, after the gate's
+      // readiness refresh and right before the mandate is created; once passed, nothing is created.
+      if (args["notAfterMs"] !== undefined) {
+        const notAfter = args["notAfterMs"];
+        const now = Date.now();
+        if (typeof notAfter !== "number" || !Number.isSafeInteger(notAfter) || notAfter > now + MAX_NOT_AFTER_AHEAD_MS) return { ok: false, error: "bad_not_after", detail: "notAfterMs must be an absolute time in milliseconds, at most one hour ahead." };
+        if (now > notAfter) return { ok: false, error: "submission_stale", detail: "This submission was processed after its notAfterMs; no mandate or task was created." };
+      }
       const mandate = core.createMandate({ allowedApis: Array.isArray(args["allowedApis"]) ? (args["allowedApis"] as string[]) : [], perCallMax: str(args["perCallMax"]), totalMax: str(args["totalMax"]), maxCalls: num(args["maxCalls"]), expiresInMinutes: num(args["expiresInMinutes"]) });
       if (!mandate.ok) return mandate;
       const delegated = delegatedOf(args["delegated"]);

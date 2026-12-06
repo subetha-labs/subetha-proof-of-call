@@ -1554,3 +1554,24 @@ Each call verified, the worker attributed, `poc audit` with zero disagreements. 
   the error propagates.
 - **Not shown:** network access by a child process or a native addon; every `dns` function invoked one by one
   (the remainder is checked by name); Linux; real power loss.
+
+### From the preview front (`live/preview/`; reviews `specs/reviews/live-preview-review{1..5}.md`, APPROVE on the fifth)
+
+- **What it is:** a loopback HTTP server, meant to sit behind a TLS reverse proxy, that lets a visitor start ONE
+  fixed real testnet run (worker-executor mode, zUSDC inbound) through the requester service's local socket and see
+  a filtered outcome. Nothing a visitor sends reaches the run's parameters. NOT deployed anywhere.
+- **Requester service change:** `submit` accepts an optional absolute `notAfterMs`; when present, the daemon refuses
+  a stale submission (`submission_stale`, or `bad_not_after` for a malformed value) right before it would create
+  the mandate. Absent, behaviour is unchanged (the CLI does not send it). The preview relies on it: the daemon
+  deployed next to the preview must carry this change.
+- **Shown once locally (before the review fixes):** one real run started from the page's button ended verified in
+  23 s (zUSDC inbound and USDC outbound on Base Sepolia, audit without disagreements, worker attributed).
+- **Deployment conditions from the reviews:** exactly one preview process per private, persistent state directory;
+  explicit `init` once, never again on lost state, never restore an older counter without reconciling; the exact
+  public https origin set and development mode off; the proxy overwrites `X-Forwarded-For`; TLS and slow-client
+  limits at the proxy; watch `acceptingRuns` and `stoppedBecause` of `/healthz`, not only its status; a clock
+  change latches admissions off until a clean restart.
+- **Limits of the guarantee:** the defaults bound spending to 60 runs (0.66 test zUSDC) but do not reserve
+  availability: several addresses can use the lifetime allowance in a little over a day, and failed runs count.
+- **Not shown:** the page in a browser under network failures (the decision logic is tested as pure functions);
+  Linux; a run after the review fixes; operation over several days.
