@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { privateKeyToAccount } from "viem/accounts";
 
-import { isChecksumAddress, isEnsName, isWitnessOrigin } from "../../protocol/src/index.js";
+import { isChecksumAddress, isEnsName, isWitnessOrigin, type InboundAsset } from "../../protocol/src/index.js";
 import { readJson } from "../../runtime/src/fsutil.js";
 import type { TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
 
@@ -74,6 +74,18 @@ export interface PocConfig {
    * default.
    */
   readonly acceptance?: true;
+  /**
+   * The asset the tasks created from now on pay the witness Router in (requester-executor design 14.4, requirement
+   * Z-9). Written ONLY as `"zusdc"`, and only by `poc setup --inbound zusdc` after it showed what that means; a
+   * configuration without the field — every one written before the asset could be chosen, and every one that pays in
+   * USDC — is `usdc`. A task keeps the asset of its own mandate; nothing changes it afterwards.
+   */
+  readonly inboundAsset?: InboundAsset;
+}
+
+/** The inbound asset of the tasks this configuration creates: `usdc` unless the configuration says `zusdc`. */
+export function inboundAssetChoice(config: Pick<PocConfig, "inboundAsset">): InboundAsset {
+  return config.inboundAsset ?? "usdc";
 }
 
 /** The mode of the tasks this configuration creates. */
@@ -137,7 +149,9 @@ export function parseConfig(value: unknown): PocConfig | undefined {
     (value["ensUniversalResolver"] === undefined || (typeof value["ensUniversalResolver"] === "string" && /^0x[0-9a-fA-F]{40}$/.test(value["ensUniversalResolver"]))) &&
     (value["childNames"] === undefined || childNamesValid(value["childNames"])) &&
     (value["executionMode"] === undefined || value["executionMode"] === "witness-executor" || value["executionMode"] === "requester-executor" || value["executionMode"] === "worker-executor") &&
-    (value["acceptance"] === undefined || value["acceptance"] === true);
+    (value["acceptance"] === undefined || value["acceptance"] === true) &&
+    // Absent = USDC. Any other value than the two assets makes the configuration incomplete: it is never read as USDC.
+    (value["inboundAsset"] === undefined || value["inboundAsset"] === "usdc" || value["inboundAsset"] === "zusdc");
   return ok ? (value as unknown as PocConfig) : undefined;
 }
 

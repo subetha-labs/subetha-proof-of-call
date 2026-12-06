@@ -62,5 +62,17 @@ export const PLATFORMS: Readonly<Record<string, "supported" | "unverified">> = O
 /** The paying side: Base Sepolia test USDC (x402, EIP-3009). */
 export const INBOUND = Object.freeze({ network: "eip155:84532", chain: "Base Sepolia", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", symbol: "USDC (test)", decimals: 6 });
 
+/**
+ * The two inbound assets a configuration can pay in (requester-executor design 14.4, 14.5), by the discriminator the
+ * configuration records (`PocConfig.inboundAsset`; absent = `usdc`). `asset` is the token's contract address (what a
+ * mandate's `inbound.asset` holds); `rail` is the Router rail a catalogue entry of that asset names. `usdc` holds
+ * the values of `INBOUND`. The zUSDC values are the ones of the protocol's `ZUSDC_PIN` (a test compares them); amounts
+ * of both are base units of a six-decimal token.
+ */
+export const INBOUND_ASSETS = Object.freeze({
+  usdc: Object.freeze({ ...INBOUND, rail: "x402" as const }),
+  zusdc: Object.freeze({ network: "eip155:84532", chain: "Base Sepolia", asset: "0x32c83780bc6Ac14e8A2938d4Fd192d3721ef3D9f", symbol: "zUSDC (test)", decimals: 6, rail: "subetha-exact" as const }),
+});
+
 /** Spending ceilings when none is configured (smallest unit; same defaults as the local requester server). */
 export const DEFAULT_CEILINGS = Object.freeze({ maxTotalAtomic: 60_000n, maxPerCallAtomic: 20_000n });

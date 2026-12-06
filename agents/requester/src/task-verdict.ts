@@ -1,10 +1,12 @@
 import path from "node:path";
 
 import {
+  inboundAssetOf,
   parseAgentAnswer,
   TASK_NOT_CHECKED,
   taskNonClaims,
   TASK_VERDICT_VERSION,
+  ZUSDC_NON_CLAIMS,
   type AgentAnswer,
   type AnswerClaim,
   type ApiTarget,
@@ -347,8 +349,15 @@ export function verdictCallOf(call: RecordedCall): TaskVerdictCallRow {
  * lines come from `modeNonClaims`, never from a list that states body privacy unconditionally. `witness-executor`
  * (or no mode) and the local flow have fixed lists and are passed through as before.
  */
-function taskNonClaimsFor(witness: TaskVerdictInput["witness"]): readonly string[] {
-  if (witness === undefined) return taskNonClaims();
+function taskNonClaimsFor(witnessIn: TaskVerdictInput["witness"], mandate: Mandate): readonly string[] {
+  // A task paid in zUSDC (requester-executor design 14.6): the asset is the MANDATE's (`inboundAssetOf`; a task never
+  // changes asset), so every caller — the hire, the local task, the audit's recomputation — gets the two zUSDC lines
+  // from the same place and none can leave them out. Any other mandate: the member is not passed at all, and the list
+  // is the very one from before it existed.
+  const paysZusdc = inboundAssetOf(mandate.inbound)?.asset === "zusdc";
+  // The local flow has no mode lines; a zUSDC mandate there still gets the two payment lines after the local list.
+  if (witnessIn === undefined) return paysZusdc ? Object.freeze([...taskNonClaims(), ...ZUSDC_NON_CLAIMS]) : taskNonClaims();
+  const witness = paysZusdc ? { ...witnessIn, inboundAsset: "zusdc" as const } : witnessIn;
   if (witness.mode !== "requester-executor" && witness.mode !== "worker-executor") return taskNonClaims(witness);
   const modeLines = modeNonClaims(witness.mode);
   // `modeNonClaims` has lines for exactly these two kinds; without them nothing is written (never another mode's list).
@@ -399,7 +408,7 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
     uncheckedSentences,
     summary: { paidCalls: input.calls.length, verifiedCalls, claims: claims.length, backedClaims, consumed: summary.consumed.toString(), totalMax: input.mandate.totalMax, quotes, uncheckedSentences: uncheckedSentences.length },
     notChecked: TASK_NOT_CHECKED,
-    nonClaims: taskNonClaimsFor(input.witness),
+    nonClaims: taskNonClaimsFor(input.witness, input.mandate),
   };
 }
 

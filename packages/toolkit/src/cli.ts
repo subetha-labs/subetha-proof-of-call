@@ -18,6 +18,7 @@
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 
+import type { InboundAsset } from "../../protocol/src/index.js";
 import { privateDir } from "../../runtime/src/fsutil.js";
 import { runAudit } from "./audit.js";
 import { defaultDataDir } from "./config.js";
@@ -30,7 +31,7 @@ import { setup, type ModeSelection } from "./setup.js";
 import { defaultSrsFile, runFetchSrs } from "./srs.js";
 
 const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs", "ens-rpc-url", "ens-universal-resolver", "child-names", "mode"],
+  setup: ["data-dir", "witness", "router-url", "funding-key-file", "router-access-file", "delivery-bin", "srs", "ens-rpc-url", "ens-universal-resolver", "child-names", "mode", "inbound"],
   mcp: ["data-dir"],
   audit: ["data-dir"],
   "fetch-srs": ["data-dir", "out"],
@@ -50,6 +51,7 @@ export const USAGE = [
   "            [--router-url <https origin>] [--child-names <ens,…>] [--data-dir <dir>]",
   "            [--mode requester-executor [--acceptance] | --mode witness-executor --acknowledge-executor-plaintext",
   "             | --mode worker-executor --acknowledge-worker-executor [--acceptance]]",
+  "            [--inbound usdc | --inbound zusdc]",
   "  poc fetch-srs [--out <file>] [--data-dir <dir>]   download the BN254 SRS (134,283,392 bytes, sha256 checked)",
   "  poc mcp [--data-dir <dir>]",
   "  poc audit <taskId> [--data-dir <dir>]",
@@ -75,6 +77,11 @@ export const USAGE = [
   "--mode worker-executor --acknowledge-worker-executor, after setup prints what that mode means: while the witness",
   "offers it in restricted acceptance, also --acceptance for a payer on its list. Setup proposes it only at the",
   "mode's public stage; it never selects it, or any other mode, on its own.",
+  "Inbound asset: tasks pay the witness Router in test USDC, to the Router recipient setup shows and pins. --inbound",
+  "zusdc selects test zUSDC instead, only when the witness advertises it (with --acceptance while it is in restricted",
+  "acceptance) and after setup prints what it means: each payment goes to its own order's address, taken from the",
+  "witness Router's quote, with no pinned recipient. Setup never selects it on its own, and never changes a",
+  "configuration's asset without --inbound. A task keeps the asset of its mandate; it is never paid in the other one.",
   "While poc serve runs, poc mcp on the same data directory is its front end (local socket only).",
   "Sub-workers (delegated mode) need their names in the configuration: poc setup --child-names <ens,…>.",
   "The funding key and the Router token are read from files (chmod 600), never from the command line.",
@@ -151,8 +158,16 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
       process.stderr.write(`${selection.message}\n`);
       return 2;
     }
+    // The inbound asset comes from the flag only, never from the environment; any other value is refused, not read
+    // as USDC.
+    const inbound = setupInbound(parsed.values);
+    if (!inbound.ok) {
+      process.stderr.write(`${inbound.message}\n`);
+      return 2;
+    }
     const done = await setup({
       selection: selection.selection,
+      ...(inbound.inbound === undefined ? {} : { inbound: inbound.inbound }),
       dataDir,
       dataDirGiven,
       ...optional("witnessOrigin", value("witness", "SUBETHA_WITNESS_ORIGIN")),
@@ -224,6 +239,17 @@ export function setupSelection(values: Readonly<Record<string, string>>, flags: 
       ...(ask === undefined ? {} : { ask }),
     },
   };
+}
+
+/**
+ * `--inbound` of one `poc setup` run: `usdc`, `zusdc`, or not given. Anything else is an error (the value is not
+ * repeated), never a default.
+ */
+export function setupInbound(values: Readonly<Record<string, string>>): { readonly ok: true; readonly inbound?: InboundAsset } | { readonly ok: false; readonly message: string } {
+  const inbound = values["inbound"];
+  if (inbound === undefined) return { ok: true };
+  if (inbound !== "usdc" && inbound !== "zusdc") return { ok: false, message: "poc setup: --inbound must be usdc or zusdc" };
+  return { ok: true, inbound };
 }
 
 /** One line typed at the terminal (interactive setup only). */

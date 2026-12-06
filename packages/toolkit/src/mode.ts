@@ -34,12 +34,13 @@ import { workerExecutorHireDeps, type HireTransportFactory, type WorkerExecutorM
 import type { RequesterTransport, TransportCall } from "../../../agents/requester/src/transport-local.js";
 import { CLEANUP_MARKER_FILE, LOCAL_BUNDLE_FILE, PROVE_LOCK_FILE, RequesterExecutorTransport, SESSION_LOCK_FILE } from "../../../agents/requester/src/transport-requester-executor.js";
 import { readJson } from "../../runtime/src/fsutil.js";
+import { loadMandate } from "../../../agents/requester/src/plan-call.js";
 import { WitnessTransport } from "../../../agents/requester/src/transport-witness.js";
-import type { TransportCollectResult, TransportReserveResult, TransportStartResult } from "../../protocol/src/index.js";
+import { inboundAssetOf, type InboundAsset, type TransportCollectResult, type TransportReserveResult, type TransportStartResult } from "../../protocol/src/index.js";
 import type { PocConfig, RouterAccess } from "./config.js";
 import { checkDeliveryBinary, checkSrs, insideDeliveryPackage } from "./delivery.js";
 import type { PINNED_DELIVERY_BUILDS } from "./pins.js";
-import { fetchWitnessDescription, type ModeAdvertisement } from "./witness-client.js";
+import { fetchWitnessDescription, inboundEntryFor, type ModeAdvertisement, type WitnessDescription } from "./witness-client.js";
 
 /** The toolkit's own refusals before a quote (design 7's matrix, the "Toolkit, before quoting" column). */
 export type ModeRefusal = "mode_unavailable" | "profile_restricted";
@@ -139,6 +140,138 @@ export function modesAvailableText(advertisement: ModeAdvertisement | undefined,
   return `Modes the witness offers to this configuration now: ${available.join(", ")}. Another mode is used only when you choose it explicitly (poc setup --mode <mode>, with that mode's acknowledgement), and a new hire is needed.`;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The inbound asset and the restricted profiles, before any quote (requester-executor design 7, 14.4)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The refusals of the inbound check before a quote (`reserve`'s reason; recorded as `execution_capacity:<reason>`). */
+export type InboundRefusal = "inbound_asset_unavailable" | "profile_restricted";
+
+export type InboundDetail =
+  | "task_asset_unknown"
+  | "task_asset_not_configured"
+  | "description_unreadable"
+  | "description_inconsistent"
+  | "zusdc_entry_missing"
+  | "profile_restricted_acceptance_not_selected"
+  | "profile_restricted_payer_not_listed";
+
+export type InboundDecision = { readonly ok: true } | { readonly ok: false; readonly reason: InboundRefusal; readonly detail: InboundDetail };
+
+export interface InboundDecisionInput {
+  /** The `inbound` of the task's own mandate (`{ network, asset: <token address> }`); `undefined`: it cannot be read. */
+  readonly mandateInbound: { readonly network: string; readonly asset: string } | undefined;
+  /** The asset this configuration (and so this process's signer pin) is set up for. */
+  readonly configured: InboundAsset;
+  /** The Router profile about to be quoted. */
+  readonly profileId: string;
+  /** The witness description to judge by; `undefined`: none could be read. */
+  readonly description: Pick<WitnessDescription, "catalogue" | "executionModes"> | undefined;
+  readonly acceptance: boolean;
+  readonly payer: string;
+}
+
+/**
+ * Whether a home may quote `profileId` now, as far as the asset and the profile's restriction go. Pure. Rules:
+ *  1. The task's asset is its MANDATE's (`inboundAssetOf`), never the configuration's and never a quote's. A mandate
+ *     whose asset is neither token is refused (`task_asset_unknown`).
+ *  2. No fallback between assets, in either direction: a task whose asset is not the one this configuration is set up
+ *     for is refused `inbound_asset_unavailable` (`task_asset_not_configured`) — the process signs for one asset only,
+ *     and a zUSDC task is never paid in USDC nor a USDC task in zUSDC.
+ *  3. zUSDC: the description must be readable and state its modes and restrictions consistently, and its catalogue
+ *     must STILL carry the exact zUSDC entry for this very Router profile (`inboundEntryFor`); else
+ *     `inbound_asset_unavailable` — a withdrawn or altered entry refuses the call, it never moves it to USDC.
+ *  4. A restricted profile — the entry's own mark, or the profile id in the published `restricted.profiles` — needs
+ *     `acceptance` and the own payer on the published list, whatever the mode's stage; else `profile_restricted`.
+ *     For a USDC task this is judged only when a consistent description is at hand: without one the call goes on as
+ *     it always did (the witness enforces the list itself).
+ */
+export function inboundDecision(input: InboundDecisionInput): InboundDecision {
+  const refuse = (reason: InboundRefusal, detail: InboundDetail): InboundDecision => ({ ok: false, reason, detail });
+  const chosen = input.mandateInbound === undefined ? undefined : inboundAssetOf(input.mandateInbound)?.asset;
+  if (chosen === undefined) return refuse("inbound_asset_unavailable", "task_asset_unknown");
+  if (chosen !== input.configured) return refuse("inbound_asset_unavailable", "task_asset_not_configured");
+  const description = input.description;
+  const advertisement = description?.executionModes;
+  let restricted = false;
+  if (chosen === "zusdc") {
+    if (description === undefined || advertisement === undefined) return refuse("inbound_asset_unavailable", "description_unreadable");
+    if (!advertisement.ok) return refuse("inbound_asset_unavailable", "description_inconsistent");
+    const entry = inboundEntryFor(description.catalogue.profiles, "zusdc", input.profileId);
+    if (entry === undefined) return refuse("inbound_asset_unavailable", "zusdc_entry_missing");
+    restricted = entry.restricted === true;
+  }
+  // STATED EXCEPTION to "a USDC call behaves exactly as before the asset could be chosen" (coordinator decision, CZ1
+  // review round 1; RT-28 requires the toolkit's profile row): a USDC call on a profile the witness publishes as
+  // restricted is now refused HERE, before any quote, for a configuration that is not a member — `reserve` answers
+  // `profile_restricted`, the planner ends at stage `capacity` with `execution_capacity:profile_restricted`, and the
+  // ledger gets that one `call_refused` line. Before, the toolkit asked the witness and the witness refused. Nothing
+  // is spent on either path. A USDC call on a profile that is not restricted, or with no consistent description at
+  // hand, is untouched (`zusdc-toolkit.test.ts` compares both with a transport built without this check).
+  if (advertisement?.ok === true && advertisement.restricted?.profiles.includes(input.profileId) === true) restricted = true;
+  if (!restricted) return { ok: true };
+  // The matrix's own rule (`modeDecision`), asked for the profile alone: the mode was judged where the mode is judged.
+  const decision = modeDecision({ mode: "witness-executor", acceptance: input.acceptance, payer: input.payer, advertisement, profileRestricted: true });
+  if (decision.ok) return { ok: true };
+  return refuse("profile_restricted", input.acceptance ? "profile_restricted_payer_not_listed" : "profile_restricted_acceptance_not_selected");
+}
+
+/** One sentence per detail code, for people. */
+export const INBOUND_DETAIL_TEXT: Readonly<Record<InboundDetail, string>> = Object.freeze({
+  task_asset_unknown: "the asset this task's mandate pays in is not one this toolkit knows, or the mandate cannot be read",
+  task_asset_not_configured: "this task pays in another asset than the one this configuration is set up for",
+  description_unreadable: "the witness description could not be read, so its zUSDC entries are not known",
+  description_inconsistent: "the witness description does not state its modes and restrictions consistently, so its zUSDC entries are not used",
+  zusdc_entry_missing: "the witness no longer advertises zUSDC for this API's Router profile",
+  profile_restricted_acceptance_not_selected: MODE_DETAIL_TEXT.profile_restricted_acceptance_not_selected,
+  profile_restricted_payer_not_listed: MODE_DETAIL_TEXT.profile_restricted_payer_not_listed,
+});
+
+/** What the user is told when a call is refused for the asset or for a restricted profile. */
+export function inboundRefusalLine(decision: Extract<InboundDecision, { ok: false }>): string {
+  const tail = decision.reason === "inbound_asset_unavailable" ? " A task keeps the asset of its mandate: it is never paid in the other asset instead." : "";
+  return `poc: paid call refused before any quote: ${decision.reason} (${INBOUND_DETAIL_TEXT[decision.detail]}). Nothing was quoted or signed.${tail}`;
+}
+
+/** What the inbound check needs besides the home and the profile (see `ModeDeps.inbound`). */
+export interface InboundWiring {
+  /** The asset of the configuration (`inboundAssetChoice`): the one asset this process's signer is pinned to. */
+  readonly asset: InboundAsset;
+  /**
+   * The spend gate's last usable read of the witness description (at most `DESCRIPTION_FRESH_MS` old), or `undefined`.
+   * A USDC task is judged by it and causes no request of its own; a zUSDC task is judged by a description read NOW.
+   */
+  readonly described?: () => Pick<WitnessDescription, "catalogue" | "executionModes"> | undefined;
+}
+
+type InboundGate = (home: string, profileId: string | undefined) => Promise<{ ok: true } | { ok: false; reason: string }>;
+
+/**
+ * The inbound check as a transport's `reserve` runs it (before any quote): the task's mandate is read from its home,
+ * the description is the cached one for a USDC task and a fresh read for a zUSDC task, and `inboundDecision` decides.
+ * A refusal is said on the log and returned as the reservation's refusal. It sends nothing but that one read.
+ */
+function inboundGateOf(deps: { readonly config: Pick<PocConfig, "witnessOrigin" | "payerAddress" | "acceptance">; readonly inbound: InboundWiring; readonly fetch?: typeof fetch; readonly log?: (line: string) => void }): InboundGate {
+  return async (home, profileId) => {
+    let decision: InboundDecision;
+    try {
+      const mandate = loadMandate(home);
+      const zusdc = deps.inbound.asset === "zusdc" && mandate !== undefined && inboundAssetOf(mandate.inbound)?.asset === "zusdc";
+      let description: Pick<WitnessDescription, "catalogue" | "executionModes"> | undefined;
+      if (zusdc) {
+        const described = await fetchWitnessDescription(deps.config.witnessOrigin, deps.fetch);
+        description = described.ok ? described.value : undefined;
+      } else description = deps.inbound.described?.();
+      decision = profileId === undefined ? { ok: false, reason: "inbound_asset_unavailable", detail: "task_asset_unknown" } : inboundDecision({ mandateInbound: mandate?.inbound, configured: deps.inbound.asset, profileId, description, acceptance: deps.config.acceptance === true, payer: deps.config.payerAddress });
+    } catch {
+      decision = { ok: false, reason: "inbound_asset_unavailable", detail: "task_asset_unknown" };
+    }
+    if (decision.ok) return { ok: true };
+    deps.log?.(inboundRefusalLine(decision));
+    return { ok: false, reason: decision.reason };
+  };
+}
+
 /** The preflight's refusals (the reason of `reserve`; `plan-call` records it as `execution_capacity:<reason>`). */
 export type PreflightRefusal = "delivery_path_unsupported" | "delivery_binary_changed" | "delivery_binary_unusable" | "srs_unusable" | "mode_unavailable";
 
@@ -166,25 +299,70 @@ export interface ModeDeps {
    * recovered, proved and verified. Absent: no such gate (tests that build a transport directly).
    */
   readonly spendGate?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * The inbound asset of this configuration and where a recent description is (design 14.4). When given, `reserve` of
+   * every transport handed out also runs the inbound check (`inboundDecision`) before any quote: a task of another
+   * asset, a zUSDC task whose catalogue entry is gone, and a restricted profile without membership are refused there.
+   * Absent: no such check (tests that build a transport directly), exactly as before the asset could be chosen.
+   */
+  readonly inbound?: InboundWiring;
 }
 
-/** The witness transport with the spend gate in front of its slot request. */
+/**
+ * The witness transport with the toolkit's checks in front of its slot request: the spend gate, then the inbound
+ * check for this home and the profile about to be quoted. Either may be absent. Nothing is asked of the witness's
+ * slot route for a call one of them refuses.
+ */
 class GatedWitnessTransport extends WitnessTransport {
-  readonly #gate: NonNullable<ModeDeps["spendGate"]>;
+  readonly #gate: ModeDeps["spendGate"];
+  readonly #inbound: InboundGate | undefined;
+  readonly #home: string;
 
-  constructor(options: ConstructorParameters<typeof WitnessTransport>[0], gate: NonNullable<ModeDeps["spendGate"]>) {
+  constructor(options: ConstructorParameters<typeof WitnessTransport>[0], gate: ModeDeps["spendGate"], inbound?: InboundGate) {
     super(options);
     this.#gate = gate;
+    this.#home = options.home;
+    this.#inbound = inbound;
   }
 
   override async reserve(input: Parameters<WitnessTransport["reserve"]>[0]): Promise<TransportReserveResult> {
-    let gate: { ok: true } | { ok: false; reason: string };
-    try {
-      gate = await this.#gate();
-    } catch {
-      gate = { ok: false, reason: "spend_gate_failed" };
+    if (this.#gate !== undefined) {
+      let gate: { ok: true } | { ok: false; reason: string };
+      try {
+        gate = await this.#gate();
+      } catch {
+        gate = { ok: false, reason: "spend_gate_failed" };
+      }
+      if (!gate.ok) return { ok: false, reason: gate.reason };
     }
-    return gate.ok ? super.reserve(input) : { ok: false, reason: gate.reason };
+    if (this.#inbound !== undefined) {
+      const checked = await this.#inbound(this.#home, input.profileId);
+      if (!checked.ok) return { ok: false, reason: checked.reason };
+    }
+    return super.reserve(input);
+  }
+}
+
+/**
+ * The requester-executor transport with the inbound check after its own reservation checks (the quarantine read and
+ * the preflight, which judges the MODE first, as design 7's matrix does) and still before any quote: this transport's
+ * `reserve` asks nothing of the witness but descriptions, so nothing is held when the inbound check then refuses.
+ */
+class InboundCheckedRequesterExecutorTransport extends RequesterExecutorTransport {
+  readonly #inbound: InboundGate;
+  readonly #ownHome: string;
+
+  constructor(options: ConstructorParameters<typeof RequesterExecutorTransport>[0], inbound: InboundGate) {
+    super(options);
+    this.#inbound = inbound;
+    this.#ownHome = options.home;
+  }
+
+  override async reserve(input?: { readonly profileId?: string }): Promise<TransportReserveResult> {
+    const base = await super.reserve();
+    if (!base.ok) return base;
+    const checked = await this.#inbound(this.#ownHome, input?.profileId);
+    return checked.ok ? base : { ok: false, reason: checked.reason };
   }
 }
 
@@ -308,14 +486,17 @@ class GatedWorkerExecutorTransport implements RequesterTransport {
   readonly #gate: (() => Promise<{ ok: true } | { ok: false; reason: string }>) | undefined;
   readonly #decide: () => Promise<ModeDecision>;
   readonly #log: ((line: string) => void) | undefined;
+  /** The inbound check for this hire's home and the profile about to be quoted (after the mode; absent: none). */
+  readonly #inbound: ((profileId: string | undefined) => Promise<{ ok: true } | { ok: false; reason: string }>) | undefined;
 
-  constructor(inner: RequesterTransport, options: { readonly gate?: () => Promise<{ ok: true } | { ok: false; reason: string }>; readonly decide: () => Promise<ModeDecision>; readonly log?: (line: string) => void }) {
+  constructor(inner: RequesterTransport, options: { readonly gate?: () => Promise<{ ok: true } | { ok: false; reason: string }>; readonly decide: () => Promise<ModeDecision>; readonly log?: (line: string) => void; readonly inbound?: (profileId: string | undefined) => Promise<{ ok: true } | { ok: false; reason: string }> }) {
     this.#inner = inner;
     this.kind = inner.kind;
     if (inner.witnessOrigin !== undefined) this.witnessOrigin = inner.witnessOrigin;
     this.#gate = options.gate;
     this.#decide = options.decide;
     this.#log = options.log;
+    this.#inbound = options.inbound;
   }
 
   async reserve(input: Parameters<RequesterTransport["reserve"]>[0]): Promise<TransportReserveResult> {
@@ -338,6 +519,10 @@ class GatedWorkerExecutorTransport implements RequesterTransport {
       this.#log?.(modeUnavailableLine(decision.detail, WORKER_EXECUTOR_MODE));
       return { ok: false, reason: decision.reason };
     }
+    if (this.#inbound !== undefined) {
+      const checked = await this.#inbound(input.profileId);
+      if (!checked.ok) return { ok: false, reason: checked.reason };
+    }
     return this.#inner.reserve(input);
   }
 
@@ -358,6 +543,8 @@ export interface WorkerExecutorWiring {
   readonly spendGate?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
   readonly log?: (line: string) => void;
   readonly fetch?: typeof fetch;
+  /** As `ModeDeps.inbound`: the inbound check in front of each reservation of such a hire. Absent: none. */
+  readonly inbound?: InboundWiring;
 }
 
 /**
@@ -374,7 +561,14 @@ export function workerExecutorFor(wiring: WorkerExecutorWiring): (home: string) 
     const described = await fetchWitnessDescription(wiring.config.witnessOrigin, wiring.fetch);
     return modeDecision({ mode: WORKER_EXECUTOR_MODE, acceptance: wiring.config.acceptance === true, payer: wiring.config.payerAddress, advertisement: described.ok ? described.value.executionModes : undefined });
   };
-  const factory: HireTransportFactory = (ctx) => new GatedWorkerExecutorTransport(members.transportForHire(ctx), { decide, ...(wiring.spendGate === undefined ? {} : { gate: wiring.spendGate }), ...(wiring.log === undefined ? {} : { log: wiring.log }) });
+  const inbound = wiring.inbound === undefined ? undefined : inboundGateOf({ config: wiring.config, inbound: wiring.inbound, ...(wiring.fetch === undefined ? {} : { fetch: wiring.fetch }), ...(wiring.log === undefined ? {} : { log: wiring.log }) });
+  const factory: HireTransportFactory = (ctx) =>
+    new GatedWorkerExecutorTransport(members.transportForHire(ctx), {
+      decide,
+      ...(wiring.spendGate === undefined ? {} : { gate: wiring.spendGate }),
+      ...(wiring.log === undefined ? {} : { log: wiring.log }),
+      ...(inbound === undefined ? {} : { inbound: (profileId: string | undefined) => inbound(ctx.home, profileId) }),
+    });
   const forHome = { transportForHire: factory, workerExecutor: members.workerExecutor };
   return (home) => {
     const recorded = readHomeMode(home);
@@ -462,6 +656,8 @@ export function transportForHome(deps: ModeDeps): (home: string) => RequesterTra
   const { config, access, signText } = deps;
   const preflight = requesterExecutorPreflight(deps);
   const clock = deps.now === undefined ? {} : { now: deps.now };
+  // The inbound check of every transport handed out (absent without `deps.inbound`: nothing changes then).
+  const inbound = deps.inbound === undefined ? undefined : inboundGateOf({ config, inbound: deps.inbound, ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }), ...(deps.log === undefined ? {} : { log: deps.log }) });
   return (home) => {
     const recorded = readHomeMode(home);
     if (recorded.state === "unreadable") return new UnreadableModeTransport(config.witnessOrigin, deps.log);
@@ -472,9 +668,9 @@ export function transportForHome(deps: ModeDeps): (home: string) => RequesterTra
     if (recorded.state === "recorded" && recorded.mode === WORKER_EXECUTOR_MODE) return new WorkerExecutorHomeTransport(config.witnessOrigin, deps.log);
     if (recorded.state === "absent" || recorded.mode === "witness-executor") {
       const options = { home, witnessOrigin: config.witnessOrigin, access, signText, ...clock };
-      return deps.spendGate === undefined ? new WitnessTransport(options) : new GatedWitnessTransport(options, deps.spendGate);
+      return deps.spendGate === undefined && inbound === undefined ? new WitnessTransport(options) : new GatedWitnessTransport(options, deps.spendGate, inbound);
     }
-    return new RequesterExecutorTransport({
+    const options = {
       home,
       witnessOrigin: config.witnessOrigin,
       access,
@@ -483,6 +679,7 @@ export function transportForHome(deps: ModeDeps): (home: string) => RequesterTra
       preflight,
       ...(deps.request === undefined ? {} : { request: deps.request }),
       ...clock,
-    });
+    };
+    return inbound === undefined ? new RequesterExecutorTransport(options) : new InboundCheckedRequesterExecutorTransport(options, inbound);
   };
 }

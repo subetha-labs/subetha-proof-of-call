@@ -1033,7 +1033,7 @@ ZT-1, ZT-2 and ZT-3 green and OA-2, OA-3, OA-5; public availability needs A-7.
 | ZR1 | (Router) | | | | |
 | ZR2 | (Router) | | | | |
 | ZR3 | (Router) | | | | pull request: |
-| CZ1 | | | | | |
+| CZ1 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From CZ1" below. The coordinator extended the ownership to one guard in `hire.ts` (`#interrupted`) |
 | CZ2 | | | | | |
 | CZ3 | | | | | built / dropped (ZR0) |
 | D1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 6 | APPROVE | See "From D1" below. The coordinator extended the ownership to two Verifier texts of the page and to the spec passages amended |
@@ -1475,3 +1475,47 @@ awaits the runs it queued instead of leaving them to its teardown hook. No time 
 - **Not shown by CR3:** real kills of the command (task CR5 — the step tests are interruptions in one process);
   Linux; real power loss; the command as the bundled binary; `--child` against a real tree.
 - Full suite on the integrated tree: 3276 passed, 3 skipped.
+
+### From CZ1 (requester zUSDC inbound; binding for CZ2, CZ3, E3 and the rollout; reviews `specs/reviews/requester-executor-cz1-review{1,2,3}.md`, the writer's mutation list `requester-executor-cz1-mutations.md`)
+
+- **The pin:** `checkInboundPin` (`agents/requester/src/policy.ts`) holds every row of design 14.3 plus two extra
+  rows (decimals, scheme) with the new codes `inbound_decimals_mismatch` and `inbound_scheme_mismatch`. It runs
+  inside `checkQuote` before the reservation, in `planCall` right before signing on a fresh clock read, and in the
+  `routerFromAccess` signer before the key is read. Lifetime (row 7) is judged before deadline agreement (row 8).
+- **Plain data only:** for a zUSDC mandate the planner takes one `plainDataSnapshot` of the quote and uses that
+  copy everywhere. The signer snapshots the offer on every branch (also USDC and no pin) and signs the copy; a
+  non-plain offer is refused before the key is read.
+- **Pin form and asset agree:** a USDC-form pin (legacy triple or discriminated) never signs a zUSDC-token offer,
+  and a zUSDC-token offer is signed only under the zUSDC pin with its quote. `routerFromEnv` (local checkout flow)
+  holds no pin and relies on `planCall`'s checks; it is not protected for direct signer calls.
+- **Recipient:** there is no pinned zUSDC recipient. The offer's `payTo` is compared with the quote's own
+  `private.inbound.payTo` and `source.payTo` only. A Router that is wrong or compromised chooses the recipient
+  within the caps until CZ3 (the Coordinator check; the finding confirms an order and its amount, not that the
+  order is open or unexpired).
+- **Amounts:** `total - upstream` and the per-call and aggregate ceilings treat zUSDC and USDC base units as equal.
+  That holds for this increment's pair because the Router prices it 1:1, not because both have six decimals. Do
+  not carry it to another asset without a conversion rule.
+- **Records:** `inboundPayment` is on `call.json`, on every purchase line other than `not_signed`, and on the
+  verdict; the audit requires them to agree. A malformed saved member stops verification, `resumeCall` and the
+  delegated reservation recovery (`#interrupted`) with `call_record_inconsistent` before any write.
+- **USDC identity and its one exception:** USDC calls keep their bytes (golden hashes of the local hand-off
+  scenarios, generation procedure in the test) with ONE stated exception: a restricted USDC profile is now
+  refused by the client before any quote for a payer that is not listed (stage `capacity`, reason
+  `execution_capacity:profile_restricted`). `--acceptance` with `--mode witness-executor` is accepted for either
+  asset when the witness publishes restricted profiles and the payer is listed.
+- **Toolkit:** `--inbound usdc|zusdc`; one pin per process; a task whose mandate asset differs from the
+  configuration's is refused in `reserve` with `inbound_asset_unavailable` before any quote; setup on an existing
+  zUSDC configuration without `--inbound` stops and writes nothing; each zUSDC call reads the description once;
+  `restricted.profiles` must equal the catalogue's marks or zUSDC is unavailable. A 0.1.2 toolkit ignores
+  `inboundAsset` and would create USDC mandates.
+- **For CZ2:** `reportNonClaims` is not asset-aware; `create_mandate` sees only APIs with a usable zUSDC entry.
+- **For CZ3:** call `deps.recipientCheck` between `call_signed` and the purchase; update `inboundPayment` before
+  the purchase lines; cover crashes around that update; a `not_released` line must carry the record; the catalogue
+  entry's `coordinator` member is unread today.
+- **For E3:** doubles must emit the full quote shape of the fixture; harness signers that drop the second
+  `signInbound` argument make a production zUSDC signer refuse; the mandate's `profileId` is the zUSDC entry's.
+- **Not shown by CZ1:** zUSDC end to end through the requester-executor and worker-executor transports, a real
+  Router or Coordinator, real signatures on chain; byte identity for transports other than the local hand-off;
+  the rules of `plainDataSnapshot` mutated one by one. When a child's recovery stops with `#notRecorded`, the
+  root hire of the delegated double still ends `done` (behaviour that existed before CZ1).
+- Full suite on the integrated tree: 3567 passed, 3 skipped, 1 todo.

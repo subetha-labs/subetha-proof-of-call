@@ -2,16 +2,16 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { ensConfigFromEnv } from "../../identity/src/ens.js";
-import { BODY_PRIVACY_STATE, isWitnessOrigin, type BodyPrivacyState } from "../../protocol/src/index.js";
+import { BODY_PRIVACY_STATE, isWitnessOrigin, type BodyPrivacyState, type InboundAsset } from "../../protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../../runtime/src/fsutil.js";
 import { WORKER_EXECUTOR_MODE, type TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
-import { workerExecutorDisclosureLines } from "../../../agents/requester/src/plan-call.js";
-import { childNamesValid, CONFIG_VERSION, configFile, executionModeOf, fundingKeyAddress, readConfig, readRouterAccess, type PocConfig } from "./config.js";
+import { workerExecutorDisclosureLines, ZUSDC_DISCLOSURES } from "../../../agents/requester/src/plan-call.js";
+import { childNamesValid, CONFIG_VERSION, configFile, executionModeOf, fundingKeyAddress, inboundAssetChoice, readConfig, readRouterAccess, type PocConfig } from "./config.js";
 import { absoluteAsWritten, buildSteps, checkDeliveryBinary, checkSrs, insideDeliveryPackage, packagedDeliveryBin } from "./delivery.js";
 import { MODE_DETAIL_TEXT, modeDecision } from "./mode.js";
-import { deliveryPackageName, INBOUND, PLATFORMS, ROUTER_SOURCE, TOOLKIT_VERSION } from "./pins.js";
+import { deliveryPackageName, INBOUND, INBOUND_ASSETS, PLATFORMS, ROUTER_SOURCE, TOOLKIT_VERSION } from "./pins.js";
 import { defaultSrsFile } from "./srs.js";
-import { fetchWitnessDescription, providersOfCatalogue, type ModeAdvertisement } from "./witness-client.js";
+import { fetchWitnessDescription, inboundEntriesOf, providersOfCatalogue, type ModeAdvertisement, type WitnessDescription } from "./witness-client.js";
 
 /**
  * `poc setup` (requirements P-1, P-3): checks the prerequisites, records where the funding key, the Router access
@@ -152,7 +152,7 @@ export function workerExecutorKeptLine(acceptance: boolean): { readonly line: st
  * worker-executor configuration is never changed by a setup without `--mode` (`workerExecutorKeptLine`), except by
  * accepting the public-stage proposal of that same mode with its acknowledgement.
  */
-async function chooseMode(selection: ModeSelection, advertisement: ModeAdvertisement | undefined, payer: string | undefined, print: (line: string) => void, state: BodyPrivacyState = BODY_PRIVACY_STATE, previous?: { readonly mode: TaskExecutionMode; readonly acceptance: boolean }): Promise<ModeChoice> {
+async function chooseMode(selection: ModeSelection, advertisement: ModeAdvertisement | undefined, payer: string | undefined, print: (line: string) => void, state: BodyPrivacyState = BODY_PRIVACY_STATE, previous?: { readonly mode: TaskExecutionMode; readonly acceptance: boolean }, profileAcceptance = false): Promise<ModeChoice> {
   const stop = (line: string, hints: readonly string[] = []): ModeChoice => ({ ok: false, line, hints });
   if (previous?.mode === WORKER_EXECUTOR_MODE && selection.mode === undefined && !(selection.acknowledgeWorkerExecutor === true && workerExecutorPublic(advertisement, state))) {
     const kept = workerExecutorKeptLine(previous.acceptance);
@@ -170,8 +170,15 @@ async function chooseMode(selection: ModeSelection, advertisement: ModeAdvertise
   if (selection.acknowledgeWorkerExecutor === true && (selection.mode !== undefined || !workerExecutorPublic(advertisement, state))) return stop(`${WORKER_EXECUTOR_ACKNOWLEDGEMENT} goes with --mode worker-executor only (or with setup's proposal of that mode at its public stage)`);
   if (selection.mode === undefined && !acknowledged && !acceptance && workerExecutorPublic(advertisement, state)) return chooseWorkerExecutor(selection, advertisement, payer, state, print, true);
   if (selection.mode === "witness-executor") {
-    if (acceptance) return stop("--acceptance goes with --mode requester-executor only");
-    if (acknowledged || (await typed())) return { ok: true, mode: "witness-executor", acceptance: false };
+    // `--acceptance` with this mode exists for one thing only: a RESTRICTED PROFILE (design 7's matrix, the
+    // witness-executor rows) — a zUSDC entry in restricted acceptance (`--inbound zusdc`), or, in either asset, a
+    // witness that publishes restricted profiles at all (`restricted.profiles`; a USDC profile can be one). Without
+    // either there is nothing for it to select and it is refused as it always was. Where it applies it is held to the
+    // same rule as everywhere: the payer must be on the witness's published list.
+    const profilesRestricted = advertisement?.ok === true && advertisement.restricted !== undefined && advertisement.restricted.profiles.length > 0;
+    if (acceptance && !profileAcceptance && !profilesRestricted) return stop("--acceptance goes with --mode requester-executor only");
+    if (acceptance && !(payer !== undefined && advertisement?.ok === true && advertisement.restricted !== undefined && advertisement.restricted.payers.includes(payer))) return stop(`--acceptance refused: ${ACCEPTANCE_REFUSAL}`);
+    if (acknowledged || (await typed())) return { ok: true, mode: "witness-executor", acceptance };
     return stop(`--mode witness-executor needs --acknowledge-executor-plaintext: ${EXECUTOR_PLAINTEXT_NOTICE}`);
   }
   if (acknowledged) return stop("--acknowledge-executor-plaintext goes with --mode witness-executor only");
@@ -197,7 +204,62 @@ async function chooseMode(selection: ModeSelection, advertisement: ModeAdvertise
   return stop(line, [...hints, WITNESS_EXECUTOR_HINT]);
 }
 
+/**
+ * What `poc setup --inbound zusdc` prints besides the two lines shown before every zUSDC signature
+ * (`ZUSDC_DISCLOSURES`): requester-executor design 14.6, verbatim (requirement D-7).
+ */
+export const ZUSDC_SETUP_NOTICE =
+  "Each order has its own receiving address, prepared by the SubEtha v2 Coordinator, so the Router's receipts do not collect at one public address. Your paying address, the receiving address, the amount, the token, the transaction and the time remain public on chain; the Coordinator sees the payment authorization and the order; the Router knows the destination and the price.";
+/** Requirement D-6's last sentence (the quote window), with the bound this requester enforces itself (design 14.3). */
+export const ZUSDC_WINDOW_NOTICE = "A zUSDC quote is paid within about 120 s of being issued. This requester signs a zUSDC authorization only while it stays valid for between 10 s and 150 s; otherwise the call is not signed.";
+/** Why zUSDC is not selected; setup then stops and never selects USDC in its place. */
+export const INBOUND_STOP = "Setup stops here: it never selects the other asset on its own.";
+/**
+ * Why an existing zUSDC configuration is not touched by a setup that names no asset: such a setup neither keeps
+ * paying in zUSDC without the lines above having been shown in this run, nor changes the configuration to USDC. It
+ * stops, writes nothing, and says which explicit option does which.
+ */
+export function zusdcKeptLine(): { readonly line: string; readonly hints: readonly string[] } {
+  return {
+    line: `this configuration pays in zUSDC; a setup without --inbound never changes it or writes it again. ${INBOUND_STOP}`,
+    hints: [
+      "To keep paying in zUSDC and run setup again: --inbound zusdc (with --acceptance while the witness offers zUSDC only in restricted acceptance).",
+      "To pay in USDC for tasks created from now on: --inbound usdc. Existing tasks keep the asset of their mandate; a task of the other asset is refused, never paid in this one.",
+    ],
+  };
+}
+
+/**
+ * Whether the witness offers zUSDC to this setup (design 14.4, requirement Z-9), and under which condition. zUSDC is
+ * offered only for a description that states its modes and restrictions consistently and whose catalogue carries at
+ * least one exact zUSDC entry (`inboundEntriesOf`). When every such entry is marked `restricted`, it is offered only
+ * with `--acceptance` to a payer on the published list.
+ */
+function zusdcOffer(description: WitnessDescription | undefined, payer: string | undefined, acceptance: boolean): { readonly ok: true; readonly entries: number; readonly restrictedOnly: boolean } | { readonly ok: false; readonly line: string; readonly hints: readonly string[] } {
+  const stop = (line: string, hints: readonly string[] = []): { readonly ok: false; readonly line: string; readonly hints: readonly string[] } => ({ ok: false, line: `${line} ${INBOUND_STOP}`, hints });
+  if (description === undefined) return stop("zUSDC was not selected: the witness description could not be read, so it is not known whether the witness advertises zUSDC.");
+  const advertisement = description.executionModes;
+  if (!advertisement.ok) return stop(`zUSDC was not selected: ${MODE_DETAIL_TEXT[advertisement.reason]}, so its zUSDC entries are not used.`);
+  const entries = description.catalogue.profiles.flatMap((profile) => {
+    const read = inboundEntriesOf(profile);
+    return read.ok ? read.entries.filter((entry) => entry.asset === "zusdc") : [];
+  });
+  if (entries.length === 0) return stop("zUSDC was not selected: the witness does not advertise zUSDC for any API in its catalogue.");
+  const restrictedOnly = entries.every((entry) => entry.restricted === true);
+  if (restrictedOnly) {
+    const listed = payer !== undefined && advertisement.restricted !== undefined && advertisement.restricted.payers.includes(payer);
+    if (!acceptance) return stop("zUSDC was not selected: the witness offers zUSDC only in restricted acceptance, which this setup did not select.", [listed ? "Your payer address is on the witness's acceptance list: to take part, run setup again with --inbound zusdc --acceptance (and the mode's own options)." : "Restricted acceptance is for the payer addresses the witness lists; yours is not one of them."]);
+    if (!listed) return stop(`zUSDC was not selected: --acceptance refused: ${ACCEPTANCE_REFUSAL}.`);
+  }
+  return { ok: true, entries: entries.length, restrictedOnly };
+}
+
 export interface SetupInput {
+  /**
+   * `--inbound`: the asset the tasks created from now on pay in. Absent: USDC — unless the existing configuration pays
+   * in zUSDC, which a setup without the option never changes (`zusdcKeptLine`).
+   */
+  readonly inbound?: InboundAsset;
   readonly dataDir: string;
   /** Whether the data directory was chosen explicitly (then `poc mcp` must be told it too). */
   readonly dataDirGiven: boolean;
@@ -276,7 +338,13 @@ export async function setup(input: SetupInput): Promise<boolean> {
       print(`  ✓ payer address ${payerAddress} (the key stays in its file; it is read only when a payment or an execution request is signed)`);
     }
   }
-  print(`  testnet asset: ${INBOUND.symbol} ${INBOUND.asset} on ${INBOUND.chain} (${INBOUND.network}), ${INBOUND.decimals} decimals. Fund the payer address with test USDC from a Base Sepolia faucet; no real money is used.`);
+  // The asset named in THIS run (never the environment's, never carried over from the last setup: see below).
+  const wantsZusdc = input.inbound === "zusdc";
+  if (!wantsZusdc) print(`  testnet asset: ${INBOUND.symbol} ${INBOUND.asset} on ${INBOUND.chain} (${INBOUND.network}), ${INBOUND.decimals} decimals. Fund the payer address with test USDC from a Base Sepolia faucet; no real money is used.`);
+  else {
+    const token = INBOUND_ASSETS.zusdc;
+    print(`  testnet asset: ${token.symbol} ${token.asset} on ${token.chain} (${token.network}), ${token.decimals} decimals. Fund the payer address with test zUSDC (test USDC wrapped into zUSDC; the payer needs test ETH for those transactions); no real money is used.`);
+  }
 
   print("Witness");
   const witnessOrigin = input.witnessOrigin ?? previous?.witnessOrigin;
@@ -285,6 +353,8 @@ export async function setup(input: SetupInput): Promise<boolean> {
   let witness: PocConfig["witness"] | undefined;
   // What the description says about execution modes; stays undefined when the description could not be read.
   let advertisement: ModeAdvertisement | undefined;
+  // The description itself (its catalogue's `inbound` entries decide whether zUSDC is offered).
+  let description: WitnessDescription | undefined;
   if (witnessOrigin === undefined || !isWitnessOrigin(witnessOrigin)) fail("give --witness <origin> (https://host, no path)");
   else if (routerUrl === undefined || !isWitnessOrigin(routerUrl)) fail("--router-url must be an https origin (no path)");
   else {
@@ -292,12 +362,14 @@ export async function setup(input: SetupInput): Promise<boolean> {
     if (!described.ok) fail(`could not read ${witnessOrigin}/v1/witness (${described.reason})`);
     else {
       const d = described.value;
+      description = d;
       advertisement = d.executionModes;
       if (previous !== undefined && previous.witnessOrigin === witnessOrigin && previous.witness.routerRecipient !== d.routerRecipient) {
         print(`  ! the witness's Router recipient changed since the last setup (was ${previous.witness.routerRecipient})`);
       }
       print(`  witness origin:      ${d.origin}`);
-      print(`  Router recipient:    ${d.routerRecipient}   <- your payments go to this address`);
+      if (!wantsZusdc) print(`  Router recipient:    ${d.routerRecipient}   <- your payments go to this address`);
+      else print(`  Router recipient:    ${d.routerRecipient}   <- the recipient of USDC payments; a zUSDC payment goes to the receiving address of its own order instead (see "Inbound asset" below)`);
       print(`  executor version:    ${d.executorVersion}`);
       print(`  admission:           ${d.admission}`);
       print(`  catalogue:           ${d.catalogue.version}, ${d.catalogue.profiles.length} profile(s)`);
@@ -394,7 +466,7 @@ export async function setup(input: SetupInput): Promise<boolean> {
   {
     print("Execution mode (who runs the TLS session and the proof of each paid call)");
     for (const line of MODE_LINES) print(`  ${line}`);
-    const chosen = await chooseMode(input.selection, advertisement, payerAddress, print, input.bodyPrivacyState ?? BODY_PRIVACY_STATE, previous === undefined ? undefined : { mode: executionModeOf(previous), acceptance: previous.acceptance === true });
+    const chosen = await chooseMode(input.selection, advertisement, payerAddress, print, input.bodyPrivacyState ?? BODY_PRIVACY_STATE, previous === undefined ? undefined : { mode: executionModeOf(previous), acceptance: previous.acceptance === true }, wantsZusdc);
     if (!chosen.ok) {
       fail(chosen.line);
       for (const hint of chosen.hints) print(`  ${hint}`);
@@ -407,6 +479,39 @@ export async function setup(input: SetupInput): Promise<boolean> {
       if (chosen.mode === "requester-executor") print(`  ✓ execution mode: requester-executor (this machine runs the TLS session and the proof)${chosen.acceptance ? "; restricted acceptance: your payer address is on the witness's published list" : ""}`);
       else if (chosen.mode === WORKER_EXECUTOR_MODE) print(`  ✓ execution mode: worker-executor (the hired worker runs the TLS session and the proof on its own host; the lines above acknowledged)${chosen.acceptance ? "; restricted acceptance: your payer address is on the witness's published list" : ""}`);
       else print(`  ✓ execution mode: witness-executor (acknowledged: ${EXECUTOR_PLAINTEXT_NOTICE})`);
+    }
+  }
+
+  // The inbound asset of the tasks this configuration will create (design 14.4, requirement Z-9): USDC unless zUSDC is
+  // named in THIS run. Nothing is printed here for a setup that neither names an asset nor meets a zUSDC configuration,
+  // so such a setup reads exactly as before the asset could be chosen.
+  let inboundAsset: InboundAsset | undefined;
+  const previousAsset = previous === undefined ? undefined : inboundAssetChoice(previous);
+  if (input.inbound === undefined && previousAsset === "zusdc") {
+    print("Inbound asset (what your tasks pay the witness Router in)");
+    const kept = zusdcKeptLine();
+    fail(kept.line);
+    for (const hint of kept.hints) print(`  ${hint}`);
+  } else if (!wantsZusdc) {
+    inboundAsset = "usdc";
+    if (previousAsset === "zusdc") {
+      print("Inbound asset (what your tasks pay the witness Router in)");
+      print("  ! the inbound asset changes from zUSDC to USDC for tasks created from now on; existing tasks keep the asset of their mandate, and a zUSDC task is refused (never paid in USDC) while this configuration pays in USDC");
+    }
+  } else {
+    print("Inbound asset (what your tasks pay the witness Router in)");
+    const offer = zusdcOffer(description, payerAddress, input.selection.acceptance === true);
+    if (!offer.ok) {
+      fail(offer.line);
+      for (const hint of offer.hints) print(`  ${hint}`);
+    } else {
+      // Requirement D-6 and D-7: said here, in full, before the choice is recorded.
+      for (const line of ZUSDC_DISCLOSURES) print(`  ${line}`);
+      print(`  ${ZUSDC_SETUP_NOTICE}`);
+      print(`  ${ZUSDC_WINDOW_NOTICE}`);
+      if (previousAsset !== "zusdc" && previous !== undefined) print("  ! the inbound asset changes from USDC to zUSDC for tasks created from now on; existing tasks keep the asset of their mandate, and a USDC task is refused (never paid in zUSDC) while this configuration pays in zUSDC");
+      inboundAsset = "zusdc";
+      print(`  ✓ inbound asset: zUSDC (test), advertised by the witness for ${offer.entries} API(s)${offer.restrictedOnly ? "; restricted acceptance: your payer address is on the witness's published list" : ""}. There is no pinned recipient for zUSDC.`);
     }
   }
 
@@ -438,12 +543,12 @@ export async function setup(input: SetupInput): Promise<boolean> {
   if (childNames === undefined) print("  ! no sub-worker names (--child-names worker-01.<parent namespace>,…): a delegated hire is refused");
   else print(`  ✓ sub-workers R may hire: ${childNames.join(", ")}`);
 
-  if (!ok || fundingKeyFile === undefined || payerAddress === undefined || witnessOrigin === undefined || routerUrl === undefined || routerAccessFile === undefined || witness === undefined || deliveryBin === undefined || deliverySha256 === undefined || srsFile === undefined || executionMode === undefined) {
+  if (!ok || fundingKeyFile === undefined || payerAddress === undefined || witnessOrigin === undefined || routerUrl === undefined || routerAccessFile === undefined || witness === undefined || deliveryBin === undefined || deliverySha256 === undefined || srsFile === undefined || executionMode === undefined || inboundAsset === undefined) {
     print("Setup is not complete; nothing was written. Fix the lines marked ✗ and run setup again.");
     return false;
   }
   privateDir(input.dataDir);
-  const config: PocConfig = { version: CONFIG_VERSION, witnessOrigin, routerUrl, fundingKeyFile, payerAddress, routerAccessFile, deliveryBin, deliverySha256, deliverySource: fromPackage ? "package" : "own", srsFile, witness, ...ens, ...(childNames === undefined ? {} : { childNames }), executionMode, ...(acceptance ? { acceptance: true as const } : {}) };
+  const config: PocConfig = { version: CONFIG_VERSION, witnessOrigin, routerUrl, fundingKeyFile, payerAddress, routerAccessFile, deliveryBin, deliverySha256, deliverySource: fromPackage ? "package" : "own", srsFile, witness, ...ens, ...(childNames === undefined ? {} : { childNames }), executionMode, ...(acceptance ? { acceptance: true as const } : {}), ...(inboundAsset === "zusdc" ? { inboundAsset: "zusdc" as const } : {}) };
   writePrivateJson(configFile(input.dataDir), config);
   print(`Setup complete. Configuration: ${configFile(input.dataDir)}`);
   const mcpArgs = `mcp${input.dataDirGiven ? ` --data-dir ${input.dataDir}` : ""}`;

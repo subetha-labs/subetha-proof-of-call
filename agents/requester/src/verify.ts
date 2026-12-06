@@ -10,7 +10,6 @@ import {
   canonicalJson,
   HIRE_RECORD_VERSION,
   isChecksumAddress,
-  parseInboundRecord,
   parseProofCheck,
   routerBundleBound,
   SHA256_HEX_PATTERN,
@@ -25,7 +24,7 @@ import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { BUDGET_RESERVE_MS } from "../../../packages/runtime/src/owner-lock.js";
 import { attributionMissing, computeAttribution } from "./attribution.js";
 import { appendLedger, readLedger, reservationOf, summarize, type LedgerEvent } from "./ledger.js";
-import { callDirOf, callKindOf, callModeConsistent, callWitnessOriginOf, cleanUpDecidedCall, loadCall, tryDecisionLock, QUARANTINE_MESSAGE, sessionPhase, transportOf, type CallRecord } from "./plan-call.js";
+import { callDirOf, callKindOf, callModeConsistent, callWitnessOriginOf, cleanUpDecidedCall, inboundPaymentOf, loadCall, tryDecisionLock, QUARANTINE_MESSAGE, sessionPhase, transportOf, type CallRecord } from "./plan-call.js";
 import type { RouterPort } from "./router.js";
 import { EXECUTION_RECORD_VERSION, executionFile, readExecution, type RequesterTransport } from "./transport-local.js";
 import { LOCAL_BUNDLE_FILE } from "./transport-requester-executor.js";
@@ -268,11 +267,16 @@ export function recordUnverified(
     // A worker-executor call that ended before its execution request existed is still that mode's call
     // (`CallRecord.planned`): its verdict carries the mode's non-claims and the attribution member.
     const kind = callKindOf(call);
+    // The payment record of a zUSDC call is the call's own (`call.json`); the verdict repeats it and its non-claims
+    // follow it. A member that is not a payment record is not read as "a USDC call": nothing is recorded.
+    const payment = inboundPaymentOf(call);
+    if (!payment.ok) return { ok: false, reason: CALL_RECORD_INCONSISTENT };
     const decided = decideVerdict({
       expect: { taskId: call.taskId, callNumber: call.callNumber, orderId: call.orderId, paymentId: call.paymentId, intentSha256: call.intentSha256, host: call.api.host, path: call.api.path, tlsMode: call.tls.mode, amounts: { upstream: call.amounts.upstream, routerFee: call.amounts.routerFee, workerReward: "0", asset: call.amounts.asset, network: call.amounts.network } },
       earlyReason: reason,
       alreadyVerified: false,
       transport: kind === "witness" || kind === "requester-executor" || kind === "worker-executor" ? kind : "local",
+      ...(payment.payment === undefined ? {} : { inboundPayment: payment.payment }),
     });
     // Worker-executor: every verdict of the mode carries both predicates; a call that is not verified is never attributed.
     const verdict = kind === "worker-executor" ? withAttribution(decided, NOT_VERIFIED_ATTRIBUTION) : decided;
@@ -387,9 +391,9 @@ function parseSavedVerdict(saved: unknown, call: CallRecord, dir: string, home: 
   // The payment record is the call's own (R's `call.json`, the authority; written for a zUSDC call only): the verdict
   // carries exactly that record or none, and the list is the complete list `callNonClaims` gives for it — no line
   // more, none less. A verdict cannot add a payment record, a recipient check or a non-claim of its own.
-  const recorded = (call as { readonly inboundPayment?: unknown }).inboundPayment;
-  const callPayment = recorded === undefined ? undefined : parseInboundRecord(recorded);
-  if (recorded !== undefined && callPayment === undefined) return undefined;
+  const recorded = inboundPaymentOf(call);
+  if (!recorded.ok) return undefined;
+  const callPayment = recorded.payment;
   const payment = saved["inboundPayment"];
   if ((payment === undefined) !== (callPayment === undefined) || (payment !== undefined && !sameJson(payment, callPayment))) return undefined;
   // The list is the one of the release's CURRENT body-privacy state (WM-7, WD-7). So a requester-executor verdict saved
@@ -653,6 +657,10 @@ async function verifyLocked(deps: VerifyDeps, options: VerifyOptions, loaded: No
   const reservation = reservationOf(readLedger(ledgerFile), call.callNumber);
   if (reservation === undefined && call.planned !== undefined) return { ok: false, reason: "call_not_reserved" };
   if (reservation !== undefined && !callModeConsistent(call, reservation)) return { ok: false, reason: CALL_RECORD_INCONSISTENT };
+  // The payment record of a zUSDC call (`call.json`, the authority): carried into the verdict as it is. A member that
+  // is not a payment record is refused here — the call is never decided as if it had been paid in USDC.
+  const payment = inboundPaymentOf(call);
+  if (!payment.ok) return { ok: false, reason: CALL_RECORD_INCONSISTENT };
   const verdictFile = path.join(dir, "verdict.json");
   if (decidedOnceKind(call) !== undefined) {
     // Read under the lock: in these two modes ANY verdict an earlier or concurrent run recorded is the call's verdict.
@@ -898,6 +906,7 @@ async function verifyLocked(deps: VerifyDeps, options: VerifyOptions, loaded: No
     ...(worker.bundleSha256 === undefined ? {} : { decryptedBundleSha256: worker.bundleSha256 }),
     alreadyVerified,
     transport: transport.kind,
+    ...(payment.payment === undefined ? {} : { inboundPayment: payment.payment }),
   });
   // Worker-executor (design 8.3): the second predicate, computed only now that the first is decided, from the saved
   // files — the grant, the witness's view as `collect` saved it, the worker's statement and the bundle R verified.

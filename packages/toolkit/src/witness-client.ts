@@ -1,5 +1,6 @@
-import { isChecksumAddress, isWitnessOrigin, SESSION_PATH_PREFIX, SESSION_UPGRADE_TOKEN } from "../../protocol/src/index.js";
+import { isChecksumAddress, isWitnessOrigin, SESSION_PATH_PREFIX, SESSION_UPGRADE_TOKEN, ZUSDC_PIN, type InboundAsset } from "../../protocol/src/index.js";
 import { RequesterCore, type Provider, type TaskExecutionMode } from "../../../agents/requester-mcp/src/core.js";
+import { INBOUND_ASSETS } from "./pins.js";
 
 /**
  * `GET <witness>/v1/witness` (design 4.1, requirements Q-8): the witness's public description, read by `poc setup`
@@ -248,15 +249,128 @@ export async function boundedBody(response: Response, maxBytes: number): Promise
 }
 
 /**
+ * One `inbound` entry of a catalogue profile (requester-executor design 14.4): an asset the profile's API can be paid
+ * in, and the Router profile to quote for it. `asset` is the discriminator; `assetAddress` the token's address.
+ * (An entry's `coordinator` member is not read here: it belongs to the recipient check, design 14.9.)
+ */
+export interface CatalogueInboundEntry {
+  readonly asset: InboundAsset;
+  readonly network: string;
+  readonly assetAddress: string;
+  readonly rail: "x402" | "subetha-exact";
+  readonly profileId: string;
+  /** The entry is in restricted acceptance (design 7, 14.4): quoted only for a payer on the witness's list. */
+  readonly restricted?: true;
+}
+
+/** A Router profile id as a mandate may name it (the rule of the mandate parser and of the provider entries). */
+const ROUTER_PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAX_INBOUND_ENTRIES = 4;
+
+/**
+ * The `inbound` entries of one catalogue profile, read strictly. Rules:
+ *  - the profile is an object with its own `profileId` (a Router profile id);
+ *  - no `inbound` member: ONE entry — USDC on the profile's own `profileId` (what a toolkit released before the
+ *    member existed reads, and keeps paying);
+ *  - an `inbound` member: an array of 1 to 4 entries, at most one per asset; each an object whose `asset` is `usdc` or
+ *    `zusdc`, whose `network`, `assetAddress` (hex case ignored) and `rail` are exactly that asset's (USDC: Base
+ *    Sepolia, the test USDC token, `x402`; zUSDC: the three values of `ZUSDC_PIN`), whose `profileId` is a Router
+ *    profile id, and whose `restricted`, when present, is `true`. The USDC entry names the profile's own `profileId`;
+ *    the zUSDC entry names ANOTHER one (the Router keys the source rail by profile);
+ *  - anything else is `{ ok: false }`: the entries of that profile are not used at all (so a profile is never paid in
+ *    an asset its entry does not state exactly). Members this reader does not know are ignored.
+ */
+export function inboundEntriesOf(profile: unknown): { readonly ok: true; readonly entries: readonly CatalogueInboundEntry[] } | { readonly ok: false } {
+  if (!isRecord(profile)) return { ok: false };
+  const own = profile["profileId"];
+  if (typeof own !== "string" || !ROUTER_PROFILE_ID.test(own)) return { ok: false };
+  const usdc = INBOUND_ASSETS.usdc;
+  const raw = profile["inbound"];
+  if (raw === undefined) return { ok: true, entries: [{ asset: "usdc", network: usdc.network, assetAddress: usdc.asset, rail: usdc.rail, profileId: own }] };
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_INBOUND_ENTRIES) return { ok: false };
+  const entries: CatalogueInboundEntry[] = [];
+  for (const entry of raw as readonly unknown[]) {
+    if (!isRecord(entry)) return { ok: false };
+    const asset = entry["asset"];
+    if (asset !== "usdc" && asset !== "zusdc") return { ok: false };
+    if (entries.some((seen) => seen.asset === asset)) return { ok: false };
+    const expected = asset === "usdc" ? { network: usdc.network, assetAddress: usdc.asset, rail: usdc.rail } : { network: ZUSDC_PIN.network, assetAddress: ZUSDC_PIN.assetAddress, rail: ZUSDC_PIN.rail };
+    const address = entry["assetAddress"];
+    if (entry["network"] !== expected.network || typeof address !== "string" || address.toLowerCase() !== expected.assetAddress.toLowerCase() || entry["rail"] !== expected.rail) return { ok: false };
+    const profileId = entry["profileId"];
+    if (typeof profileId !== "string" || !ROUTER_PROFILE_ID.test(profileId)) return { ok: false };
+    if ((asset === "usdc") !== (profileId === own)) return { ok: false };
+    const restricted = entry["restricted"];
+    if (restricted !== undefined && restricted !== true) return { ok: false };
+    entries.push({ asset, network: expected.network, assetAddress: expected.assetAddress, rail: expected.rail, profileId, ...(restricted === true ? { restricted: true as const } : {}) });
+  }
+  return { ok: true, entries };
+}
+
+/**
+ * The catalogue entry that says `profileId` is quoted in `asset`: the entry of that asset, with exactly that Router
+ * profile id, in a profile whose `inbound` reads strictly (`inboundEntriesOf`). `undefined`: the catalogue does not
+ * advertise that profile for that asset (it never did, or the entry is gone or no longer exact).
+ */
+export function inboundEntryFor(profiles: readonly unknown[], asset: InboundAsset, profileId: string): CatalogueInboundEntry | undefined {
+  for (const profile of profiles) {
+    const read = inboundEntriesOf(profile);
+    if (!read.ok) continue;
+    const entry = read.entries.find((candidate) => candidate.asset === asset && candidate.profileId === profileId);
+    if (entry !== undefined) return entry;
+  }
+  return undefined;
+}
+
+/** Whether a description offers a restricted catalogue entry to this configuration: `acceptance` and its payer listed. */
+function restrictedMember(description: WitnessDescription, membership: { readonly acceptance: boolean; readonly payer: string } | undefined): boolean {
+  const advertisement = description.executionModes;
+  return membership !== undefined && membership.acceptance && advertisement.ok && advertisement.restricted !== undefined && advertisement.restricted.payers.includes(membership.payer);
+}
+
+/**
  * Q-8: the catalogue's profiles as paid APIs, with the local ceiling applied (a profile whose upstream price alone is
  * above the per-call ceiling is left out). Every profile must be exactly a provider entry, else none is used.
+ *
+ * `asset` (default `usdc`): the inbound asset the mandates built from these providers pay in.
+ *  - `usdc`: exactly the reading before the asset could be chosen — each provider with the profile's own `profileId`;
+ *    the `inbound` member is not consulted.
+ *  - `zusdc` (design 14.4): only the profiles whose `inbound` advertises zUSDC exactly (`inboundEntriesOf`), each with
+ *    the Router profile id of ITS zUSDC ENTRY (never the profile's own, which is the USDC one); a profile without
+ *    such an entry is left out — it is never offered in USDC instead. The description must state its modes and
+ *    restrictions consistently (`executionModes.ok`), else no entry is used; an entry marked `restricted` is offered
+ *    only to a configuration that selected acceptance and whose payer is on the published list (`membership`).
+ *    No profile left: `witness_catalogue_without_zusdc`.
  */
-export function providersOfCatalogue(description: WitnessDescription, maxPerCallAtomic: bigint): { readonly ok: true; readonly providers: readonly Provider[]; readonly leftOut: readonly string[] } | { readonly ok: false; readonly reason: string } {
+export function providersOfCatalogue(
+  description: WitnessDescription,
+  maxPerCallAtomic: bigint,
+  asset: InboundAsset = "usdc",
+  membership?: { readonly acceptance: boolean; readonly payer: string },
+): { readonly ok: true; readonly providers: readonly Provider[]; readonly leftOut: readonly string[] } | { readonly ok: false; readonly reason: string } {
   if (description.catalogue.profiles.length === 0) return { ok: false, reason: "witness_catalogue_empty" };
   const parsed = RequesterCore.providersOf(description.catalogue.profiles);
   if (!parsed.ok) return { ok: false, reason: "witness_catalogue_unreadable" };
-  const providers = parsed.value.filter((provider) => BigInt(provider.upstream.maxAmount) <= maxPerCallAtomic);
-  const leftOut = parsed.value.filter((provider) => !providers.includes(provider)).map((provider) => provider.id);
+  if (asset === "usdc") {
+    const providers = parsed.value.filter((provider) => BigInt(provider.upstream.maxAmount) <= maxPerCallAtomic);
+    const leftOut = parsed.value.filter((provider) => !providers.includes(provider)).map((provider) => provider.id);
+    if (providers.length === 0) return { ok: false, reason: "witness_catalogue_above_ceiling" };
+    return { ok: true, providers, leftOut };
+  }
+  // zUSDC. One provider per catalogue profile, in order (`providersOf` reads each profile into one provider).
+  if (parsed.value.length !== description.catalogue.profiles.length) return { ok: false, reason: "witness_catalogue_unreadable" };
+  const member = restrictedMember(description, membership);
+  const inAsset: Provider[] = [];
+  const leftOut: string[] = [];
+  parsed.value.forEach((provider, index) => {
+    const read = description.executionModes.ok ? inboundEntriesOf(description.catalogue.profiles[index]) : { ok: false as const };
+    const entry = read.ok ? read.entries.find((candidate) => candidate.asset === "zusdc") : undefined;
+    if (entry === undefined || (entry.restricted === true && !member)) leftOut.push(provider.id);
+    else inAsset.push({ ...provider, profileId: entry.profileId });
+  });
+  if (inAsset.length === 0) return { ok: false, reason: "witness_catalogue_without_zusdc" };
+  const providers = inAsset.filter((provider) => BigInt(provider.upstream.maxAmount) <= maxPerCallAtomic);
+  for (const provider of inAsset) if (!providers.includes(provider)) leftOut.push(provider.id);
   if (providers.length === 0) return { ok: false, reason: "witness_catalogue_above_ceiling" };
   return { ok: true, providers, leftOut };
 }

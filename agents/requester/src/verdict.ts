@@ -190,6 +190,13 @@ export function decideVerdict(input: {
    * design 11.2) — the last two worded for the release's body-privacy state (`verdictNonClaims`). Default `local`.
    */
   readonly transport?: ExecutionTransportKind;
+  /**
+   * The payment record of a call paid in zUSDC, exactly as the call's own record (`call.json`) holds it; absent for a
+   * USDC call. The verdict carries it under the same name, and `nonClaims` then end with the zUSDC lines for it
+   * (`verdictNonClaims(transport, inboundPayment)`): the unverified-recipient pair, or the verified form when the
+   * record says `coordinator_verified`. Without it the verdict is the one before this member existed, byte for byte.
+   */
+  readonly inboundPayment?: InboundRecord;
 }): Verdict {
   const { expect, router, decrypt, result } = input;
   const proofCheck: ProofCheck | undefined = input.proofCheck ?? (decrypt?.verifiedBundleBeforeDecrypt === true ? { by: "requester", verifiedBundleBeforeDecrypt: true } : undefined);
@@ -237,7 +244,8 @@ export function decideVerdict(input: {
     },
     amounts: expect.amounts,
     unverifiedReason: reason,
-    nonClaims: verdictNonClaims(input.transport ?? "local"),
+    nonClaims: verdictNonClaims(input.transport ?? "local", input.inboundPayment),
+    ...(input.inboundPayment === undefined ? {} : { inboundPayment: input.inboundPayment }),
   };
 }
 

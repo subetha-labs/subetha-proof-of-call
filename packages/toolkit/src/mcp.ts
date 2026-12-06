@@ -7,12 +7,13 @@ import { ceilingFromEnv, HireBudget } from "../../../agents/requester-mcp/src/bu
 import { RequesterCore, WORKER_EXECUTOR_MODE, type CoreDeps, type Provider, type Result } from "../../../agents/requester-mcp/src/core.js";
 import { exitWith, lockMessage, toolkitServerFor, type ToolkitCore } from "../../../agents/requester-mcp/src/tools.js";
 import type { Lab } from "../../runtime/src/lab.js";
-import { ensEnvOf, executionModeOf, readConfig, readFundingKey, readRouterAccess, privateFileTrouble, tasksDir, type PocConfig } from "./config.js";
+import { ZUSDC_PIN, type InboundPin } from "../../protocol/src/index.js";
+import { ensEnvOf, executionModeOf, inboundAssetChoice, readConfig, readFundingKey, readRouterAccess, privateFileTrouble, tasksDir, type PocConfig } from "./config.js";
 import { platformRefusal, trustedLab } from "./delivery.js";
-import { MODE_DETAIL_TEXT, modeDecision, modesAvailableText, transportForHome, workerExecutorFor, type ModeDeps } from "./mode.js";
-import { DEFAULT_CEILINGS, DELIVERY_SHA256_PINS, INBOUND, TOOLKIT_VERSION } from "./pins.js";
+import { MODE_DETAIL_TEXT, modeDecision, modesAvailableText, transportForHome, workerExecutorFor, type InboundWiring, type ModeDeps } from "./mode.js";
+import { DEFAULT_CEILINGS, DELIVERY_SHA256_PINS, INBOUND, INBOUND_ASSETS, TOOLKIT_VERSION } from "./pins.js";
 import { connectDaemon, DaemonCore } from "./serve-client.js";
-import { fetchWitnessDescription, providersOfCatalogue, type ModeAdvertisement } from "./witness-client.js";
+import { fetchWitnessDescription, providersOfCatalogue, type ModeAdvertisement, type WitnessDescription } from "./witness-client.js";
 
 /** Everything a requester core needs except the data directory it owns. */
 export interface PreparedRequester {
@@ -109,17 +110,28 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
   const providers: Provider[] = [];
   let leftOut = 0;
   let lastAdvertisement: ModeAdvertisement | undefined;
+  // The asset the tasks created by this configuration pay in (design 14.4): USDC unless setup recorded zUSDC. It
+  // decides, together and never apart: the mandates' `inbound`, the Router profile of each paid API (the catalogue
+  // entry of that asset), the one pin the signer holds, and what a task of the other asset is refused for.
+  const inboundAsset = inboundAssetChoice(config);
+  const inboundToken = INBOUND_ASSETS[inboundAsset];
+  const membership = { acceptance: config.acceptance === true, payer: config.payerAddress };
+  // The last description the gate found usable (the inbound check of a USDC task reads it; see `InboundWiring`).
+  let lastDescription: WitnessDescription | undefined;
   type Load = { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly recipientChanged?: true };
   const load = async (): Promise<Load> => {
     const described = await fetchWitnessDescription(config.witnessOrigin, options.fetch);
     if (!described.ok) return { ok: false, reason: `the witness description cannot be read (${described.reason})` };
     if (described.value.routerRecipient !== config.witness.routerRecipient) return { ok: false, recipientChanged: true, reason: "the witness's Router recipient differs from the one trusted at setup; run poc setup again to review it" };
     lastAdvertisement = described.value.executionModes;
-    const catalogue = providersOfCatalogue(described.value, maxPerCall.value);
+    // USDC: the call as it always was (two arguments). zUSDC: only the APIs the catalogue advertises in zUSDC, each
+    // on the Router profile of its zUSDC entry; an API without one is not offered at all, never in USDC instead.
+    const catalogue = inboundAsset === "usdc" ? providersOfCatalogue(described.value, maxPerCall.value) : providersOfCatalogue(described.value, maxPerCall.value, inboundAsset, membership);
     if (!catalogue.ok) return { ok: false, reason: `the witness catalogue cannot be used (${catalogue.reason})` };
     // The core reads this array at every use: filling it is what makes the paid APIs known to it.
     providers.splice(0, providers.length, ...catalogue.providers);
     leftOut = catalogue.leftOut.length;
+    lastDescription = described.value;
     return { ok: true };
   };
   const clock = options.now ?? Date.now;
@@ -144,6 +156,7 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
         if (!result.ok && last.ok) say(`poc: ${newWorkRefusal(result.reason)}`);
         // A catalogue that is no longer vouched for is not offered: the core knows no paid API until a good read.
         if (!result.ok) providers.splice(0, providers.length);
+        if (!result.ok) lastDescription = undefined;
         failures = result.ok ? 0 : failures + 1;
         last = result;
         readAt = clock();
@@ -168,10 +181,17 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
     return { ok: false, reason: NEW_WORK_REFUSED };
   };
 
-  // The key is read from its file each time something is signed, and dropped after. An inbound offer is signed only
-  // when it pays the Router recipient trusted at setup, on Base Sepolia, in test USDC (checked before the key is read).
+  // The key is read from its file each time something is signed, and dropped after. The signer holds ONE pin, the one
+  // of the configured asset, checked before the key is read (design 14.3):
+  //  - USDC: an inbound offer is signed only when it pays the Router recipient trusted at setup, on Base Sepolia, in
+  //    test USDC;
+  //  - zUSDC: there is no recipient to pin, so the signer applies every row of `ZUSDC_PIN` to the quote the offer
+  //    belongs to (network, token, rail, domain, nonce, validity, the 150 s lifetime bound, the 0.02 cap, the
+  //    recipient being the quote's own) and signs nothing in USDC.
+  // No recipient check through the Coordinator is configured (`PlanCallDeps.recipientCheck` stays unset).
   const readKey = (): string | undefined => readFundingKey(config.fundingKeyFile);
-  const productionRouter = routerFromAccess({ baseUrl: config.routerUrl, principalId: access.access.principalId, token: access.access.token }, readKey, { payTo: config.witness.routerRecipient, network: INBOUND.network, asset: INBOUND.asset });
+  const inboundPin: InboundPin = inboundAsset === "zusdc" ? ZUSDC_PIN : { asset: "usdc", network: INBOUND.network, assetAddress: INBOUND.asset, payTo: config.witness.routerRecipient };
+  const productionRouter = routerFromAccess({ baseUrl: config.routerUrl, principalId: access.access.principalId, token: access.access.token }, readKey, inboundPin, clock);
   const router = options.ports?.router ?? productionRouter;
   const labPort = options.ports?.lab ?? lab.lab;
   // The funding key's EIP-191 signature (execution requests, and the grants of worker-executor mode): always the
@@ -180,7 +200,11 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
 
   // The transport of each task is the one of the mode recorded in its home (requester-executor design 7): never the
   // other one, whatever the witness says now. A refusal for the mode is said on standard error (or in the service log).
-  const transportFor = transportForHome({ ...options.mode, config, access: access.access, signText, log: say, spendGate, ...(options.fetch === undefined ? {} : { fetch: options.fetch }), ...(env["PATH"] === undefined ? {} : { pathEnv: env["PATH"] }) });
+  // Every transport also runs the inbound check before a quote (`inboundDecision`): the asset of the task's own
+  // mandate against this configuration's, the zUSDC catalogue entry of the profile about to be quoted, and the
+  // restricted profiles.
+  const inboundWiring: InboundWiring = { asset: inboundAsset, described: () => lastDescription };
+  const transportFor = transportForHome({ ...options.mode, config, access: access.access, signText, log: say, spendGate, inbound: inboundWiring, ...(options.fetch === undefined ? {} : { fetch: options.fetch }), ...(env["PATH"] === undefined ? {} : { pathEnv: env["PATH"] }) });
   // Worker-executor mode, per home (tasks 4A, WT1): WR3's factory and mode members for a home recorded in that mode,
   // from what is built above for the other transports — the configured witness origin with the same Router access
   // (the owner credentials of the grant routes), the same `signText` (no second key read, no new secret), the payer
@@ -192,13 +216,13 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
     mode: { witness: httpGrantWitnessAccess({ origin: config.witnessOrigin, access: access.access }), signText, payerAddress: config.payerAddress, deliveryPins: DELIVERY_SHA256_PINS, ...(hireClock === undefined ? {} : { now: hireClock.now, sleep: hireClock.sleep }) },
     spendGate,
     log: say,
+    inbound: inboundWiring,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   });
   // New tasks are created in the configured mode. The server starts whatever the witness says about it; what a
   // requester-executor or worker-executor task will meet right now is only stated.
   const mode = executionModeOf(config);
   const offered = modeDecision({ mode, acceptance: config.acceptance === true, payer: config.payerAddress, advertisement: lastAdvertisement });
-  const membership = { acceptance: config.acceptance === true, payer: config.payerAddress };
   // The description read NOW for a decision about a new hire's mode (not the gate's copy, which may be up to
   // DESCRIPTION_FRESH_MS old): bounded as every read of it (15 s, 256 KiB, no redirect). A read that fails, or a
   // description naming another Router recipient, is a refusal — never an older answer.
@@ -257,7 +281,8 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
       lab: labPort,
       providers,
       limits: { maxTotalAtomic: maxTotal.value, maxPerCallAtomic: maxPerCall.value, maxCalls: 6, maxExpiryMinutes: 60 },
-      inbound: { network: INBOUND.network, asset: INBOUND.asset },
+      // The mandates' `inbound`: the token ADDRESS of the configured asset (`inboundAssetOf` maps it back).
+      inbound: { network: inboundToken.network, asset: inboundToken.asset },
       trust: "mozilla",
       // No worker runs on this machine: workers are hired by ENS name (RequesterCore.hireEns).
       startWorker: () => {
@@ -274,7 +299,7 @@ export async function prepareRequester(dataDir: string, env: Readonly<Record<str
     },
     ...(ens.resolve === undefined ? {} : { resolve: ens.resolve }),
     newWork,
-    summary: `witness ${config.witnessOrigin}, payer ${config.payerAddress}, ${apis}, ENS ${ens.seam === undefined ? "not configured" : "on"}, new tasks in ${mode} mode${refusedText}`,
+    summary: `witness ${config.witnessOrigin}, payer ${config.payerAddress}, ${apis}, ENS ${ens.seam === undefined ? "not configured" : "on"}, new tasks in ${mode} mode${refusedText}${inboundAsset === "zusdc" ? ", new tasks pay in test zUSDC (per-order recipient taken from the witness Router's quote; no pinned recipient)" : ""}`,
   };
 }
 

@@ -8,16 +8,21 @@ import {
   bodyPrivacySentence,
   canonicalFinalOrder,
   deriveOrderId,
+  inboundAssetOf,
   isWitnessOrigin,
   MAX_FINAL_ORDER_BYTES,
   MIN_SESSION_MS,
+  parseInboundRecord,
   parseMandate,
   witnessRequestId,
   WORKER_EXECUTOR_THRESHOLDS,
   workerExecutorDisclosures,
+  ZUSDC_PIN,
   type BodyPrivacyState,
   type ExecutionTransportKind,
+  type InboundRecord,
   type Mandate,
+  type RecipientCheck,
   type TlsMode,
   type TransportStartResult,
   type Trust,
@@ -27,7 +32,7 @@ import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { acquire, inspect } from "../../../packages/runtime/src/owner-lock.js";
 import { testPausePoint } from "../../../packages/runtime/src/test-pause.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
-import { checkQuote, expiryRefusal, precheck, profileOf, type IntentFacts } from "./policy.js";
+import { checkInboundPin, checkQuote, expiryRefusal, plainDataSnapshot, precheck, profileOf, type IntentFacts } from "./policy.js";
 import type { Handover, PrivateQuote, RouterPort } from "./router.js";
 import { EXECUTION_RECORD_VERSION, LocalHandoffTransport, localHandoffFile, readExecution, readLocalHandoff, updateExecution, writeExecution, type RequesterTransport } from "./transport-local.js";
 import { RequesterExecutorTransport, resumeSession, SESSION_REFUSAL_MESSAGES } from "./transport-requester-executor.js";
@@ -105,6 +110,16 @@ export function disclosuresFor(kind: RequesterTransport["kind"], state: BodyPriv
 }
 
 /**
+ * The two further lines logged before a call paid in zUSDC is signed, in every execution mode, after the lines of the
+ * call's transport kind (requester-executor design 14.6, requirement D-6; verbatim). They speak of the payment only:
+ * nothing in them depends on the body-privacy state. Never logged for a USDC call.
+ */
+export const ZUSDC_DISCLOSURES: readonly string[] = Object.freeze([
+  "This call is paid in test zUSDC. The receiving address differs per order and this requester cannot check it against a pinned value; it trusts the witness Router's quote for the recipient, bounded by your mandate. At most 0.02 zUSDC per payment.",
+  "A malicious or compromised Router could direct these payments to an address of its choosing: this requester cannot establish that an address was prepared by the Coordinator. What it pins (network, token, amount cap, nonce, validity) bounds the spending but does not authenticate the destination. The loss can add up to your mandate's total, within your existing ceilings. With USDC the recipient is pinned. Neither asset guarantees delivery.",
+]);
+
+/**
  * What the user is told when this data directory is quarantined (requirements E-5, as amended): something a previous
  * run started here could not be confirmed stopped. Logged whenever that state refuses or holds back a call.
  */
@@ -165,6 +180,26 @@ export interface CallRecord {
    * that says which mode's rules its verdict follows. Read through `callKindOf` / `callWitnessOriginOf`.
    */
   readonly planned?: { readonly transport: "worker-executor"; readonly witnessOrigin: string };
+  /**
+   * A call paid in zUSDC only (absent for a USDC call, whose record is unchanged): the payment record of the call
+   * (requester-executor design 6, 14.3) — the asset, the recipient the QUOTE named for this one order (there is no
+   * pinned recipient to compare it with) and the result of the recipient check. Written with the first `call.json`,
+   * before the ledger reservation and before anything is signed. This record is the authority: the purchase lines of
+   * the ledger and the verdict repeat it, and verification and the audit compare them with it (`inboundPaymentOf`).
+   */
+  readonly inboundPayment?: InboundRecord;
+}
+
+/**
+ * The payment record of a call as its own record holds it. `{ ok: true }` without `payment`: a USDC call (no member).
+ * `{ ok: false }`: the member is there and is not a payment record — such a call is neither treated as a USDC call
+ * nor given a record made up here; its callers refuse it.
+ */
+export function inboundPaymentOf(call: { readonly inboundPayment?: unknown }): { readonly ok: true; readonly payment?: InboundRecord } | { readonly ok: false } {
+  const recorded: unknown = call.inboundPayment;
+  if (recorded === undefined) return Object.hasOwn(call, "inboundPayment") ? { ok: false } : { ok: true };
+  const payment = parseInboundRecord(recorded);
+  return payment === undefined ? { ok: false } : { ok: true, payment };
 }
 
 /**
@@ -217,6 +252,13 @@ export interface PlanCallDeps {
   readonly now?: () => number;
   readonly randomBytes?: (size: number) => Uint8Array;
   readonly log?: (line: string) => void;
+  /**
+   * The recipient check of a zUSDC payment through the Coordinator (requester-executor design 14.9, task CZ3).
+   * DECLARED HERE AND NOT CALLED YET: until that task wires it between the signature and the purchase, every zUSDC
+   * call is recorded with `recipientCheck: "not_configured"` and nothing is asked of anyone. The toolkit leaves it
+   * unset. (The name is a callable only here; the per-call result is `inboundPayment.recipientCheck`.)
+   */
+  readonly recipientCheck?: (input: { readonly credential: string; readonly offer: unknown }) => Promise<RecipientCheck>;
 }
 
 export interface PlanCallOptions {
@@ -369,6 +411,10 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
 
   const mandate = loadMandate(options.home);
   if (mandate === undefined) return { ok: false, stage: "mandate", reason: "mandate_missing_or_invalid", signed: false };
+  // The asset this task pays in is the mandate's (its `inbound` address; never changed for a task, never taken from
+  // a quote). zUSDC: the pin of design 14.3 applies at the policy check and again before the signer, the payment
+  // record is written, and two more lines are disclosed. Anything else: exactly the path before zUSDC existed.
+  const paysZusdc = inboundAssetOf(mandate.inbound)?.asset === "zusdc";
 
   // One planner at a time: reserve -> sign must not race another call on the same budget.
   const unlock = takePlanLock(options.home, deps.log);
@@ -463,7 +509,21 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       appendLedger(ledgerFile, { type: "call_refused", reason: `quote_failed:${quoted.error}`, host: api.host, path: api.path }, now);
       return { ok: false, stage: "quote", reason: `quote_failed:${quoted.error}${quoted.reason === undefined ? "" : `:${quoted.reason}`}`, signed: false };
     }
-    const quote: PrivateQuote = quoted.quote;
+    // zUSDC: from here on the quote is ONE plain-data copy of what the Router port returned (`plainDataSnapshot`: own
+    // data properties only). The policy check, the check before the signer, the offer handed to the signer, the
+    // purchase and the saved quote all use that copy, so what is checked is what is signed; a quote that is not plain
+    // data is refused like any malformed quote. A USDC call uses the port's object as it always did.
+    let quote: PrivateQuote = quoted.quote;
+    if (paysZusdc) {
+      const copy = plainDataSnapshot(quoted.quote);
+      if (!isRecord(copy) || !isRecord(copy["source"]) || !isRecord(copy["private"]) || !isRecord(copy["pricing"]) || !isRecord(copy["approval"]) || typeof copy["paymentId"] !== "string" || typeof copy["ownerKey"] !== "string") {
+        discard();
+        appendLedger(ledgerFile, { type: "call_refused", reason: "quote_malformed", host: api.host, path: api.path }, now);
+        log("requester: refused before any payment: quote_malformed");
+        return { ok: false, stage: "policy", reason: "quote_malformed", signed: false };
+      }
+      quote = copy as unknown as PrivateQuote;
+    }
 
     // 4. Mandate check on the quote. Nothing has been signed; the Router has seen no payment.
     const facts: IntentFacts = { taskId: mandate.taskId, callNumber, random16, method: "GET", host: api.host, path: api.path, orderId, payerPk: { x: payerPk["x"], y: payerPk["y"] }, intentSha256, outboundMaxAmount: api.upstream.maxAmount, inboundMaxTotal: mandate.perCallMaxTotal };
@@ -495,7 +555,23 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       log("requester: refused before any payment: execution_capacity:reservation_expiring");
       return { ok: false, stage: "capacity", reason: "execution_capacity:reservation_expiring", signed: false };
     }
+    // 4d. zUSDC only: the payment record of this call. The recipient is the one the QUOTE names for this order (the
+    // policy check above required the offer to pay exactly it); it is compared with no pinned value. The recipient
+    // check through the Coordinator is not configured in this build (`PlanCallDeps.recipientCheck`). A recipient that
+    // is not an address cannot pass the pin; should it get here, the call is refused like any policy refusal.
+    let inboundPayment: InboundRecord | undefined;
+    if (paysZusdc) {
+      const declared = isRecord(quote.private["inbound"]) ? quote.private["inbound"]["payTo"] : undefined;
+      inboundPayment = parseInboundRecord({ asset: "zusdc", recipient: declared, recipientCheck: "not_configured" });
+      if (inboundPayment === undefined) {
+        discard();
+        appendLedger(ledgerFile, { type: "call_refused", reason: "inbound_recipient_mismatch", host: api.host, path: api.path }, now);
+        log("requester: refused before any payment: inbound_recipient_mismatch");
+        return { ok: false, stage: "policy", reason: "inbound_recipient_mismatch", signed: false };
+      }
+    }
     for (const line of disclosuresFor(transport.kind)) log(`requester: disclosure: ${line}`);
+    if (paysZusdc) for (const line of ZUSDC_DISCLOSURES) log(`requester: disclosure: ${line}`);
 
     // The quote is kept without the ownerKey; the ownerKey gets its own 0600 file and is never handed over.
     const { ownerKey, ...subject } = quote;
@@ -517,7 +593,11 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       amounts: { total: decision.total, upstream: decision.upstream, routerFee: decision.routerFee, asset: mandate.inbound.asset, network: mandate.inbound.network },
       // Worker-executor only: the planned mode, durable before the ledger reservation and before anything is signed.
       ...(transport.kind === "worker-executor" && transport.witnessOrigin !== undefined ? { planned: { transport: "worker-executor" as const, witnessOrigin: transport.witnessOrigin } } : {}),
+      // zUSDC only: where this call's payment goes, durable before the ledger reservation and before anything is signed.
+      ...(inboundPayment === undefined ? {} : { inboundPayment }),
     };
+    // The same record on every purchase line from the signature on (nothing for a USDC call).
+    const paid = inboundPayment === undefined ? {} : { inboundPayment };
     writePrivateJson(path.join(callDir, "call.json"), call);
 
     // 4a. Delegated mode: every ancestor's budget, checked and journaled in one synchronous step (DB-2).
@@ -542,7 +622,12 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     // 6. Sign the inbound payment with the funding key (environment only) and purchase. No retry on any outcome.
     // The deadlines are read again here, as the last thing before the signer: time passed since the policy check
     // (disclosures, durable writes). A call stopped here was never signed, but its reservation stays consumed.
-    const late = expiryRefusal(mandate, quote, now());
+    // zUSDC: the whole pin is applied again at the same instant, on the clock as it reads NOW — the authorization's
+    // remaining lifetime (10 s to 150 s) is the requester's own bound and time has passed since the policy check. A
+    // quote that no longer satisfies it is not signed and never signed with a shortened validity.
+    const signingAt = now();
+    const pinnedNow = paysZusdc ? checkInboundPin(ZUSDC_PIN, quote, signingAt) : undefined;
+    const late = expiryRefusal(mandate, quote, signingAt) ?? (pinnedNow === undefined || pinnedNow.ok ? undefined : pinnedNow.reason);
     if (late !== undefined) {
       appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "not_signed", reason: `${late}_before_signing` }, now);
       log(`requester: not signed: ${late} immediately before signing; the reserved amount stays spent`);
@@ -550,7 +635,9 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     }
     let credential: string;
     try {
-      credential = await deps.router.signInbound(quote.source.offer);
+      // A zUSDC call hands the signer the quote too, so a port that holds the zUSDC pin applies it itself before it
+      // reads the key (`routerFromAccess`). A USDC call is signed with the offer alone, as before.
+      credential = paysZusdc ? await deps.router.signInbound(quote.source.offer, { quote }) : await deps.router.signInbound(quote.source.offer);
     } catch {
       appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "not_signed" }, now);
       return { ok: false, stage: "sign", reason: "inbound_payment_not_signed", signed: false, callNumber, paymentId: quote.paymentId };
@@ -565,13 +652,13 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
       const purchased = await deps.router.privatePurchase({ quote, requestId, credential, ...(transport.kind === "worker-executor" ? { executeTimeoutMs: WORKER_EXECUTOR_THRESHOLDS.purchaseTimeoutMs } : {}) });
       if (purchased.outcome !== "awaiting_session" || !("handover" in purchased)) {
         const detail = "reason" in purchased && purchased.reason !== undefined ? purchased.reason : "error" in purchased && purchased.error !== undefined ? purchased.error : undefined;
-        appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: purchased.outcome, ...(detail === undefined ? {} : { reason: detail }) }, now);
+        appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: purchased.outcome, ...(detail === undefined ? {} : { reason: detail }), ...paid }, now);
         return { ok: false, stage: "purchase", reason: `${purchased.outcome}${detail === undefined ? "" : `:${detail}`}`, signed: true, callNumber, paymentId: quote.paymentId };
       }
       handover = purchased.handover;
     } catch {
       // The response was lost: the Router may have settled the inbound payment. Not retried.
-      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "response_lost" }, now);
+      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "response_lost", ...paid }, now);
       return { ok: false, stage: "purchase", reason: "purchase_response_lost", signed: true, callNumber, paymentId: quote.paymentId };
     }
 
@@ -587,14 +674,14 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     writePrivateJson(localHandoffFile(callDir), { verifierAddress: handover.verifier.address, deadlines });
     const withDeadlines: CallRecord = { ...call, paymentId: handover.paymentId, deadlines };
     writePrivateJson(path.join(callDir, "call.json"), withDeadlines);
-    appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "awaiting_session" }, now);
+    appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "awaiting_session", ...paid }, now);
     testPausePoint("after_purchase");
 
     // 6b. Worker-executor only (design 2, "Check right after the purchase answer, before finalize"): with too little
     // of the credential or of the session window left to register a grant, R stops here. Paid, not verified; nothing
     // is finalized, granted or registered, and the credential never leaves R.
     if (transport.kind === "worker-executor" && tooLateToRegister(deadlines, now())) {
-      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: NOT_FINALIZED, reason: CREDENTIAL_LIFETIME_TOO_SHORT }, now);
+      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: NOT_FINALIZED, reason: CREDENTIAL_LIFETIME_TOO_SHORT, ...paid }, now);
       log(`requester: call ${callNumber} is paid and not verified: ${CREDENTIAL_LIFETIME_TOO_SHORT} when the purchase answer arrived; nothing was finalized`);
       return { ok: false, stage: "finalize", reason: CREDENTIAL_LIFETIME_TOO_SHORT, signed: true, callNumber, paymentId: handover.paymentId };
     }
@@ -602,7 +689,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     // 7. The requester builds the final order itself and publishes it atomically.
     const finalized = await finalizeOrder(deps.lab, callDir, withDeadlines, finalizeTimeoutFor(transport.kind));
     if (!finalized.ok) {
-      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "finalize_failed", reason: finalized.reason }, now);
+      appendLedger(ledgerFile, { type: "call_purchase", callNumber, outcome: "finalize_failed", reason: finalized.reason, ...paid }, now);
       return { ok: false, stage: "finalize", reason: finalized.reason, signed: true, callNumber, paymentId: handover.paymentId };
     }
 
@@ -902,6 +989,12 @@ export async function resumeCall(deps: ResumeDeps, options: { readonly home: str
     if (loaded === undefined) return { action: "error", reason: "call_record_missing_or_modified" };
     const { ownerKey, dir } = loaded;
     let call = loaded.call;
+    // The call's payment record, validated ONCE, before anything is asked of the Router or written: a member that is
+    // not a payment record is not read as "a USDC call" — the resume stops with `call_record_inconsistent`, the
+    // ledger stays as it is, and a person repairs the record. Every purchase line written below carries this value.
+    const recordedPayment = inboundPaymentOf(call);
+    if (!recordedPayment.ok) return { action: "error", reason: "call_record_inconsistent" };
+    const paid = recordedPayment.payment === undefined ? {} : { inboundPayment: recordedPayment.payment };
 
     if (purchases.length === 0) {
       // Signed, outcome unknown. The Router offers no re-read of the hand-over material (C8): never bought again.
@@ -912,7 +1005,7 @@ export async function resumeCall(deps: ResumeDeps, options: { readonly home: str
       } catch {
         seen = "status_unreadable";
       }
-      appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: "uncertain", reason: `interrupted:${seen}` }, now);
+      appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: "uncertain", reason: `interrupted:${seen}`, ...paid }, now);
       return { action: "ended", reason: "payment_uncertain", recordVerdict: false };
     }
     if (!purchases.some((line) => line.outcome === "awaiting_session")) return { action: "ended", reason: `purchase_${purchases[purchases.length - 1]!.outcome}`, recordVerdict: false };
@@ -931,12 +1024,12 @@ export async function resumeCall(deps: ResumeDeps, options: { readonly home: str
       // Worker-executor: the check `planCall` makes between the purchase answer and finalize, made here as well (the
       // process stopped between the two). Too late: nothing is finalized, and the stop is recorded as there.
       if (transport.kind === "worker-executor" && tooLateToRegister(call.deadlines, now())) {
-        appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: NOT_FINALIZED, reason: CREDENTIAL_LIFETIME_TOO_SHORT }, now);
+        appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: NOT_FINALIZED, reason: CREDENTIAL_LIFETIME_TOO_SHORT, ...paid }, now);
         return { action: "ended", reason: CREDENTIAL_LIFETIME_TOO_SHORT, recordVerdict: true };
       }
       const finalized = await finalizeOrder(deps.lab, dir, call, finalizeTimeoutFor(transport.kind));
       if (!finalized.ok) {
-        appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: "finalize_failed", reason: finalized.reason }, now);
+        appendLedger(ledgerFile, { type: "call_purchase", callNumber: options.callNumber, outcome: "finalize_failed", reason: finalized.reason, ...paid }, now);
         return { action: "ended", reason: finalized.reason, recordVerdict: true };
       }
       call = finalized.call;

@@ -15,6 +15,7 @@ import {
   suppliedRowsSha256V2,
   canonicalJson,
   claimsSha256,
+  inboundAssetOf,
   MAX_BUNDLE_BYTES,
   parseAgentAnswer,
   parseProofCheck,
@@ -32,7 +33,7 @@ import { privateDir, readBounded, readJson, writePrivateJson } from "../../../pa
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { hireFile, readHire } from "./hire.js";
 import { readLedger, type LedgerLine } from "./ledger.js";
-import { callDirOf, callKindOf, callModeConsistent, callWitnessOriginOf, loadMandate, type CallRecord } from "./plan-call.js";
+import { callDirOf, callKindOf, callModeConsistent, callWitnessOriginOf, inboundPaymentOf, loadMandate, type CallRecord } from "./plan-call.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
 import { readExecution } from "./transport-local.js";
 import { LOCAL_BUNDLE_FILE } from "./transport-requester-executor.js";
@@ -153,6 +154,54 @@ export function rebuiltAcceptanceV2(home: string, witnessOrigin: string): string
   }
 }
 
+/**
+ * Whether the three places that hold a call's payment record agree (requester-executor design 6, 14.3, 14.4), from
+ * the saved files only. The rules, each with its finding:
+ *  - the task's asset is the MANDATE's (`inboundAssetOf(mandate.inbound)`): a call of a zUSDC task has the record in
+ *    `call.json`, with `asset: "zusdc"` (`inbound_payment_missing`, `inbound_payment_asset_differs`); a call of any
+ *    other task has none (`inbound_payment_unexpected`); a member that is not a record is
+ *    `inbound_payment_malformed`;
+ *  - the recorded recipient is the one the saved quote named for this order — its `private.inbound.payTo` and the
+ *    `payTo` of the offer that was signed (hex case ignored) — `inbound_payment_recipient_differs`;
+ *  - every `call_purchase` line of the call that carries a record carries THIS record, a line of a call without one
+ *    carries none, and every purchase line from the signature on (any outcome but `not_signed`) of a call with the
+ *    record carries it — `inbound_payment_ledger_differs`;
+ *  - the saved verdict, when there is one, carries exactly this record, or none for a call without one —
+ *    `inbound_payment_verdict_differs`.
+ */
+function inboundPaymentFindings(home: string, dir: string, callRaw: Readonly<Record<string, unknown>>, verdict: unknown, ledger: readonly LedgerLine[], callNumber: number): string[] {
+  const out: string[] = [];
+  const recorded = inboundPaymentOf(callRaw);
+  const payment = recorded.ok ? recorded.payment : undefined;
+  if (!recorded.ok) out.push("inbound_payment_malformed");
+  const mandate = loadMandate(home);
+  const expected = mandate !== undefined && inboundAssetOf(mandate.inbound)?.asset === "zusdc";
+  if (recorded.ok && expected && payment === undefined) out.push("inbound_payment_missing");
+  if (payment !== undefined && !expected) out.push("inbound_payment_unexpected");
+  if (payment !== undefined && expected && payment.asset !== "zusdc") out.push("inbound_payment_asset_differs");
+  if (payment !== undefined) {
+    const quote = readJson(path.join(dir, "quote.json"), 256 * 1024);
+    const priv = isRecord(quote) && isRecord(quote["private"]) ? quote["private"] : {};
+    const inbound = isRecord(priv["inbound"]) ? priv["inbound"] : {};
+    const source = isRecord(quote) && isRecord(quote["source"]) ? quote["source"] : {};
+    const offer = isRecord(source["offer"]) ? source["offer"] : {};
+    const same = (value: unknown): boolean => typeof value === "string" && value.toLowerCase() === payment.recipient.toLowerCase();
+    if (!same(inbound["payTo"]) || !same(offer["payTo"])) out.push("inbound_payment_recipient_differs");
+  }
+  const purchases = ledger.filter((line): line is Extract<LedgerLine, { type: "call_purchase" }> => line.type === "call_purchase" && line.callNumber === callNumber);
+  const lineAgrees = purchases.every((line) => {
+    const carried: unknown = line.inboundPayment;
+    if (carried === undefined) return payment === undefined || line.outcome === "not_signed";
+    return payment !== undefined && sameJson(carried, payment);
+  });
+  if (!lineAgrees) out.push("inbound_payment_ledger_differs");
+  if (isRecord(verdict)) {
+    const carried = verdict["inboundPayment"];
+    if (carried === undefined ? payment !== undefined : payment === undefined || !sameJson(carried, payment)) out.push("inbound_payment_verdict_differs");
+  }
+  return out;
+}
+
 export async function auditCall(lab: Lab, home: string, reservation: Extract<LedgerLine, { type: "call_reserved" }>, ledger: readonly LedgerLine[]): Promise<Derived> {
   const callNumber = reservation.callNumber;
   const dir = callDirOf(home, callNumber);
@@ -178,6 +227,10 @@ export async function auditCall(lab: Lab, home: string, reservation: Extract<Led
     checks["callModeConsistent"] = false;
     out.push("call_record_inconsistent");
   }
+  // The payment record of a call paid in zUSDC (requester-executor design 6, 14.3): `call.json` is the authority, and
+  // the ledger's purchase lines and the saved verdict must say the same. Findings of their own (they do not change
+  // what the evidence derives about the proof); a USDC call has the record nowhere and adds nothing here.
+  for (const finding of inboundPaymentFindings(home, dir, callRaw as Record<string, unknown>, verdict, ledger, callNumber)) out.push(finding);
   const intent = readBounded(path.join(dir, "intent.json"), 1024 * 1024);
   checks["intentMatchesCall"] = intent !== undefined && sha256Hex(intent) === call.intentSha256;
 

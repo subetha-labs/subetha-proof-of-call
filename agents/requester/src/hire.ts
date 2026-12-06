@@ -64,7 +64,7 @@ import { childHomeOf, TreeCorruptError, type BudgetTree } from "./budget-tree.js
 import { delegatedSuppliedOf, HireSeqs, TASK_MODE_FILE, type ChildPorts, type HireSeqEnd } from "./child-runner.js";
 import { workerExecutionPortOf, type HireTransportFactory } from "./hire-transport.js";
 import { appendLedger, readLedger } from "./ledger.js";
-import { callDirOf, callKindOf, callModeConsistent, loadMandate, planCall, resumeCall, type CallRecord } from "./plan-call.js";
+import { callDirOf, callKindOf, callModeConsistent, inboundPaymentOf, loadMandate, planCall, resumeCall, type CallRecord } from "./plan-call.js";
 import type { RouterPort } from "./router.js";
 import { decideDelegatedTaskVerdict } from "./child-verdict.js";
 import { decideTaskVerdict, recordedCalls } from "./task-verdict.js";
@@ -504,6 +504,10 @@ export class Hire {
     if (!isRecord(call) || call.version !== "subetha-call-v1" || call.callNumber !== callNumber || call.orderId !== journaled.orderId || call.quoteId !== journaled.quoteId || call.paymentId !== journaled.paymentId || call.intentSha256 !== journaled.intentSha256 || call.amounts.total !== journaled.total) {
       throw new TreeCorruptError("tree_reservation_without_call_record");
     }
+    // The call's payment record (a call paid in zUSDC), validated before the marker or any ledger line is written: a
+    // member that is not a payment record is not repaired around as if the call had none. This repair stops here,
+    // resumable, with nothing written; the same answer the recorder below would give for such a record.
+    if (!inboundPaymentOf(call).ok) return this.#notRecorded(callNumber, "call_record_inconsistent");
     const ledgerFile = path.join(home, "ledger.jsonl");
     // The marker first: a crash anywhere in this repair is completed the same way on the next resume (idempotent).
     const marker = path.join(callDirOf(home, callNumber), INTERRUPTED_FILE);
