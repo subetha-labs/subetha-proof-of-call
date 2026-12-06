@@ -109,7 +109,7 @@ export function disclosuresFor(kind: RequesterTransport["kind"], state: BodyPriv
  * run started here could not be confirmed stopped. Logged whenever that state refuses or holds back a call.
  */
 export const QUARANTINE_MESSAGE =
-  "This data directory is quarantined: a process started by an earlier run here could not be confirmed stopped, so nothing of that run was deleted. Until a person has resolved it, no new paid call starts here, and no session or proof of a call already paid for is run; their deadlines keep running, so such a call can end paid, not verified and not refunded.";
+  "This data directory is quarantined: a process started by an earlier run here could not be confirmed stopped, so nothing of that run was deleted. Until a person has resolved it, no new paid call starts here, and no session or proof of a call already paid for is run; their deadlines keep running, so such a call can end paid, not verified and not refunded. To resolve it, stop the requester, end any process that earlier run left behind, and run: poc quarantine-resolve <taskId>";
 
 /**
  * Requester-executor transport: where a call's session stands, from the transport's own durable state

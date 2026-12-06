@@ -1389,8 +1389,12 @@ describe("cleanup quarantine survives an interrupted write", () => {
     expect(failed).toBe(1);
     expect(existsSync(marker())).toBe(false);
     expect(session(prepared.dir)?.state).toBe("failed:cleanup_unconfirmed");
-    // A restarted requester (another transport object): refused from the durable state, and the marker is repaired.
+    // A restarted requester (another transport object): refused from the durable state. A direct `reserve()` holds no
+    // `plan.lock` and publishes nothing (specs/requester-quarantine-resolve.md 3.2); the planner, which holds it, is
+    // refused too and repairs the marker.
     expect(await transportFor().reserve()).toEqual({ ok: false, reason: "cleanup_unconfirmed" });
+    expect(existsSync(marker())).toBe(false);
+    expect(await planCall({ router: world.router, lab: world.lab, now: world.now, transport: transportFor() }, { home: world.home, handoffDir: world.handoff, target: TARGET, trust: "lab-fixture-ca" })).toMatchObject({ ok: false, stage: "capacity", signed: false });
     expect(existsSync(marker())).toBe(true);
   });
 
@@ -1401,8 +1405,8 @@ describe("cleanup quarantine survives an interrupted write", () => {
     setSession(prepared.dir, { state: "failed:cleanup_unconfirmed", attachAttempts: 1 });
     expect(existsSync(marker())).toBe(false);
     expect(await transportFor().reserve()).toEqual({ ok: false, reason: "cleanup_unconfirmed" });
-    expect(JSON.parse(readFileSync(marker(), "utf8"))).toMatchObject({ callNumber: 1 });
-    rmSync(marker());
+    // Refused, and without `plan.lock` nothing is published (specs/requester-quarantine-resolve.md 3.2).
+    expect(existsSync(marker())).toBe(false);
     expect(await resumeSession(world.home, 1, transportFor())).toBe("cleanup_unconfirmed");
     expect(existsSync(marker())).toBe(true);
     rmSync(marker());

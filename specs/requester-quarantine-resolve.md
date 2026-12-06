@@ -60,9 +60,10 @@ document depends on the lock module of `requester-crash-recovery.md` (its sectio
 | Id | Requirement |
 |---|---|
 | CR-10 | **Operator command**: `poc quarantine-resolve <taskId> [--child <childId>]`. It acts only when the recovery check of 5.3 answers `empty` for **every** identity recorded for **every** call of the home, with every writer of a quarantine excluded, before any protected record is changed. Missing or contradictory evidence stays blocked. No option skips the check. It never publishes a state from which an attach, a session or a proof can start. It forfeits no recoverable progress: a call that is not in `failed:cleanup_unconfirmed` keeps its counters, every file 5.5 would still keep, and its state (except the terminal states of 3.5 for a call that may no longer be proved), and the existing resume table decides it; lifting the block permits only what 5.5 already allows (E-5). The states it may publish are listed in 3.4 and 3.5 and nowhere else. |
-| CR-11 | **Protected records and truthful statements.** *Protected records*: `ledger.jsonl`, the budget file, hire and task records, the tree journal, and per call `call.json`, `verdict.json`, `execution.json`, the purchase and hand-over artifacts, `bundle.local.json`, `cleanup-resolution.json`, the run directories, and the home marker. *Not protected*, allowed before the check: lock maintenance (first use, acquisition, takeover, release of lock directories and C1's lock files), the command's own temporary files, and the signals `confirmGroupGone` sends to a group it identified. **A protected record counts as changed when a system call that changes it (a rename, a link, an unlink, a directory removal) returned success in this run** — not when an operation was attempted, and not only when a whole step finished. **Each exit code has one meaning:** 0 `resolved`, the block is lifted and durable. 1 not resolved and **no protected record changed in this run** (unconfirmed, evidence missing, a record invalid or contradictory, or an error before the first such success). 2 usage or configuration. 3 a lock is held. 4 nothing to resolve (it lists the quarantined homes). 5 `incomplete`: **at least one protected record changed in this run and the run did not reach a durable end**; the output says, item by item, what was changed and whether the marker exists. Running the command again is always safe. |
+| CR-11 | **Protected records and truthful statements.** *Protected records*: `ledger.jsonl`, the budget file, hire and task records, the tree journal, and per call `call.json`, `verdict.json`, `execution.json`, the purchase and hand-over artifacts, `bundle.local.json`, `cleanup-resolution.json`, the run directories, and the home marker. *Not protected*, allowed before the check: lock maintenance (first use, acquisition, takeover, release of lock directories and C1's lock files), the command's own temporary files, and the signals `confirmGroupGone` sends to a group it identified. **A protected record counts as changed when a system call that changes it (a rename, a link, an unlink, a directory removal) returned success in this run** — not when an operation was attempted, and not only when a whole step finished. **Each exit code has one meaning:** 0 `resolved`, the block is lifted and durable. 1 not resolved and **no protected record changed in this run** (unconfirmed, evidence missing, a record invalid or contradictory, or an error before the first such success). 2 invalid usage or a missing data directory or home (amended 2026-12-06, accepted in the CR3 review: no configuration is read, CR-17). 3 a lock is held. 4 nothing to resolve (it lists the quarantined homes). 5 `incomplete`: **at least one protected record changed in this run and the run did not reach a durable end**; the output says, item by item, what was changed and whether the marker exists. Running the command again is always safe. |
 | CR-14 | **Retention at resolution (E-6).** Before the block is lifted, no call of the home holds session plaintext that 5.5 and 5.4 would not keep at that moment: every run directory is removed except the one committed output of a `session_done` call for which a proof is still allowed (no verdict yet, attempts and attest deadline). This holds immediately after the command, without any later resume. |
 | CR-15 | **The block lasts through the commit.** From the first protected change of a run until the last, the home marker exists durably, whether or not it existed before; it is removed last. No failure, kill or power loss during the command leaves the home open while a call is still in `failed:cleanup_unconfirmed` or still holds plaintext CR-14 forbids. |
+| CR-17 | **Offline, and independent of the configuration** *(added 2026-12-06 (coordinator decision, accepted in the CR3 review))*. The command opens no socket, looks up no name and fetches nothing; it reads no configuration, no key and no access token; and nothing it decides depends on which witness origin the data directory is configured for or a call belonged to. It works when the configured witness no longer exists and when there is no usable configuration at all. The origin checks of every other path of the transport are unchanged. |
 | CR-16 | **Enforced ownership of marker writes.** The marker is written or removed only by code that holds, in this process, the `session.lock` of a call of the home or the home's `plan.lock`, and the transport checks this itself at the write; a caller without it gets the same refusal as today and writes nothing. |
 
 **Out of scope.** An override on the operator's word (decided: none, OQ-3). A home whose records are missing or
@@ -82,7 +83,10 @@ Any one not `held` → exit 3.
 
 1. `<data>/owner.lock` through the lock module's `acquire` directly — **not** through `HireBudget.open`, which can
    create a budget file (`agents/requester-mcp/src/budget.ts:96-104`). A data directory or home that does not exist
-   → exit 2; nothing is created.
+   → exit 2; nothing is created. The command reads **no configuration** (CR-17): exit 2 is for a bad task or
+   sub-worker id and for a data directory or home that does not exist *(amended 2026-12-06 (coordinator decision,
+   accepted in the CR3 review); an earlier amendment of the same review made a complete configuration a
+   prerequisite and is withdrawn)*.
 2. `<home>/hire.lock`, then `<home>/plan.lock`.
 3. For **every call of the home that has an `execution.json`** (the set K), ascending: `calls/<n>/verify.lock`,
    then C1's `session.lock` (the transport's own acquisition).
@@ -97,6 +101,14 @@ is already running — also a direct `verify` of another call, paused between ma
 marker-only case of 3.3. New calls cannot appear: `planCall` and `resumeCall` hold `plan.lock` through the creation
 of `execution.json`. A separate home-level lock is not needed for this, and it would not make the preflight safe:
 checking every identity of the home may signal a group, which is only right when no live process owns that call.
+
+**The mode of the home** *(amended 2026-12-06 (coordinator decision, accepted in the CR3 review))*. The home's mode
+record is read after step 2 (under `owner.lock`, `hire.lock` and `plan.lock`) and before step 3, so that no
+per-call lock is made in a home of another mode. A mode record never overrides quarantine evidence: a home recorded
+in another mode with no marker and no call in `failed:cleanup_unconfirmed` → exit 4; the same home **with** a
+marker or such a call is contradictory evidence → exit 1, nothing changed. A requester-executor home (recorded so,
+its record unreadable, or no record and traces of this mode) goes on to step 3, where everything is read again
+under every lock. The early read needs no per-call lock: neither of its answers changes anything.
 
 **No deadlock.** The command only ever tries each lock and exits 3 at the first one not held; it never waits, so it
 cannot be part of a cycle whatever order others use.
@@ -131,7 +143,7 @@ Read under the locks. Every row that says exit 1 is decided before any protected
 
 | Found | Class | What the commit does |
 |---|---|---|
-| No marker, no call in `failed:cleanup_unconfirmed` | Not quarantined | Exit 4 |
+| No marker, no call in `failed:cleanup_unconfirmed` | Not quarantined | Exit 4. This row comes before the validation of resolution records left by earlier resolutions: exit 4 says that the home is not quarantined, not that its historical records were audited *(amended 2026-12-06 (coordinator decision, accepted in the CR3 review))* |
 | A call in `failed:cleanup_unconfirmed`, no resolution record | **U, fresh** | C1, C2, C3 (3.4) |
 | A call in `failed:cleanup_unconfirmed` with a valid resolution record (its recorded **source** state) | **U, interrupted after C1** | C2, C3, following the record |
 | A call in the **destination** state its valid resolution record names | **U, done** | C2 again (nothing left); no state write |
@@ -140,6 +152,7 @@ Read under the locks. Every row that says exit 1 is decided before any protected
 | A `bundle.local.json` of a call of U that exists and cannot be read in full within the bound (an error, or larger than 256 KiB) | Evidence unreadable | Exit 1. Its digest can be neither recorded nor checked later, so nothing is started; a person makes the file readable or decides about it. An **empty** file is readable and is classified in C3 |
 | The marker unreadable or without a call number; the marker's call without a readable `execution.json`; any `execution.json` of the home that is malformed | Evidence missing | Exit 1 |
 | A call of U with no recorded identity (`session.supervisor`, `session.prove.supervisor`) | Nothing can be checked | Exit 1 |
+| A record of **another transport kind** (not requester-executor) that the command would have to change or clean: the marker names it, it is in `failed:cleanup_unconfirmed`, it has a resolution record, or its call directory holds a run directory or a partial bundle *(amended 2026-12-06 (coordinator decision, accepted in the CR3 review))* | Mixed home | Exit 1, before any change: the command never announces a resolved home while plaintext it did not judge may remain. Any other record of another kind is locked and read like the rest, its recorded identities join the preflight, and it is never changed. **The witness origin of a requester-executor record is irrelevant** (CR-17): such records of every origin are the command's own and follow every rule of this table, whatever the configuration names now *(the same amendment; a first version also treated another witness origin as foreign, which made a home with resolved calls of one origin and a quarantined call of another unrecoverable, and is withdrawn)* |
 
 **Preflight (the whole home, before any protected change).** All of:
 
@@ -166,7 +179,10 @@ Every step is durable (temp file, fsync, rename or link, fsync of the directory)
   record is one that passes 3.3; the same definition serves `cleanupDecided`'s retention rule below.
 - **C2. Cleanup** of that call: its `executor-run-*` directories and `bundle.local.json.tmp*` are removed (by 5.5 a
   `failed:*` call keeps no run directory). **`bundle.local.json` is never removed or rewritten.**
-- **C3. State** of that call, one durable write of `execution.json` that changes `session.state` only:
+- **C3. State** of that call, one durable write of `execution.json` that changes `session.state` and, with it, the
+  record's mirror `lastState` and its write time `updatedAt`, as every state write of the transport does — nothing
+  else *(amended 2026-12-06 (coordinator decision, accepted in the CR3 review); before: "changes `session.state`
+  only")*:
   - `bundle.local.json` exists, `session.bundleSha256` is recorded and equals the file's sha256 →
     **`bundle_ready`**. The digest is only ever written with that state, so the pair proves the call had reached
     it; nothing is inferred from the quarantine state. Only `verify` follows from it, under the existing deadline,
@@ -243,6 +259,12 @@ returned success**. The exit code is taken from that list.
   done (destination state), held back. C0 finds its marker. H is evaluated again from the files and the clock. A
   marker with nothing left to do is removed by C4 alone. After a C4 whose unlink survived, the next run exits 4.
   The first resolution record of a call is never rewritten.
+- **A call quarantined a second time after a resolution** *(amended 2026-12-06 (coordinator decision, accepted in
+  the CR3 review))*. Its resolution record is never replaced: `at` and `checked` describe the **original**
+  resolution, not this run. The record is followed again only while it still says what the evidence says — the
+  bundle file and the digest the call records give, by C3's rule, exactly the destination and the bundle entry it
+  names; any contradiction with the current evidence is exit 1. The identities the call records **now** are checked
+  again in every run, whatever the record lists.
 
 **Never changed, in any outcome:** `ledger.jsonl`, the budget file, `verdict.json`, `call.json`, the purchase and
 hand-over artifacts, `bundle.local.json`, `bundleSha256`, `attachAttempts`, `prove.attempts`, `lastView`, any
@@ -275,7 +297,11 @@ CR3 demonstrates each for `failed:cleanup_resolved` (a test each; most need no c
 - Exit 3: `a lock is held: stop the requester first`. Exit 4: `nothing to resolve`.
 - Exit 5: `incomplete — records were changed and the command did not finish; run it again`, then the list of 3.6
   and one of `the block stands (the marker exists)` or `the marker was removed; its removal is not confirmed
-  durable`.
+  durable`. *Amended 2026-12-06 (coordinator decision, accepted in the CR3 review):* when the marker could not be
+  looked at after a partial run, neither is claimed: `whether the marker exists could not be confirmed`; and
+  `the marker does not exist` if it was looked at and is not there (an invariant broken from outside). On exit 0, a
+  held-back call whose state was published while nothing was left to remove is reported as `call <n>: ended
+  (<state>); it had no output to remove`, not as a removal.
 - `QUARANTINE_MESSAGE` (`plan-call.ts:57-61`) gains one sentence that names the command.
 
 ## 4. Tasks
@@ -324,3 +350,17 @@ As [`requester-executor-tasks.md`](requester-executor-tasks.md) section 6; outpu
 | Id | Question | Status |
 |---|---|---|
 | OQ-3 | An override for `quarantine-resolve` on the operator's word? | **Decided: no.** It would violate E-5; the operator ends the leftover process and runs the command again |
+
+## 7. Amendments
+
+Each is marked in place with "amended 2026-12-06 (coordinator decision, accepted in the CR3 review)".
+
+- 3.4, C3: the state write also changes the mirror `lastState` and `updatedAt`.
+- 3.6: a call quarantined a second time — the record is never replaced, `at` / `checked` describe the original
+  resolution, unchanged evidence permits reuse, a contradiction is exit 1, current identities are checked in every run.
+- 3.3 (mixed home) and 3.1 (the mode of the home): records of another transport KIND; the witness origin of a
+  requester-executor record is irrelevant; a mode record never overrides quarantine evidence.
+- 3.1, step 1, and CR-17: the command is offline and reads no configuration (the earlier "configuration is a
+  prerequisite" is withdrawn).
+- 3.3, first row: "not quarantined" precedes the validation of historical resolution records and is not an audit of them.
+- 3.8: the marker-presence "not confirmed" line, the "does not exist" line, and the `ended` line of exit 0.

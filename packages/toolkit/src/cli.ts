@@ -9,6 +9,8 @@
  *   poc audit <taskId>   read-only audit of a finished task from the saved evidence
  *   poc fetch-srs        download the BN254 SRS (size and sha256 checked), only when asked
  *   poc serve            the requester as a service (and its submit / status / result requests)
+ *   poc quarantine-resolve <taskId>   with the requester stopped: lifts a task's quarantine once nothing of any
+ *               recorded run is alive (`resolve.ts`: its locks, its check and its exit codes)
  *
  * Secrets are never taken from the command line: the funding key and the Router token are named by file path. An
  * argument that looks like a private key is refused before anything else happens.
@@ -21,6 +23,7 @@ import { runAudit } from "./audit.js";
 import { defaultDataDir } from "./config.js";
 import { runMcp } from "./mcp.js";
 import { TOOLKIT_VERSION } from "./pins.js";
+import { runQuarantineResolve } from "./resolve.js";
 import { runServe } from "./serve.js";
 import { connectDaemon } from "./serve-client.js";
 import { setup, type ModeSelection } from "./setup.js";
@@ -32,8 +35,10 @@ const VALUE_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   audit: ["data-dir"],
   "fetch-srs": ["data-dir", "out"],
   serve: ["data-dir", "name", "task", "apis", "per-call", "total", "max-calls", "expires-min", "max-children", "child-names", "wait"],
+  // No option skips its check: there is none to give.
+  "quarantine-resolve": ["data-dir", "child"],
 });
-const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build", "use-packaged-delivery", "acknowledge-executor-plaintext", "acknowledge-worker-executor", "acceptance"], mcp: [], audit: [], "fetch-srs": [], serve: ["delegated"] });
+const BOOLEAN_FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({ setup: ["pinned-build", "use-packaged-delivery", "acknowledge-executor-plaintext", "acknowledge-worker-executor", "acceptance"], mcp: [], audit: [], "fetch-srs": [], serve: ["delegated"], "quarantine-resolve": [] });
 const SERVE_SUBCOMMANDS = ["submit", "status", "result"];
 
 export const USAGE = [
@@ -53,6 +58,8 @@ export const USAGE = [
   "            --expires-min <n> [--delegated --max-children <n> --child-names <ens,…>] [--data-dir <dir>]",
   "  poc serve status <taskId> [--wait <seconds>] [--data-dir <dir>]",
   "  poc serve result <taskId> [--data-dir <dir>]",
+  "  poc quarantine-resolve <taskId> [--child <childId>] [--data-dir <dir>]",
+  "            with the requester stopped: lifts a task's quarantine once nothing of any recorded run is alive",
   "",
   "The zkTLS delivery binary: the prebuilt one npm installs with this package (macOS arm64, Linux arm64; its sha256 is",
   "pinned), or your own build with --delivery-bin. Setup keeps the choice of the last setup; --use-packaged-delivery",
@@ -113,8 +120,9 @@ export function parseArgs(argv: readonly string[]): Parsed {
     if (sub === undefined || sub === "submit" ? more.length > 0 : more.length !== 1) return { ok: false, message: USAGE };
     return { ok: true, command, positional, values, flags };
   }
-  if (command !== "audit" && positional.length > 0) return { ok: false, message: `poc ${command}: unexpected argument\n\n${USAGE}` };
-  if (command === "audit" && positional.length > 1) return { ok: false, message: USAGE };
+  const takesTaskId = command === "audit" || command === "quarantine-resolve";
+  if (!takesTaskId && positional.length > 0) return { ok: false, message: `poc ${command}: unexpected argument\n\n${USAGE}` };
+  if (takesTaskId && positional.length > 1) return { ok: false, message: USAGE };
   return { ok: true, command, positional, values, flags };
 }
 
@@ -187,6 +195,10 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
       return -1; // keeps running until SIGTERM / SIGINT
     }
     return serveRequest(dataDir, sub, parsed.positional[1], parsed.values, parsed.flags.has("delegated"), (line) => void process.stdout.write(`${line}\n`));
+  }
+  if (parsed.command === "quarantine-resolve") {
+    // Its exit code says what was and was not changed (0, 1, 2, 3, 4, 5: `resolve.ts`).
+    return runQuarantineResolve(dataDir, parsed.positional[0], parsed.values["child"], (line) => void process.stdout.write(`${line}\n`));
   }
   const audited = await runAudit(dataDir, parsed.positional[0], env, (line) => void process.stdout.write(`${line}\n`));
   return audited ? 0 : 1;

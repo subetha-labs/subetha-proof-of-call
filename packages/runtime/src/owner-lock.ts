@@ -324,6 +324,13 @@ export interface OwnerLocks {
   acquire(lockPath: string, options?: LockCallOptions): AcquireResult;
   /** The same table without renaming, creating or waiting. */
   inspect(lockPath: string, options?: LockCallOptions): InspectResult;
+  /**
+   * Read-only (specs/requester-quarantine-resolve.md 3.2): whether THIS process holds the lock right now. It reads
+   * the lock directory when called and is true only when its one entry carries a token that these lock functions
+   * acquired for this very path and have not released. Nothing is created, renamed or logged, no owner is judged,
+   * and the answer is a fact of the moment of the call: a caller asks again instead of keeping it.
+   */
+  holds(lockPath: string): boolean;
 }
 
 type Judgement =
@@ -566,6 +573,12 @@ export function createOwnerLocks(overrides: Partial<OwnerLockDeps> = {}): OwnerL
   const sweepPending = new Set<string>();
   /** Initializer candidates this process looked at and left alone: not looked at again. */
   const leftAlone = new Set<string>();
+  /**
+   * The acquisitions of these lock functions that have not been released: lock path and token. Read by `holds` only;
+   * no decision of `acquire` or `inspect` reads it.
+   */
+  const unreleased = new Set<string>();
+  const unreleasedKey = (lockPath: string, token: string): string => `${path.resolve(lockPath)}\u0000${token}`;
 
   const ageOf = (atMs: number): number => Math.max(0, Math.floor((deps.wallMs() - atMs) / 1000));
 
@@ -815,10 +828,12 @@ export function createOwnerLocks(overrides: Partial<OwnerLockDeps> = {}): OwnerL
         } catch (error) {
           if (codeOf(error) !== "ENOENT") return "lock_io_error";
           result = "lock_lost";
+          unreleased.delete(unreleasedKey(lockPath, token));
           log(`requester: ${lockPath} was no longer held by process ${system.pid} when it released it (lock_lost). Nothing was repaired.`);
           return result;
         }
         result = "released";
+        unreleased.delete(unreleasedKey(lockPath, token));
         deps.hook?.("released", { lockPath, entry });
         return result;
       },
@@ -837,6 +852,7 @@ export function createOwnerLocks(overrides: Partial<OwnerLockDeps> = {}): OwnerL
       return blocked(log, lockPath, "lock_io_error");
     }
     if (takeover !== undefined) log(takeover.message);
+    unreleased.add(unreleasedKey(lockPath, token));
     deps.hook?.("held", { lockPath, entry });
     return { status: "held", lock: heldLock(lockPath, entry, token, log), ...(takeover === undefined ? {} : { takeover }) };
   };
@@ -939,7 +955,20 @@ export function createOwnerLocks(overrides: Partial<OwnerLockDeps> = {}): OwnerL
     return { status: "eligible", lockPath, entry: name, pid: owner.pid, rule: judged.rule, table: judged.table, ageSeconds: ageOf(owner.atMs), message: eligibleLine(lockPath, owner.pid) };
   };
 
-  return { acquire, inspect };
+  const holds = (lockPath: string): boolean => {
+    let names: string[];
+    try {
+      names = fs.readdir(lockPath);
+    } catch {
+      // Not there, not a directory, not readable: not held.
+      return false;
+    }
+    if (names.length !== 1) return false;
+    const owner = parseOwnerEntry(names[0] as string);
+    return owner !== undefined && owner.pid === system.pid && unreleased.has(unreleasedKey(lockPath, owner.token));
+  };
+
+  return { acquire, inspect, holds };
 }
 
 let processLocks: OwnerLocks | undefined;
@@ -956,4 +985,9 @@ export function acquire(lockPath: string, options: LockCallOptions = {}): Acquir
 /** `inspect` of this process. */
 export function inspect(lockPath: string, options: LockCallOptions = {}): InspectResult {
   return ownLocks().inspect(lockPath, options);
+}
+
+/** `holds` of this process: whether the lock at `lockPath` is held by an unreleased `acquire` of this process, read now. */
+export function holds(lockPath: string): boolean {
+  return ownLocks().holds(lockPath);
 }

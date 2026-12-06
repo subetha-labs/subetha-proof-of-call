@@ -579,6 +579,9 @@ describe("the ceiling is kept on disk", () => {
       "agents/requester/src/transport-requester-executor.ts | if (RUN_DIR.test(entry) && entry !== keep) rmSync(path.join(callDir, entry), { recursive: true, force: true });": "an executor run directory",
       "agents/requester/src/transport-requester-executor.ts | rmSync(runDir, { recursive: true, force: true });": "an executor run directory",
       "agents/requester/src/transport-requester-executor.ts | rmSync(proveDir, { recursive: true, force: true });": "a prove directory inside a run directory",
+      // `poc quarantine-resolve`: `removeTree` is called only on `calls/<n>/executor-run-<32 hex>` and `bundle.local.json.tmp*` (`#removeRunEntries` names them).
+      "agents/requester/src/transport-requester-executor.ts | rmdir: (dir) => rmdirSync(dir),": "the resolver's seam for the removal below (an empty directory only)",
+      "agents/requester/src/transport-requester-executor.ts | quarantineSeams.rmdir(target);": "an executor run directory, or a directory inside one, after it was emptied",
       "packages/toolkit/src/srs.ts | rmSync(staging, { recursive: true, force: true });": "the staging directory of an SRS download",
     };
     const filesUnderSource = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesUnderSource(path.join(dir, entry.name)) : entry.name.endsWith(".ts") || entry.name.endsWith(".mjs") ? [path.join(dir, entry.name)] : []));

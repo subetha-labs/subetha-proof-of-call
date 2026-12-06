@@ -1437,3 +1437,41 @@ awaits the runs it queued instead of leaving them to its teardown hook. No time 
 - **Not shown:** Linux; a real reboot; pid reuse; a zombie owner; the data directory's and the hire's lock under
   a real kill of `poc serve` or `poc mcp` as binaries (the delegated-kill tests kill the test daemon around the
   real service start).
+
+### From CR3 (the quarantine resolver of `specs/requester-quarantine-resolve.md`; binding for CR5, CZ1, the runbook and the rollout; reviews `specs/reviews/requester-quarantine-resolve-cr3-review{1,2,3}.md`, the writer's mutation list `requester-quarantine-resolve-cr3-mutations.md`)
+
+- **The command:** `poc quarantine-resolve (taskId) [--child (childId)] [--data-dir (dir)]`. Stop the requester
+  first. It reads NO configuration and makes no network access (asserted): a quarantined home can be resolved
+  with any configuration or none, whatever witness its calls belonged to. The second "PRODUCT FINDING" of
+  "From E1" is closed.
+- **Order:** the data directory's, the hire's and the planner's lock (each tried once); the home's mode; then per
+  call the decision lock and the session lock; the prove lock is read, never taken. Reading and classifying
+  change nothing. The whole-home preflight asks every distinct complete recorded identity (and the prove-lock
+  run) and the process list. Only then: the marker made durable (also when it already exists), the resolution
+  record (created once, never replaced), the removals, the state, the held-back calls, and the marker removed
+  last with its claim checked at the unlink.
+- **Exit codes:** 0 resolved; 1 nothing protected was changed (a group not confirmed gone, a malformed or
+  contradictory record, a held-back call that cannot be judged, quarantine evidence in a home of another mode,
+  a record of another transport kind that would have to be changed); 2 invalid usage or a missing data
+  directory or home; 3 a lock is held; 4 nothing to resolve (it lists what is quarantined); 5 records were
+  changed and the command did not finish — run it again. Every message is true in partial outcomes; there is no
+  override.
+- **What it never does:** make a call runnable again; enable a purchase, attach, session or proof; reset a
+  counter or extend a deadline; remove or rewrite a published bundle; forfeit recoverable progress (a call that
+  can still prove keeps its output and resumes by the usual rules).
+- **Ownership of the marker (all paths):** marker writes and the removal validate a claim at the mutation — the
+  planner's lock held by this process, or this transport's own session lock — and the write re-validates right
+  before its rename. A direct `reserve()` without the planner's lock still refuses in a quarantined home but no
+  longer re-creates a missing marker (two assertions of the C1 transport test changed accordingly).
+- **One retention rule added to `cleanupDecided`:** it keeps a published bundle that a valid resolution record
+  names. `packages/runtime/src/owner-lock.ts` gained the read-only `holds`.
+- **Specification amended in review** (its section 7): a state write also writes its mirror members; a second
+  quarantine after a resolution follows the original record when the evidence is unchanged; the mode and
+  mixed-home rules (only another transport KIND is foreign; the witness origin is irrelevant); the offline
+  requirement CR-17; exit 4 precedes the validation of historical records; the "not confirmed" marker result.
+- **For the runbook:** exit 1 names a process group — end it by hand and run again; an old-format lock file or a
+  leftover prove-lock takeover guard gives exit 3 until removed by hand; the containment check may stop a group
+  it identifies before the command answers.
+- **Not shown by CR3:** real kills of the command (task CR5 — the step tests are interruptions in one process);
+  Linux; real power loss; the command as the bundled binary; `--child` against a real tree.
+- Full suite on the integrated tree: 3276 passed, 3 skipped.
