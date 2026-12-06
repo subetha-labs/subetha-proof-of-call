@@ -482,7 +482,7 @@ const ALLOWED: readonly { readonly sentence: string; readonly surfaces: RegExp; 
     surfaces: /^README\.md$/,
     reason: "self-contained negation: D-2's required statement",
   },
-  { sentence: "Not a portable or trustless proof.", surfaces: /^README\.md$/, reason: "self-contained negation, in the 'It does not prove' list: D-2" },
+  { sentence: "Not a portable or trustless proof.", surfaces: /^docs\/PROOF-SCOPE\.md$/, reason: "self-contained negation, in the 'It does not prove' list: D-2" },
   {
     sentence: "Limits of this topology, in short: the record is a statement to a requester who trusts SubEtha as the witness (and, in proxy mode, its provider-facing network path), not a portable or trustless proof.",
     surfaces: /^docs\/ARCHITECTURE\.md$/,
@@ -1019,7 +1019,7 @@ describe("stage lines (D-5, O-5): this repository's lines against this repositor
 
   for (const subject of ["mode", "zusdc"] as const) {
     it(`${SUBJECT_LABEL[subject]}: the three files carry the same line, and it is exactly the recorded stage's wording`, () => {
-      const lines = ["README.md", "packages/toolkit/README.md", "docs/ARCHITECTURE.md"].map((file) => stageLine(file, subject));
+      const lines = ["docs/STATUS.md", "packages/toolkit/README.md", "docs/ARCHITECTURE.md"].map((file) => stageLine(file, subject));
       expect(new Set(lines).size).toBe(1);
       expect(stageProblems(subject, lines[0]!, records)).toEqual([]);
     });

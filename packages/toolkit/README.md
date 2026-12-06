@@ -24,8 +24,8 @@ in which your machine runs the session too, is built in this repository but not 
   repository's toolkit source has the option (`--mode worker-executor --acknowledge-worker-executor`, with
   `--acceptance` while the witness restricts the mode); the released 0.1.2 does not, and no worker host runs it. In one
   local session on 2026-12-06 it ran two toolkit hires on testnets, paid in test zUSDC, with every party on one
-  machine ([record](../../docs/live-run-20261206.md)). See the repository README, section "Worker-executor mode (being
-  built)".
+  machine ([record](../../docs/live-run-20261206.md)). See [docs/HOW-IT-WORKS.md](../../docs/HOW-IT-WORKS.md#worker-executor-mode-being-built), section "Worker-executor
+  mode (being built)".
 - **The requester keeps its own keys and its own record.** Your funding key stays in a file on your machine and is
   read only when a payment or an execution request is signed. The proof is verified and the response decrypted
   locally; the ledger, the verdicts and the evidence stay in your data directory.
