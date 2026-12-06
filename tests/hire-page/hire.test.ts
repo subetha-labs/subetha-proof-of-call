@@ -382,8 +382,10 @@ describe("/hire end to end (doubles behind the sponsored requester)", () => {
     };
     const filesUnder = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)])).sort();
     const filesBefore = filesUnder(home);
-    // The record files a finished plain hire leaves in its home (beside the call directory).
-    expect(readdirSync(home).sort()).toEqual(["calls", "hire-input.json", "hire.json", "ledger.jsonl", "mandate.json", "task-verdict.json", "worker-answer.json"]);
+    // The record files a finished plain hire leaves in its home (beside the call directory), and its two lock
+    // directories: they stay for good (specs/requester-crash-recovery.md 3.1), given back — each holds the free baton.
+    expect(readdirSync(home).sort()).toEqual(["calls", "hire-input.json", "hire.json", "hire.lock", "ledger.jsonl", "mandate.json", "plan.lock", "task-verdict.json", "worker-answer.json"]);
+    for (const lock of ["hire.lock", "plan.lock"]) expect(readdirSync(path.join(home, lock))).toEqual(["free"]);
     expect(await served()).toMatchObject(VERIFIED);
     const callDir = callDirFor(home, 1);
     // The ledger and the stored task verdict stay as they are; only the call's own records change.

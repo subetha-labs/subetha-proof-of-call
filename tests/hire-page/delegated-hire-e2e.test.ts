@@ -467,9 +467,12 @@ describe("/hire nested option end to end: real R1/R2 requester code, real sub-hi
     expect(html).toContain(`proven response sha256 <code>${child.calls[0].responseSha256}</code>`);
     expect(html).not.toContain(root);
 
-    // The record files a finished nested hire leaves: in the root home, and in the sub-worker's home.
-    expect(readdirSync(home).sort()).toEqual(["children", "delegated-answer.json", "hire-input.json", "hire-seqs.json", "hire.json", "ledger.jsonl", "mandate.json", "task-verdict.json", "tree.jsonl", "worker-answer.json"]);
-    expect(readdirSync(path.join(home, "children", childTaskId)).filter((entry) => entry !== "handoff").sort()).toEqual(["calls", "child-mandate.json", "child-result.json", "delegated-answer.json", "hire-input.json", "hire.json", "ledger.jsonl", "mandate.json", "task-verdict.json", "worker-answer.json"]);
+    // The record files a finished nested hire leaves: in the root home, and in the sub-worker's home. The lock
+    // directories stay for good (specs/requester-crash-recovery.md 3.1), given back: each holds the free baton.
+    expect(readdirSync(home).sort()).toEqual(["children", "delegated-answer.json", "hire-input.json", "hire-seqs.json", "hire.json", "hire.lock", "ledger.jsonl", "mandate.json", "task-verdict.json", "tree.jsonl", "worker-answer.json"]);
+    expect(readdirSync(path.join(home, "children", childTaskId)).filter((entry) => entry !== "handoff").sort()).toEqual(["calls", "child-mandate.json", "child-result.json", "delegated-answer.json", "hire-input.json", "hire.json", "hire.lock", "ledger.jsonl", "mandate.json", "plan.lock", "task-verdict.json", "worker-answer.json"]);
+    expect(readdirSync(path.join(home, "hire.lock"))).toEqual(["free"]);
+    for (const lock of ["hire.lock", "plan.lock"]) expect(readdirSync(path.join(home, "children", childTaskId, lock))).toEqual(["free"]);
     // Damage to the real records of this clean hire (the root reserved no call itself; its sub-worker's one call is
     // verified). Each time the view is read again after the cache window, with the real requester code.
     const badgeNow = async (): Promise<any> => {

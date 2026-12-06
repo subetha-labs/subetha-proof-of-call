@@ -12,7 +12,10 @@
  *   every exchange with the witness and the workers is initiated by the requester.
  * - DS-4: the log is bounded (`serve.log`, rotated to `serve.log.1` at 1 MiB) and a line that contains a secret this
  *   process knows (the Router token, any task's or call's secret) is replaced before it is written.
- * - DS-5: a lock left by a process that is gone is reported with its pid and age; it is never removed automatically.
+ * - DS-5 (as amended by specs/requester-crash-recovery.md 2.1): a lock whose owner is confirmed dead is taken over
+ *   automatically, and the takeover is logged with the dead owner's pid and the lock's age; any other lock that
+ *   blocks is reported with its pid (if it names one) and age, and is never deleted or taken over automatically. At
+ *   start the service lists what is eligible for a takeover and what stays blocked.
  * - DS-6: the default path is unchanged; `poc mcp` without a running daemon behaves as before.
  */
 import { appendFileSync, chmodSync, existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
@@ -65,9 +68,14 @@ export class ServeLog {
   }
 }
 
-/** DS-5: the operator is told who holds the lock and since when; the lock is never removed for them. */
+/**
+ * DS-5: the operator is told who holds the lock and since when; the lock is never removed for them. A live owner and
+ * a lock file of an older build are told as they always were; a lock whose owner could not be confirmed gone for
+ * another reason is told with the lock module's own line (requester-crash-recovery 3.7).
+ */
 export function serveLockMessage(refused: Exclude<OpenResult, { ok: true }>, now: number = Date.now()): string {
   if (refused.reason !== "data_directory_in_use") return "the data directory cannot be used";
+  if (refused.row !== undefined && refused.row !== "old_format" && refused.blockLine !== undefined) return `the data directory is locked and was not taken over: ${refused.blockLine}`;
   let age = "of unknown age";
   try {
     const seconds = Math.max(0, Math.round((now - statSync(refused.lockFile).mtimeMs) / 1000));
@@ -210,6 +218,15 @@ export async function startServe(options: ServeOptions): Promise<ServeHandle> {
   chmodSync(socketPath, 0o600);
   const resumed = core.resumeTasks();
   log.write(`serving on ${socketPath}${resumed.length === 0 ? "" : `; resuming ${resumed.length} unfinished task(s): ${resumed.join(", ")}`}`);
+  // The start report of the per-home locks (requester-crash-recovery 3.7). `eligible for takeover` is a FORECAST from
+  // an inspection that changed nothing: the takeover itself is logged later, once, by the resumed hire when it
+  // acquires that lock. A lock whose owner cannot be confirmed gone gets its block line; a task that any held lock
+  // keeps from being resumed gets the `NOT resumed` line. The lines are the lock module's texts as they are (each
+  // names the lock by its path, which holds the task's id).
+  for (const report of core.lockReport()) {
+    for (const lock of report.eligible) if (lock.line !== undefined) log.write(lock.line);
+    for (const lock of report.blocking) if (lock.line !== undefined) log.write(lock.line);
+  }
   for (const stale of core.staleLocks()) log.write(`task ${stale.taskId} NOT resumed: lock file(s) left by a process that is gone (remove by hand after checking, then restart): ${stale.locks.join(" ")}`);
   return {
     socketPath,
@@ -242,7 +259,9 @@ export async function runServe(dataDir: string, env: Readonly<Record<string, str
   const log = new ServeLog(dataDir, () => secrets(), (line) => void process.stderr.write(`poc serve: ${line}\n`));
   const prepared = await prepareRequester(dataDir, env, die, { log: (line) => log.write(line) });
   const baseDir = tasksDir(dataDir);
-  const opened = HireBudget.open(baseDir);
+  // A takeover of the data directory's lock from an owner that is confirmed dead, or the reason it was not taken
+  // over, is written to the service log by the lock module (once).
+  const opened = HireBudget.open(baseDir, { log: (line) => log.write(line) });
   if (!opened.ok) return die(serveLockMessage(opened));
   const seam = prepared.deps.hireEns;
   const core = new RequesterCore({ ...prepared.deps, budget: opened.budget, baseDir });

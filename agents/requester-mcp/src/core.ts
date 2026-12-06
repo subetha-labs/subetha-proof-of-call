@@ -21,6 +21,7 @@ import path from "node:path";
 import { MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { blockLine, inspect, INSPECT_BUDGET_MS, type BlockedRow } from "../../../packages/runtime/src/owner-lock.js";
 import { auditAnyTask } from "../../requester/src/audit-children.js";
 import { isDelegatedVerdict, type TaskVerdictDelegated } from "../../requester/src/child-verdict.js";
 import { BudgetTree, childHomeOf, readHireSeqs, TreeCorruptError } from "../../requester/src/budget-tree.js";
@@ -241,22 +242,83 @@ interface TaskState {
   reportWritten?: boolean;
   /** Registered at a restart (DS-2) rather than hired by this process. */
   resumed?: boolean;
-  /** Lock files a dead process left in the task's homes (DS-5: reported, never removed automatically). */
+  /**
+   * Locks in the task's homes that are held and were not eligible for a takeover at the last start (DS-5: reported,
+   * never removed or taken over automatically): a live owner, an owner that cannot be confirmed gone, a lock file of
+   * an older build, or a lock that was not inspected in time.
+   */
   staleLocks?: readonly string[];
+  /** The start report of this task's locks (requester-crash-recovery 3.7), as found by the last `resumeTasks`. */
+  lockReport?: HomeLocks;
 }
 
-/** Per-home lock files (hire, planner, verification) under a task's requester home and its children's homes. */
-export function homeLocksOf(home: string): string[] {
-  const out: string[] = [];
+/** How long the locks of ONE task are inspected at a start (requester-crash-recovery 3.3). */
+export const HOME_LOCKS_BUDGET_MS = 5_000;
+
+/** One per-home lock that is not free, as an inspection found it. Nothing is changed by looking. */
+export interface HomeLock {
+  readonly lock: string;
+  /**
+   * `eligible`: its owner is dead by the lock module's table; whoever acquires it next takes it over (a forecast,
+   * not a takeover). `busy`: a live owner. `blocked`: the owner cannot be confirmed gone, or the lock was not
+   * inspected within the task's time (`row: "budget_exhausted"`, nothing was read).
+   */
+  readonly status: "eligible" | "busy" | "blocked";
+  readonly row?: BlockedRow;
+  readonly pid?: number;
+  /** `eligible`: the forecast line. `blocked`: the block line. `busy`: none (a live owner is told as before). */
+  readonly line?: string;
+}
+
+export interface HomeLocks {
+  /** Dead owners: the task is resumed, and the takeover happens when the resumed work acquires the lock. */
+  readonly eligible: readonly HomeLock[];
+  /** Live owners and owners that cannot be confirmed gone: any of these keeps the task from being resumed. */
+  readonly blocking: readonly HomeLock[];
+}
+
+/**
+ * The per-home locks (hire, planner, verification) under a task's requester home and its children's homes that are
+ * not free, each judged by the lock module's `inspect` — which renames nothing, creates nothing and does not wait.
+ * At most `HOME_LOCKS_BUDGET_MS` on the monotonic clock for the whole task: an inspection (itself bounded by the
+ * module) is started only while a whole one still fits, and every lock left over counts as blocked. Synchronous
+ * file-system calls cannot be interrupted and are not bounded by this (specification CR-13).
+ */
+export function homeLocksOf(home: string, options: { readonly inspect?: typeof inspect; readonly monotonicMs?: () => number } = {}): HomeLocks {
+  const look = options.inspect ?? inspect;
+  const monotonic = options.monotonicMs ?? ((): number => performance.now());
+  const began = monotonic();
+  const eligible: HomeLock[] = [];
+  const blocking: HomeLock[] = [];
+  const judge = (lock: string): void => {
+    if (!existsSync(lock)) return;
+    if (monotonic() - began + INSPECT_BUDGET_MS > HOME_LOCKS_BUDGET_MS) {
+      blocking.push({ lock, status: "blocked", row: "budget_exhausted", line: blockLine(lock, "budget_exhausted", undefined, undefined) });
+      return;
+    }
+    let found: ReturnType<typeof inspect>;
+    try {
+      // The module marks a block it was given a log for as reported by this process, so that a later acquisition of
+      // the same entry does not report it a second time. The line itself is taken from the answer.
+      found = look(lock, { log: () => undefined });
+    } catch {
+      blocking.push({ lock, status: "blocked", row: "lock_io_error", line: blockLine(lock, "lock_io_error", undefined, undefined) });
+      return;
+    }
+    if (found.status === "free") return;
+    if (found.status === "eligible") eligible.push({ lock, status: "eligible", pid: found.pid, line: found.message });
+    else if (found.status === "busy") blocking.push({ lock, status: "busy", ...(found.pid === undefined ? {} : { pid: found.pid }) });
+    else blocking.push({ lock, status: "blocked", row: found.row, ...(found.pid === undefined ? {} : { pid: found.pid }), line: found.message });
+  };
   const scan = (dir: string): void => {
-    for (const name of ["hire.lock", "plan.lock"]) if (existsSync(path.join(dir, name))) out.push(path.join(dir, name));
+    for (const name of ["hire.lock", "plan.lock"]) judge(path.join(dir, name));
     let calls: string[] = [];
     try {
       calls = readdirSync(path.join(dir, "calls"));
     } catch {
       calls = [];
     }
-    for (const call of calls.slice(0, 64)) if (existsSync(path.join(dir, "calls", call, "verify.lock"))) out.push(path.join(dir, "calls", call, "verify.lock"));
+    for (const call of calls.slice(0, 64)) judge(path.join(dir, "calls", call, "verify.lock"));
   };
   scan(home);
   let children: string[] = [];
@@ -266,7 +328,7 @@ export function homeLocksOf(home: string): string[] {
     children = [];
   }
   for (const child of children.slice(0, 16)) scan(path.join(home, "children", child));
-  return out;
+  return { eligible, blocking };
 }
 
 const DIGITS = /^[1-9][0-9]{0,17}$/;
@@ -884,13 +946,18 @@ export class RequesterCore {
       this.#tasks.set(name, task);
       const verdictMissing = hire?.result !== undefined && !existsSync(path.join(dirs.home, "task-verdict.json"));
       if (unfinishedHire(dirs.home) || hire === undefined || verdictMissing) {
-        // Only the owner of the data directory gets here, so a per-home lock is left by a process that is gone:
-        // reported, never removed automatically (DS-5); the task waits for the operator.
+        // The per-home locks, each judged by the lock module (requester-crash-recovery 3.3). A lock whose owner is
+        // confirmed dead is ELIGIBLE: nothing is taken over here; the task is queued, and the takeover happens when
+        // the resumed hire acquires that lock. Any other lock that is held — a live owner (holding the data
+        // directory does not exclude a requester command run directly on a home), an owner that cannot be confirmed
+        // gone, a lock file of an older build — is reported, never removed or taken over (DS-5), and the task waits
+        // for the operator.
         const locks = homeLocksOf(dirs.home);
-        if (locks.length > 0) {
+        if (locks.eligible.length > 0 || locks.blocking.length > 0) task.lockReport = locks;
+        if (locks.blocking.length > 0) {
           task.state = "failed";
           task.failure = "stale_lock";
-          task.staleLocks = locks;
+          task.staleLocks = locks.blocking.map((entry) => entry.lock);
           continue;
         }
         if (seam === undefined) {
@@ -918,9 +985,18 @@ export class RequesterCore {
     return queued;
   }
 
-  /** Stale per-home locks found at the last `resumeTasks`, by task (DS-5). */
+  /** The per-home locks that kept a task from being resumed at the last `resumeTasks`, by task (DS-5). */
   staleLocks(): { readonly taskId: string; readonly locks: readonly string[] }[] {
     return [...this.#tasks.values()].filter((task) => task.staleLocks !== undefined).map((task) => ({ taskId: task.id, locks: task.staleLocks! }));
+  }
+
+  /**
+   * The start report (requester-crash-recovery 3.7): for every unfinished task whose homes hold a lock that is not
+   * free, the locks that are eligible for a takeover (a forecast: nothing was taken over by looking) and the ones
+   * that keep the task from being resumed.
+   */
+  lockReport(): { readonly taskId: string; readonly eligible: readonly HomeLock[]; readonly blocking: readonly HomeLock[] }[] {
+    return [...this.#tasks.values()].filter((task) => task.lockReport !== undefined).map((task) => ({ taskId: task.id, eligible: task.lockReport!.eligible, blocking: task.lockReport!.blocking }));
   }
 
   /** The delegated part of an ENS task's view: its children (from R's own records). */
@@ -1157,7 +1233,7 @@ export class RequesterCore {
         }),
         ...(task.failure === undefined ? {} : { failure: task.failure }),
         ...this.#modeNoteOf(task),
-        ...(task.staleLocks === undefined ? {} : { staleLocks: task.staleLocks, staleLockNote: "A requester process that is gone left these lock files. Make sure no requester runs on this data directory, remove them by hand, and restart: the task then resumes from its records." }),
+        ...(task.staleLocks === undefined ? {} : { staleLocks: task.staleLocks, staleLockNote: "These locks are held and their owners could not be confirmed gone (a requester that is still running, an owner whose identity could not be checked, or a lock file of an older version), so nothing was taken over and the task was not resumed. Make sure no requester runs on this data directory, remove them by hand, and restart: the task then resumes from its records." }),
         ...(task.state === "done" || task.state === "failed" ? { next: "Call get_result." } : { next: "Wait again with waitSeconds." }),
       },
     });

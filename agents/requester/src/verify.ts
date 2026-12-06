@@ -22,6 +22,7 @@ import {
 } from "../../../packages/protocol/src/index.js";
 import { readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { BUDGET_RESERVE_MS } from "../../../packages/runtime/src/owner-lock.js";
 import { attributionMissing, computeAttribution } from "./attribution.js";
 import { appendLedger, readLedger, reservationOf, summarize, type LedgerEvent } from "./ledger.js";
 import { callDirOf, callKindOf, callModeConsistent, callWitnessOriginOf, cleanUpDecidedCall, loadCall, tryDecisionLock, QUARANTINE_MESSAGE, sessionPhase, transportOf, type CallRecord } from "./plan-call.js";
@@ -47,6 +48,14 @@ export interface VerifyDeps {
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly log?: (line: string) => void;
+  /** The monotonic clock that bounds the wait for a busy decision lock (default: `performance.now`). Tests replace it. */
+  readonly monotonicMs?: () => number;
+  /**
+   * How the call's decision lock is taken (default: `tryDecisionLock`, the one acquisition through the lock module).
+   * For tests only, which put the lock module over an injected clock and process table, or controlled answers, in
+   * its place; nothing in the product passes it.
+   */
+  readonly decisionLock?: typeof tryDecisionLock;
 }
 
 export interface VerifyOptions {
@@ -66,6 +75,8 @@ const PENDING_POLL_MS = 2_000;
 const PENDING_POLL_MAX_MS = 15_000;
 const LOCK_POLLS = 20;
 const LOCK_POLL_MS = 500;
+/** The whole wait for a busy decision lock, acquisitions included, on the monotonic clock (crash-recovery 3.3). */
+export const LOCK_WAIT_MS = 10_000;
 /** Verifications of the same call in this process run one after another. */
 const inProcess = new Map<string, Promise<unknown>>();
 
@@ -201,18 +212,17 @@ export function recordUnverified(
   options: { readonly home: string; readonly callNumber: number },
   reason: string,
   now: () => number = Date.now,
+  log?: (line: string) => void,
 ): { ok: true; verdict: Verdict } | { ok: false; reason: string } {
   const dir = callDirOf(options.home, options.callNumber);
   if (!existsSync(path.join(dir, "call.json"))) return { ok: false, reason: "call_record_missing_or_modified" };
   // The same exclusion as `verifyCall`: never decide a call another verification is deciding. The call record and the
-  // ledger are read UNDER the lock: what is judged is what is there now.
-  let release: (() => void) | undefined;
-  try {
-    release = tryDecisionLock(dir);
-  } catch {
-    release = undefined;
-  }
-  if (release === undefined) return { ok: false, reason: "verification_in_progress" };
+  // ledger are read UNDER the lock: what is judged is what is there now. One acquisition, no waiting: a live owner
+  // (`busy`) and an owner that cannot be confirmed gone (`blocked`) both answer `verification_in_progress`. A lock
+  // taken over from a dead owner is held like any other: the saved-verdict checks below run as they always did.
+  const decision = tryDecisionLock(dir, log);
+  if (decision.status !== "held") return { ok: false, reason: "verification_in_progress" };
+  const release = decision.release;
   try {
     const saved = readJson(path.join(dir, "call.json")) as CallRecord | undefined;
     if (!isRecord(saved) || saved.version !== "subetha-call-v1") return { ok: false, reason: "call_record_missing_or_modified" };
@@ -280,8 +290,8 @@ export function recordUnverified(
  * cannot wait for the transport; every caller that can await uses this instead, so that an uncontended decision
  * leaves no session output behind without any later call or resume. For the other transports it is `recordUnverified`.
  */
-export async function recordUnverifiedThenCleanUp(transport: RequesterTransport | undefined, options: { readonly home: string; readonly callNumber: number }, reason: string, now: () => number = Date.now): Promise<{ ok: true; verdict: Verdict } | { ok: false; reason: string }> {
-  const recorded = recordUnverified(options, reason, now);
+export async function recordUnverifiedThenCleanUp(transport: RequesterTransport | undefined, options: { readonly home: string; readonly callNumber: number }, reason: string, now: () => number = Date.now, log?: (line: string) => void): Promise<{ ok: true; verdict: Verdict } | { ok: false; reason: string }> {
+  const recorded = recordUnverified(options, reason, now, log);
   // Also when the call had been decided before (`already_decided`): cleaning again is harmless and may be a retry.
   if (transport !== undefined && (recorded.ok || recorded.reason === "already_decided")) await cleanUpDecidedCall(transport, options.home, options.callNumber);
   return recorded;
@@ -526,11 +536,12 @@ function existingVerdict(home: string, dir: string, call: CallRecord, ledgerFile
   // from the file alone (its Router status, if it has one, was reconciled with the saved projection above). A
   // verified one is not taken on the file's word.
   //
-  // Prerequisite for reaching this path after a REAL process death: `verify.lock` of this call. That lock has no
-  // stale-owner detection (it is only an in-use marker, see `verifyExclusive`); a process that dies between the
-  // verdict file and the ledger line leaves it behind, and every later verification answers
-  // `verification_in_progress` until the lock file is removed by hand. Only then does this recovery run. (The
-  // in-process tests reach it because their simulated death still runs the `finally` that removes the lock.)
+  // After a REAL process death this path is reached through `verify.lock` of this call, which names its owner
+  // (specs/requester-crash-recovery.md): a process that dies between the verdict file and the ledger line leaves
+  // the lock behind, and the next verification takes it over once that owner is confirmed dead — then this recovery
+  // runs, exactly as it does after a simulated death. Where the owner cannot be confirmed gone (its identity cannot
+  // be checked, or the lock is a file of an older build) every later verification still answers
+  // `verification_in_progress` until a person removes the lock, and this recovery waits for that.
   if (verdict.verified) return { found: true, orphanVerified: verdict };
   appendVerdictLine(ledgerFile, call, verdict, now);
   return { found: true, verdict };
@@ -591,15 +602,31 @@ async function verifyExclusive(deps: VerifyDeps, options: VerifyOptions): Promis
   if (loaded === undefined) return { ok: false, reason: "call_record_missing_or_modified" };
   if (loaded.call.deadlines === undefined) return { ok: false, reason: "call_was_not_handed_over" };
 
-  // Cross-process exclusion. The lock is only an in-use marker: a lock left behind by a crashed run is not taken
-  // over automatically (two runs could then both believe they hold it); it is reported and removed by hand.
-  // (Lock order: this lock after `plan.lock`, before a transport's own per-call locks; see `tryDecisionLock`.)
-  let release = tryDecisionLock(loaded.dir);
-  for (let attempt = 0; release === undefined; attempt += 1) {
-    if (attempt >= LOCK_POLLS) return { ok: false, reason: "verification_in_progress" };
-    await sleep(LOCK_POLL_MS);
-    release = tryDecisionLock(loaded.dir);
+  // Cross-process exclusion (specs/requester-crash-recovery.md 3.3). The lock names its owner: one left behind by a
+  // run that died is taken over by the lock module once that owner is confirmed dead, and by nothing else.
+  //  - `busy` (a live owner): polled as before, every `LOCK_POLL_MS`, at most `LOCK_POLLS` times — and the WHOLE
+  //    wait, acquisitions included, ends within `LOCK_WAIT_MS` on the monotonic clock, counted from before the first
+  //    acquisition: each acquisition is given what is left as its budget (the module then starts no lookup, wait or
+  //    retry beyond it), each pause is cut to what is left, and no acquisition is started with no more than the
+  //    module's own reserve left (it could only answer that its budget ran out). Synchronous file-system calls
+  //    cannot be interrupted and are the one thing not bounded (specification CR-13).
+  //  - `blocked` (the owner cannot be confirmed gone, or the time for this acquisition ran out before its owner
+  //    could be judged): `verification_in_progress` at once; waiting changes nothing.
+  // Lock order: this lock is taken BEFORE a transport's own per-call locks. It is never nested with `plan.lock`:
+  // nothing that holds one of the two takes the other (see `tryDecisionLock`).
+  const monotonic = deps.monotonicMs ?? ((): number => performance.now());
+  const take = deps.decisionLock ?? tryDecisionLock;
+  const began = monotonic();
+  const left = (): number => LOCK_WAIT_MS - (monotonic() - began);
+  let decision = take(loaded.dir, deps.log, left());
+  for (let attempt = 0; decision.status !== "held"; attempt += 1) {
+    if (decision.status === "blocked") return { ok: false, reason: "verification_in_progress" };
+    if (attempt >= LOCK_POLLS || left() <= BUDGET_RESERVE_MS) return { ok: false, reason: "verification_in_progress" };
+    await sleep(Math.min(LOCK_POLL_MS, left()));
+    if (left() <= BUDGET_RESERVE_MS) return { ok: false, reason: "verification_in_progress" };
+    decision = take(loaded.dir, deps.log, left());
   }
+  const release = decision.release;
   try {
     // Everything that judges the call uses the record as it is NOW, under the lock — for every transport kind. The
     // snapshot loaded above may predate another process's work on this call (its execution request, even its whole

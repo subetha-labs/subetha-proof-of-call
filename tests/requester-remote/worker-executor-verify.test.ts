@@ -9,7 +9,7 @@
  *
  * Counters are the doubles' own and the ledger file; expected values are literals, not recomputations.
  */
-import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -51,7 +51,9 @@ import {
   type Verdict,
 } from "../../packages/protocol/src/index.js";
 import { fsHooks, readJson, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
+import { ownerEntryName } from "../../packages/runtime/src/owner-lock.js";
 import { CANARY, sessionRecorded } from "../fakes.js";
+import { startDaemon as startLockOwner, type Daemon as LockOwner } from "../runtime/owner-lock-daemon.js";
 import { granteeClaim, ORIGIN, witnessDouble, workerDouble, type Clock, type WitnessDouble, type WorkerDouble } from "./worker-executor-doubles.js";
 import { newWorld, TARGET, type World } from "./world.js";
 
@@ -197,11 +199,53 @@ function editJson(file: string, edit: (value: Record<string, any>) => void): voi
   writeFileSync(file, JSON.stringify(value));
 }
 
+/**
+ * Owners of a lock that are REAL separate processes using the real lock module (`tests/runtime/owner-lock-daemon.ts`).
+ * A "killed" owner is such a process ended with SIGKILL while it holds the lock; a "live" one still runs. Every one
+ * is killed after the test, and ends itself at its own hard deadline.
+ */
+const lockOwners: LockOwner[] = [];
+async function liveOwner(lock: string): Promise<LockOwner> {
+  const owner = startLockOwner();
+  lockOwners.push(owner);
+  await owner.ready();
+  const answer = await owner.acquire(lock);
+  if (answer.status !== "held") throw new Error(`the owner process did not get the lock: ${JSON.stringify(answer)}`);
+  return owner;
+}
+async function killedOwner(lock: string): Promise<{ pid: number; entry: string }> {
+  const owner = await liveOwner(lock);
+  const entry = readdirSync(lock)[0]!;
+  await owner.kill();
+  expect(readdirSync(lock)).toEqual([entry]);
+  return { pid: owner.pid, entry };
+}
+/**
+ * For a hook that cannot wait: a separate process that is running already, and a function that — synchronously —
+ * puts the lock's baton under that process's name, with the identity the process itself reported. To every reader
+ * the lock is then held by a live process.
+ */
+async function liveProcess(): Promise<{ owner: LockOwner; hold: (lock: string) => string }> {
+  const owner = startLockOwner();
+  lockOwners.push(owner);
+  const ready = await owner.ready();
+  const entry = ownerEntryName({ pid: ready.pid, ...ready.identity, atMs: Date.now(), token: "0123456789abcdef0123456789abcdef" });
+  return {
+    owner,
+    hold: (lock) => {
+      if (existsSync(lock)) renameSync(path.join(lock, "free"), path.join(lock, entry));
+      else mkdirSync(path.join(lock, entry), { recursive: true });
+      return entry;
+    },
+  };
+}
+
 beforeEach(() => {
   worlds = [];
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  for (const owner of lockOwners.splice(0)) await owner.kill();
   for (const world of worlds) await world.cleanup();
 });
 
@@ -612,7 +656,13 @@ describe("one verdict per call, validated before it is returned (requester-execu
     expect(bench.verdictLines()).toHaveLength(0);
     expect(savedVerdict(bench)["attribution"]).toEqual(ATTRIBUTED);
     const attests = bench.world.router.counts.attest;
+    // What a REAL death at that point leaves besides the two files: the call's decision lock, naming a process that
+    // no longer exists. Nobody removes it: the next verification takes it over and then does what it always did
+    // behind this lock — validate the saved verdict against the saved evidence. Nothing is decided anew.
+    const lock = path.join(bench.callDir(), "verify.lock");
+    await killedOwner(lock);
     const result = await bench.verify();
+    expect(readdirSync(lock)).toEqual(["free"]);
     expect(result).toMatchObject({ ok: true, recorded: "earlier", verdict: { verified: true, attribution: ATTRIBUTED } });
     expect(bench.verdictLines()).toEqual([expect.objectContaining({ verified: true, attributed: true })]);
     expect(bench.world.router.counts.attest).toBe(attests);
@@ -626,6 +676,8 @@ describe("one verdict per call, validated before it is returned (requester-execu
     await expect(other.verify()).rejects.toBeInstanceOf(Crash);
     vi.restoreAllMocks();
     editJson(path.join(other.callDir(), "verdict.json"), (verdict) => (verdict["attribution"] = { attributed: true, grant: true, sessionRecord: true, statement: true }));
+    // Behind a taken-over lock too: a takeover is no reason to believe the file.
+    await killedOwner(path.join(other.callDir(), "verify.lock"));
     expect(await other.verify()).toEqual(BROKEN);
     expect(other.verdictLines()).toHaveLength(0);
   });
@@ -777,6 +829,9 @@ describe("a paid call that ended before its execution was requested is still thi
     expect(bench.verdictLines()).toHaveLength(0);
     const file = path.join(bench.callDir(), "verdict.json");
     const saved = readFileSync(file, "utf8");
+    // A REAL death there also leaves the call's decision lock, naming a process that no longer exists; the next
+    // recorder takes it over (nobody removes it) and finds the saved verdict as before.
+    await killedOwner(path.join(bench.callDir(), "verify.lock"));
     // A later attempt with ANOTHER reason does not replace the verdict that was already written.
     expect(recordUnverified({ home: bench.world.home, callNumber: 1 }, "worker_gone", bench.world.now)).toEqual({ ok: false, reason: "already_decided" });
     expect(readFileSync(file, "utf8")).toBe(saved);
@@ -914,7 +969,8 @@ describe("the planner stops between writing call.json and the ledger's reservati
     expect(await recordUnverifiedThenCleanUp(bench.transport(), { home: bench.world.home, callNumber: 1 }, "reservation_interrupted", bench.world.now)).toEqual({ ok: false, reason: "call_not_reserved" });
     expect(existsSync(path.join(bench.callDir(), "verdict.json"))).toBe(false);
     expect(readLedger(ledgerFile)).toEqual([]);
-    expect(existsSync(path.join(bench.callDir(), "verify.lock"))).toBe(false);
+    // The decision lock was given back: its directory holds the free baton, nobody's entry.
+    expect(readdirSync(path.join(bench.callDir(), "verify.lock"))).toEqual(["free"]);
     expect(bench.world.router.counts).toMatchObject({ sign: 0, purchase: 0 });
     expect(bench.worker.counts.execute + bench.witness.counts.registers).toBe(0);
   });
@@ -1061,17 +1117,39 @@ describe("the reservation line is the boundary for recording a verdict: before i
     });
   }
 
-  it("a decision lock held by somebody at the reservation does not stop the planner: it takes no such lock", async () => {
+  it("a decision lock held by a LIVE process at the reservation does not stop the planner: it takes no such lock", async () => {
+    const bench = await newBench();
+    const lock = path.join(bench.callDir(), "verify.lock");
+    const other = await liveProcess();
+    let entry = "";
+    const planned = await planWith(bench, "worker-executor", { between: () => (entry = other.hold(lock)) });
+    expect(planned.ok).toBe(true);
+    expect(ledgerTypes(bench).slice(0, 2)).toEqual(["call_reserved", "call_signed"]);
+    expect(bench.world.router.counts).toMatchObject({ sign: 1, purchase: 1 });
+    // The other owner's lock is left alone, and while it is held a recorder is told so and records nothing.
+    expect(readdirSync(lock)).toEqual([entry]);
+    expect(recordUnverified({ home: bench.world.home, callNumber: 1 }, "x", bench.world.now)).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(ledgerTypes(bench)).not.toContain("call_verdict");
+    expect(readdirSync(lock)).toEqual([entry]);
+    // Twin: that process is killed. The same entry now names a dead owner, and the recorder takes the lock over.
+    await other.owner.kill();
+    expect(recordUnverified({ home: bench.world.home, callNumber: 1 }, "x", bench.world.now).ok).toBe(true);
+    expect(readdirSync(lock)).toEqual(["free"]);
+  });
+
+  it("a decision lock FILE of an older build at the reservation does not stop the planner either, and is left as it is", async () => {
     const bench = await newBench();
     const lock = path.join(bench.callDir(), "verify.lock");
     const planned = await planWith(bench, "worker-executor", { between: () => writeFileSync(lock, "") });
     expect(planned.ok).toBe(true);
     expect(ledgerTypes(bench).slice(0, 2)).toEqual(["call_reserved", "call_signed"]);
     expect(bench.world.router.counts).toMatchObject({ sign: 1, purchase: 1 });
-    // The other owner's lock is left alone, and while it is held a recorder is told so and records nothing.
-    expect(existsSync(lock)).toBe(true);
+    // The file is left alone, and while it is there a recorder is told so and records nothing.
+    expect(statSync(lock).isFile()).toBe(true);
     expect(recordUnverified({ home: bench.world.home, callNumber: 1 }, "x", bench.world.now)).toEqual({ ok: false, reason: "verification_in_progress" });
     expect(ledgerTypes(bench)).not.toContain("call_verdict");
+    expect(statSync(lock).isFile()).toBe(true);
+    expect(readFileSync(lock).length).toBe(0);
     rmSync(lock);
   });
 });
@@ -1148,9 +1226,9 @@ describe("verification judges the record as it is under the lock, not the snapsh
     await finalizing;
     expect(Object.hasOwn(readJson(path.join(bench.callDir(), "call.json")) as object, "execution")).toBe(false);
 
-    // Another verification holds the call's lock; this one loads its snapshot now and waits.
+    // Another verification (a live, separate process) holds the call's lock; this one loads its snapshot now and waits.
     const lock = path.join(bench.callDir(), "verify.lock");
-    writeFileSync(lock, "");
+    const holder = await liveOwner(lock);
     let waits = 0;
     const waiting = verifyCall(
       {
@@ -1167,7 +1245,7 @@ describe("verification judges the record as it is under the lock, not the snapsh
           await bench.worker.finish(1, BUNDLE, { acceptanceSha256: bench.acceptanceSha256 });
           bench.witness.claim(bought.paymentId, granteeClaim(bought.grantSha256, bench.worker.address, bench.clock.now()));
           sessionRecorded(bench.world.router, bought.paymentId);
-          rmSync(lock);
+          expect((await holder.release(lock)).result).toBe("released");
           // The other actor is another process: it reaches the same files by another path (a link to the home), so
           // this process's own queue of verifications per call does not make it wait for the one that is waiting.
           const link = path.join(bench.world.root, "requester-other-process");

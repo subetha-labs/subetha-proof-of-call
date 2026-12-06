@@ -1391,3 +1391,49 @@ awaits the runs it queued instead of leaving them to its teardown hook. No time 
 - **Machine note:** the data volume of the development machine was 95% full when this was measured.
 - **Open, small:** in `toolkit-ens.test.ts` the test's sleep advances virtual time towards the 60 s idle limit
   while allowing only a short real wait per poll; a slow in-process worker could end as an idle timeout.
+
+### From CR2 and CR4 (integrated together; binding for CR3, CZ1, E2, G and the rollout; reviews `specs/reviews/requester-crash-recovery-cr2-review{1,2,3}.md`, `requester-crash-recovery-cr4-review1.md`)
+
+- **What changed:** the requester's four locks — the data directory's, the hire's, the planner's and the
+  decision lock of a call — are acquired only through the lock module (`packages/runtime/src/owner-lock.ts`). A
+  requester killed mid-work recovers on the next start without a person removing a lock: a lock whose owner
+  process no longer exists, or that was written before the last boot, is taken over, and the work then goes
+  through the unchanged resume table, saved-verdict validation, sweeps and quarantine checks. The "PRODUCT
+  FINDING" of "From E1" is closed for these cases.
+- **What still blocks, by design:** a live owner (busy, as before); an owner whose pid was reused, a zombie
+  owner, an unidentifiable owner; an old-format lock FILE (never touched; removed by hand as before). The
+  reason strings callers see are unchanged. Lock directories remain after release, holding a free entry.
+- **Reporting:** at start, a lock that will be taken over is reported as eligible (a forecast), a blocked one
+  with its block line; the takeover line comes once, later, from the process that took it. For a live owner at
+  start the existing "not resumed" line is kept byte for byte although its wording then misstates the cause (a
+  later text amendment).
+- **Waiting:** verification polls a busy decision lock every 500 ms and never past 10 s (the module's new
+  optional per-call budget caps each acquisition); the other sites acquire once.
+- **Planner and decision lock:** a failed plan no longer deletes a call directory's decision lock; before
+  generating anything the planner inspects an existing decision lock and refuses with the planner's busy reason
+  when it is held by a live or unidentifiable owner or is an old-format file. In a hire that refusal ends the
+  seq as refused, as a busy planner lock always did.
+- **OQ-2 (owner decision still pending; the default is in force):** no refusal was added for planning while an
+  earlier call of the home is undecided. After a kill during planning, planning again buys the NEXT call; the
+  interrupted reservation stays counted; the mandate bounds it (shown: with the mandate as written, two calls
+  are bought and the third is refused by the total cap).
+- **CR4 — the real-kill tests now assert automatic recovery:** E1's 26 assisted cases pass with every original
+  downstream assertion unchanged (money, attach discipline, accepts, session and prover starts, attest digest,
+  retention right after recovery, the plaintext scan, no process of the dead instance) and with no lock path
+  removed by a test. New (`tests/integration/requester-crash-recovery.test.ts`): two restarts at once at twelve
+  planning points (one takes over, the other is refused, no second purchase); attach and prove attempt counters
+  cumulative across takeovers, including attaches that really left (exactly the allowed three on the wire, the
+  same nonce) and deadlines byte-equal; re-attach only after the witness answered that no session exists;
+  quarantine not bypassed by a takeover; live-owner and old-format negative cases with their killed-owner
+  twins.
+- **Integration note:** one assertion of WE1's `worker-executor-e2e.test.ts` (no task directory after a refused
+  hire) was adapted by the coordinator to ignore the data directory's lock, now a directory. Full suite on the
+  integrated tree: 3219 passed, 3 skipped.
+- **Open, small:** a library caller that uses `resumeTasks` without printing the lock report sees a blocked lock
+  only in the task's status; the comment in `agents/requester/src/child-runner.ts` and the documents that say
+  recovery after a crash is not unattended are now too strong and need the qualified wording of the
+  specification's CR-1 (the documents are generated regions and prose owned by the texts' tasks); the header
+  comment of `owner-lock.ts` still says nothing uses the module.
+- **Not shown:** Linux; a real reboot; pid reuse; a zombie owner; the data directory's and the hire's lock under
+  a real kill of `poc serve` or `poc mcp` as binaries (the delegated-kill tests kill the test daemon around the
+  real service start).

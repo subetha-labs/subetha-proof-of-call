@@ -4,7 +4,7 @@
  * after the client is gone, stops gracefully, and resumes unfinished hires at its next start without re-buying or
  * re-hiring (acceptance test 4 through a restart of the service).
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -13,7 +13,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { HireBudget, LOCK_FILE } from "../../agents/requester-mcp/src/budget.js";
-import { RequesterCore, type Provider } from "../../agents/requester-mcp/src/core.js";
+import { homeLocksOf, RequesterCore, type Provider } from "../../agents/requester-mcp/src/core.js";
 import { toolkitServerFor } from "../../agents/requester-mcp/src/tools.js";
 import { readTreeEvents, treeFile } from "../../agents/requester/src/budget-tree.js";
 import type { EnsHireSeam } from "../../agents/requester/src/hire-ens.js";
@@ -24,9 +24,11 @@ import { canonicalFinalOrder, childTaskIdOf, hireActionSha256, type ChildSupplyI
 import { readJson } from "../../packages/runtime/src/fsutil.js";
 import { TOOLKIT_VERSION } from "../../packages/toolkit/src/pins.js";
 import { connectDaemon, DaemonCore, socketPathOf, socketPathProblem, type DaemonClient } from "../../packages/toolkit/src/serve-client.js";
-import { MAX_LOG_BYTES, ServeLog, serveLockMessage, startServe, type ServeHandle } from "../../packages/toolkit/src/serve.js";
+import { ownerEntryName } from "../../packages/runtime/src/owner-lock.js";
+import { LOG_FILE, MAX_LOG_BYTES, ServeLog, serveLockMessage, startServe, type ServeHandle } from "../../packages/toolkit/src/serve.js";
 import { CANARY, sessionRecorded } from "../fakes.js";
 import { PAY_TO, USDC } from "../helpers.js";
+import { startDaemon as startLockOwner, type Daemon as LockOwner } from "../runtime/owner-lock-daemon.js";
 import { startGatewayDouble, type GatewayDouble } from "../requester-remote/gateway-double.js";
 import { newWorld, TARGET, type World } from "../requester-remote/world.js";
 import { CHILD_NAME, DelegatingWorker, hireActionOf, ROOT_NAME } from "./delegated-helpers.js";
@@ -91,7 +93,8 @@ function seam(): EnsHireSeam {
     },
     run: (run) =>
       hireWorker(
-        { router: world.router, lab: world.lab, transport: transportFor(run.home), worker: workers.get(run.worker.ensName)!, now: world.now, sleep, ...(run.shouldStop === undefined ? {} : { shouldStop: run.shouldStop }), ...(run.beforeCall === undefined ? {} : { beforeCall: run.beforeCall }), ...(run.onAccepted === undefined ? {} : { onAccepted: run.onAccepted }) },
+        // As `poc serve` wires it (`prepareRequester`): the hire's lines go to the service log.
+        { router: world.router, lab: world.lab, transport: transportFor(run.home), worker: workers.get(run.worker.ensName)!, now: world.now, sleep, log: (line: string) => new ServeLog(dataDir, () => ["witness-token"]).write(line), ...(run.shouldStop === undefined ? {} : { shouldStop: run.shouldStop }), ...(run.beforeCall === undefined ? {} : { beforeCall: run.beforeCall }), ...(run.onAccepted === undefined ? {} : { onAccepted: run.onAccepted }) },
         { home: run.home, handoffDir: run.handoffDir, trust: run.trust, worker: run.worker, requester: world.payer, instruction: run.instruction, apis: run.apis, idleTimeoutMs: 120_000, ...(run.delegation === undefined ? {} : { delegation: run.delegation }) },
       ),
   };
@@ -129,6 +132,35 @@ async function serve(core: RequesterCore): Promise<{ core: RequesterCore; client
   return { core, client };
 }
 
+/** The service log's lines, without their time stamps. */
+function serveLogLines(): string[] {
+  const file = path.join(dataDir, LOG_FILE);
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").filter((line) => line !== "").map((line) => line.slice(line.indexOf(" ") + 1));
+}
+
+/**
+ * Owners of a lock that are REAL separate processes using the real lock module (`tests/runtime/owner-lock-daemon.ts`).
+ * A "killed" owner is such a process ended with SIGKILL while it holds the lock; a "live" one still runs. Every one
+ * is killed after the test, and ends itself at its own hard deadline.
+ */
+const lockOwners: LockOwner[] = [];
+async function liveOwner(lock: string): Promise<LockOwner> {
+  const owner = startLockOwner();
+  lockOwners.push(owner);
+  await owner.ready();
+  const answer = await owner.acquire(lock);
+  if (answer.status !== "held") throw new Error(`the owner process did not get the lock: ${JSON.stringify(answer)}`);
+  return owner;
+}
+async function killedOwner(lock: string): Promise<{ pid: number; entry: string }> {
+  const owner = await liveOwner(lock);
+  const entry = readdirSync(lock)[0]!;
+  await owner.kill();
+  expect(readdirSync(lock)).toEqual([entry]);
+  return { pid: owner.pid, entry };
+}
+
 async function ask(op: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
   const result = await client!.request(op, args);
   if (!result.ok) return { error: result.error, detail: result.detail };
@@ -150,6 +182,7 @@ beforeEach(async () => {
   client = undefined;
 });
 afterEach(async () => {
+  for (const owner of lockOwners.splice(0)) await owner.kill();
   client?.close();
   await handle?.stop();
   await gateway.close();
@@ -251,8 +284,8 @@ describe("poc serve: stop and restart (DS-1, DS-2, acceptance test 4)", () => {
     client?.close();
     client = undefined;
     expect(world.router.counts.quote).toBe(0);
-    // The data directory is free again and the socket is gone.
-    expect(existsSync(path.join(baseDir, LOCK_FILE))).toBe(false);
+    // The data directory is free again (its lock directory holds the free baton, nobody's entry) and the socket is gone.
+    expect(readdirSync(path.join(baseDir, LOCK_FILE))).toEqual(["free"]);
     expect(existsSync(socketPathOf(dataDir))).toBe(false);
 
     child.acceptTask = accept;
@@ -273,7 +306,11 @@ describe("poc serve: stop and restart (DS-1, DS-2, acceptance test 4)", () => {
     expect(child.calls.filter((tool) => tool === "accept_task")).toHaveLength(1);
   });
 
-  it("at restart, a task whose home holds a lock left by a dead process is reported and not resumed; after the mandate expired an unfinished task is still reconciled", async () => {
+  /**
+   * A delegated hire that the service was stopped in the middle of (right after the child accepted, before its call
+   * is planned), and the service gone: an unfinished task whose records a next start resumes from.
+   */
+  async function stoppedHire(): Promise<{ taskId: string; home: string }> {
     const { core } = await serve(newCore());
     scriptNested();
     const child = workers.get(CHILD_NAME)!;
@@ -290,17 +327,39 @@ describe("poc serve: stop and restart (DS-1, DS-2, acceptance test 4)", () => {
     await stopping;
     handle = undefined;
     client?.close();
+    client = undefined;
     child.acceptTask = accept;
-    const lock = path.join(baseDir, taskId, "requester-home", "hire.lock");
+    return { taskId, home: path.join(baseDir, taskId, "requester-home") };
+  }
+  async function stopService(): Promise<void> {
+    await handle!.stop();
+    handle = undefined;
+    client?.close();
+    client = undefined;
+  }
+  /** A regular file at a lock's path, as a build from before the locks named their owner left it; what is there is put aside first. */
+  function oldLockFile(lock: string): { ino: number; mtimeMs: number; size: number } {
+    rmSync(lock, { recursive: true, force: true });
+    mkdirSync(path.dirname(lock), { recursive: true });
     writeFileSync(lock, "");
+    const made = statSync(lock);
+    return { ino: made.ino, mtimeMs: made.mtimeMs, size: made.size };
+  }
+  const fileState = (lock: string): { file: boolean; ino: number; mtimeMs: number; size: number } => {
+    const now = statSync(lock);
+    return { file: now.isFile(), ino: now.ino, mtimeMs: now.mtimeMs, size: now.size };
+  };
+
+  it("at restart, a task whose home holds a lock FILE of an older build is reported and not resumed; after the mandate expired an unfinished task is still reconciled", async () => {
+    const { taskId, home } = await stoppedHire();
+    const lock = path.join(home, "hire.lock");
+    const made = oldLockFile(lock);
     const second = newCore();
     await serve(second);
     expect(handle!.resumed).toEqual([]);
     expect(second.staleLocks()).toEqual([{ taskId, locks: [lock] }]);
-    expect(existsSync(lock)).toBe(true);
-    await handle!.stop();
-    handle = undefined;
-    client?.close();
+    expect(fileState(lock)).toEqual({ file: true, ...made });
+    await stopService();
     // The operator removed the lock; meanwhile the mandate expired. The task is reconciled anyway: the bound child
     // is finished without any new spending (its call is refused for expiry before anything is signed).
     rmSync(lock);
@@ -313,27 +372,206 @@ describe("poc serve: stop and restart (DS-1, DS-2, acceptance test 4)", () => {
     expect((workers.get(ROOT_NAME)!.supplied[0] as ChildSupplyInput | undefined)?.outcome).toBe("child_result");
   });
 
+  // L-13 (specs/requester-crash-recovery.md): old-format files in the product. `owner.lock` is the test after the
+  // next one (with an old file there the service does not start at all); the reason each lock's own operation gives
+  // for an old file, unchanged, is asserted where that operation is tested: `hire_in_progress` in
+  // tests/requester-remote/hire.test.ts, `another_call_is_being_planned` and `verification_in_progress` in
+  // tests/flow.test.ts and tests/requester-remote/plan-call-resume.test.ts, `data_directory_in_use` in
+  // tests/requester-mcp.test.ts — each with the file byte for byte unchanged.
+  for (const [name, place] of [
+    ["hire.lock", (home: string) => path.join(home, "hire.lock")],
+    ["plan.lock", (home: string) => path.join(home, "plan.lock")],
+    ["verify.lock", (home: string) => path.join(home, "calls", "1", "verify.lock")],
+  ] as const) {
+    it(`L-13: ${name} as a lock FILE of an older build: the task is stale_lock at the start of the service, the file is byte for byte unchanged and is reported as an old-format lock, never as eligible`, async () => {
+      const { taskId, home } = await stoppedHire();
+      const lock = place(home);
+      const made = oldLockFile(lock);
+      const second = newCore();
+      await serve(second);
+      expect(handle!.resumed).toEqual([]);
+      expect(second.staleLocks()).toEqual([{ taskId, locks: [lock] }]);
+      expect(second.lockReport()).toEqual([{ taskId, eligible: [], blocking: [{ lock, status: "blocked", row: "old_format", line: expect.stringContaining(`requester: ${lock} is held and its owner cannot be confirmed gone (old_format; process unknown; lock age `) }] }]);
+      const status = await ask("task_status", { taskId });
+      expect(status).toMatchObject({ state: "failed", failure: "stale_lock", staleLocks: [lock] });
+      expect(String(status["staleLockNote"])).toContain("remove them by hand");
+      const log = serveLogLines();
+      expect(log.filter((line) => line.includes("(old_format;"))).toHaveLength(1);
+      expect(log.filter((line) => line.includes("eligible for takeover"))).toEqual([]);
+      expect(log.filter((line) => line.includes("took over"))).toEqual([]);
+      expect(log.filter((line) => line.includes(`task ${taskId} NOT resumed: lock file(s) left by a process that is gone (remove by hand after checking, then restart): ${lock}`))).toHaveLength(1);
+      expect(fileState(lock)).toEqual({ file: true, ...made });
+      expect(readFileSync(lock).length).toBe(0);
+      // Twin: removed by hand, the next start resumes the task.
+      await stopService();
+      rmSync(lock);
+      await serve(newCore());
+      expect(handle!.resumed).toEqual([taskId]);
+    });
+  }
+
   it("a second owner is refused while the service runs; the message names the pid and the age; the lock stays", async () => {
     await serve(newCore());
+    const lockFile = path.join(baseDir, LOCK_FILE);
+    const entry = readdirSync(lockFile);
     const second = HireBudget.open(baseDir);
     expect(second.ok).toBe(false);
     if (second.ok) return;
     const message = serveLockMessage(second);
     expect(message).toContain(`process ${process.pid}`);
     expect(message).toMatch(/\d+ s old/);
-    expect(existsSync(path.join(baseDir, LOCK_FILE))).toBe(true);
+    expect(message).toContain("which is running");
+    expect(readdirSync(lockFile)).toEqual(entry);
   });
 
-  it("a stale lock (its process gone) is reported as such and never removed", async () => {
+  it("L-13: a stale owner.lock FILE of an older build (its process gone) is reported as such, as before, and never removed or changed", async () => {
     const lockFile = path.join(baseDir, LOCK_FILE);
     rmSync(baseDir, { recursive: true, force: true });
-    HireBudget.open(baseDir);
+    mkdirSync(baseDir, { recursive: true, mode: 0o700 });
     writeFileSync(lockFile, "999999 token\n");
-    const refused = HireBudget.open(baseDir, { isAlive: () => false });
-    expect(refused.ok).toBe(false);
+    const before = fileState(lockFile);
+    const refused = HireBudget.open(baseDir, { isAlive: () => false, log: () => undefined });
+    expect(refused).toMatchObject({ ok: false, reason: "data_directory_in_use", ownerPid: 999999, ownerAlive: false, row: "old_format" });
     if (refused.ok) return;
-    expect(serveLockMessage(refused)).toContain("is NOT running now (a stale lock)");
-    expect(existsSync(lockFile)).toBe(true);
+    expect(serveLockMessage(refused)).toMatch(new RegExp(`^the data directory is locked \\(\\d+ s old\\): it names process 999999, which is NOT running now \\(a stale lock\\)\\. If a poc serve or poc mcp is running on it, use or stop that one\\. If none is running, remove the lock file by hand and start again: `));
+    expect(serveLockMessage(refused)).toContain(lockFile);
+    expect(fileState(lockFile)).toEqual(before);
+    expect(readFileSync(lockFile, "utf8")).toBe("999999 token\n");
+  });
+
+  it("the data directory's lock: left by a server that was KILLED it is taken over at the next start (said once); with an owner that cannot be confirmed gone the start is refused with the block line", async () => {
+    const lockFile = path.join(baseDir, LOCK_FILE);
+    mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+    const dead = await killedOwner(lockFile);
+    // As `poc serve` opens it: the lock module's lines go to the service log.
+    const log = new ServeLog(dataDir, () => []);
+    const opened = HireBudget.open(baseDir, { log: (line) => log.write(line) });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    expect(serveLogLines().filter((line) => line.includes("took over"))).toEqual([expect.stringContaining(`requester: took over ${lockFile} from process ${dead.pid}, which is gone (no such process; lock age `)]);
+    opened.budget.close();
+
+    // The same dead pid under an entry without a boot id: nothing confirms the death. Refused, nothing renamed.
+    rmSync(lockFile, { recursive: true });
+    const entry = ownerEntryName({ pid: dead.pid, start: "u", pidns: "u", bootId: "u", machineId: "u", atMs: 1, token: "0123456789abcdef0123456789abcdef" });
+    mkdirSync(path.join(lockFile, entry), { recursive: true });
+    const refused = HireBudget.open(baseDir, { log: (line) => log.write(line) });
+    expect(refused).toMatchObject({ ok: false, reason: "data_directory_in_use", ownerPid: dead.pid, ownerAlive: false, row: "boot_unknown" });
+    if (refused.ok || refused.reason !== "data_directory_in_use") return;
+    expect(serveLockMessage(refused)).toBe(`the data directory is locked and was not taken over: ${refused.blockLine}`);
+    expect(refused.blockLine).toContain(`requester: ${lockFile} is held and its owner cannot be confirmed gone (boot_unknown; process ${dead.pid}; lock age `);
+    expect(serveLockMessage(refused)).not.toContain("a stale lock");
+    expect(readdirSync(lockFile)).toEqual([entry]);
+    expect(serveLogLines().filter((line) => line.includes("cannot be confirmed gone"))).toHaveLength(1);
+    expect(serveLogLines().filter((line) => line.includes("took over"))).toHaveLength(1);
+  });
+
+  // L-14 (specs/requester-crash-recovery.md): reporting.
+  it("L-14: a home lock left by a requester that was KILLED is `eligible` at the start (a forecast: nothing taken over by looking), the task is resumed, and the takeover is logged later, once, by the hire that acquires it", async () => {
+    const { taskId, home } = await stoppedHire();
+    const lock = path.join(home, "hire.lock");
+    const dead = await killedOwner(lock);
+    // The inspection the service makes at start, alone and twice: a forecast. Looking renames nothing — the dead
+    // owner's entry is still the one in the lock directory.
+    const forecast = { eligible: [{ lock, status: "eligible", pid: dead.pid, line: `eligible for takeover: ${lock} (process ${dead.pid} is gone)` }], blocking: [] };
+    expect(homeLocksOf(home)).toEqual(forecast);
+    expect(homeLocksOf(home)).toEqual(forecast);
+    expect(readdirSync(lock)).toEqual([dead.entry]);
+
+    // The service itself: its report at start, and what its log holds once the resumed hire has run.
+    const second = newCore();
+    await serve(second);
+    expect(handle!.resumed).toEqual([taskId]);
+    expect(second.staleLocks()).toEqual([]);
+    expect(second.lockReport()).toEqual([{ taskId, ...forecast }]);
+    await second.idle();
+    const log = serveLogLines();
+    const eligible = log.filter((line) => line.includes("eligible for takeover"));
+    expect(eligible).toEqual([`eligible for takeover: ${lock} (process ${dead.pid} is gone)`]);
+    // The forecast never says "took over"; the takeover line is another line, later, exactly once.
+    expect(eligible[0]).not.toContain("took over");
+    const takeovers = log.filter((line) => line.includes("took over"));
+    expect(takeovers).toEqual([expect.stringContaining(`requester: took over ${lock} from process ${dead.pid}, which is gone (no such process; lock age `)]);
+    expect(log.indexOf(eligible[0]!)).toBeLessThan(log.indexOf(takeovers[0]!));
+    expect(log.some((line) => line.includes("NOT resumed") || line.includes("cannot be confirmed gone"))).toBe(false);
+    expect(readdirSync(lock)).toEqual(["free"]);
+    // Resumed from its records behind the takeover: the same child, one purchase.
+    expect((await ask("task_status", { taskId }))["state"]).toBe("done");
+    expect(world.router.counts.purchase).toBe(1);
+    expect(workers.get(CHILD_NAME)!.calls.filter((tool) => tool === "accept_task")).toHaveLength(1);
+  });
+
+  it("L-14: a home lock whose owner cannot be confirmed gone is blocked at the start — one block line, the task stale_lock — and is not reported again when it is asked for later", async () => {
+    const { taskId, home } = await stoppedHire();
+    const lock = path.join(home, "hire.lock");
+    const dead = await killedOwner(lock);
+    // The same dead pid under an entry without a boot id: nothing confirms the death.
+    rmSync(lock, { recursive: true });
+    const entry = ownerEntryName({ pid: dead.pid, start: "u", pidns: "u", bootId: "u", machineId: "u", atMs: 1, token: "0123456789abcdef0123456789abcdef" });
+    mkdirSync(path.join(lock, entry), { recursive: true });
+    const second = newCore();
+    await serve(second);
+    expect(handle!.resumed).toEqual([]);
+    expect(second.staleLocks()).toEqual([{ taskId, locks: [lock] }]);
+    expect((await ask("task_status", { taskId }))["failure"]).toBe("stale_lock");
+    const block = `requester: ${lock} is held and its owner cannot be confirmed gone (boot_unknown; process ${dead.pid}; lock age `;
+    expect(serveLogLines().filter((line) => line.includes(block))).toHaveLength(1);
+    expect(serveLogLines().filter((line) => line.includes("eligible for takeover") || line.includes("took over"))).toEqual([]);
+    expect(serveLogLines().filter((line) => line.includes(`task ${taskId} NOT resumed`))).toHaveLength(1);
+    // Asked for again in this process (a hire run directly on that home, three times): refused as before, and the
+    // block is not reported a second time.
+    const later: string[] = [];
+    for (let asked = 0; asked < 3; asked += 1) {
+      const ran = await hireWorker(
+        { router: world.router, lab: world.lab, transport: transportFor(home), worker: workers.get(ROOT_NAME)!, now: world.now, sleep, log: (line) => void later.push(line) },
+        { home, handoffDir: path.join(baseDir, taskId, "handoff"), trust: "lab-fixture-ca", worker: workers.get(ROOT_NAME)!.snapshot(), requester: world.payer, instruction: "x", apis: [], idleTimeoutMs: 1 },
+      );
+      expect(ran).toEqual({ ok: false, reason: "hire_in_progress" });
+    }
+    expect(later.filter((line) => line.includes("cannot be confirmed gone"))).toEqual([]);
+    expect(readdirSync(lock)).toEqual([entry]);
+  });
+
+  it("a home lock held by a LIVE process at the start keeps the task from being resumed, as before; nothing is taken over and the owner's entry stays", async () => {
+    const { taskId, home } = await stoppedHire();
+    const lock = path.join(home, "plan.lock");
+    const owner = await liveOwner(lock);
+    const entry = readdirSync(lock);
+    const second = newCore();
+    await serve(second);
+    expect(handle!.resumed).toEqual([]);
+    expect(second.staleLocks()).toEqual([{ taskId, locks: [lock] }]);
+    expect(second.lockReport()).toEqual([{ taskId, eligible: [], blocking: [{ lock, status: "busy", pid: owner.pid }] }]);
+    expect(readdirSync(lock)).toEqual(entry);
+    expect(serveLogLines().filter((line) => line.includes("eligible for takeover") || line.includes("took over"))).toEqual([]);
+    expect(serveLogLines().filter((line) => line.includes(`task ${taskId} NOT resumed`))).toHaveLength(1);
+    // Twin: once that process released it, the next start resumes the task.
+    await stopService();
+    expect((await owner.release(lock)).result).toBe("released");
+    await serve(newCore());
+    expect(handle!.resumed).toEqual([taskId]);
+  });
+
+  it("the locks of one task are inspected within 5 s: an inspection is started only while a whole one fits, and what is left counts as blocked", async () => {
+    const home = path.join(dataDir, "bounded-home");
+    for (const call of ["1", "2", "3"]) mkdirSync(path.join(home, "calls", call, "verify.lock", "free"), { recursive: true });
+    mkdirSync(path.join(home, "hire.lock", "free"), { recursive: true });
+    // Each inspection "takes" 1.5 s of the injected monotonic clock and finds a dead owner.
+    let mono = 0;
+    const asked: string[] = [];
+    const slow = ((lock: string) => {
+      asked.push(lock);
+      mono += 1_500;
+      return { status: "eligible", lockPath: lock, entry: "owner.x", pid: 4242, rule: "no such process", table: "T8", ageSeconds: 1, message: `eligible for takeover: ${lock} (process 4242 is gone)` };
+    }) as typeof import("../../packages/runtime/src/owner-lock.js").inspect;
+    const found = homeLocksOf(home, { inspect: slow, monotonicMs: () => mono });
+    const verify = (call: string): string => path.join(home, "calls", call, "verify.lock");
+    // Started at 0, 1.5 and 3.0 s; at 4.5 s a whole inspection (1 s) no longer fits into 5 s.
+    expect(asked).toEqual([path.join(home, "hire.lock"), verify("1"), verify("2")]);
+    expect(found.eligible.map((entry) => entry.lock)).toEqual(asked);
+    expect(found.blocking).toEqual([{ lock: verify("3"), status: "blocked", row: "budget_exhausted", line: expect.stringContaining(`requester: ${verify("3")} is held and its owner cannot be confirmed gone (budget_exhausted; process unknown; lock age unknown)`) }]);
+    // Twin: with time in hand the real inspection looks at all four, and all four are free.
+    expect(homeLocksOf(home)).toEqual({ eligible: [], blocking: [] });
   });
 
   it("W1 unreachable after the child result was supplied: the hire ends worker_gone without a result, and a restart resumes it to done without a second purchase or child", async () => {

@@ -12,9 +12,16 @@ import type { OpenResult } from "./budget.js";
 import { registerResolveWorker } from "./ens-tools.js";
 import { RequesterCore, WORKER_KINDS, type Result } from "./core.js";
 
-/** What the operator is told when the data directory cannot be owned. A lock is never removed for them. */
+/**
+ * What the operator is told when the data directory cannot be owned. A lock is never removed for them.
+ *
+ * A live owner and a lock file of an older build (`old_format`) are told as they always were. A lock whose owner
+ * could not be confirmed gone for another reason is told with the lock module's own line (specification 3.7), which
+ * names the lock, the reason, the recorded pid and the age, and says that nothing was taken over.
+ */
 export function lockMessage(refused: Exclude<OpenResult, { ok: true }>, variable = "REQUESTER_DATA_DIR"): string {
   if (refused.reason !== "data_directory_in_use") return `the data directory (${variable}) cannot be used`;
+  if (refused.row !== undefined && refused.row !== "old_format" && refused.blockLine !== undefined) return `the data directory (${variable}) is locked and was not taken over: ${refused.blockLine}`;
   const owner = refused.ownerPid === undefined ? "its owner is not readable from the lock" : `the lock names process ${refused.ownerPid}, which ${refused.ownerAlive === true ? "is running" : "is not running now"}`;
   return `the data directory (${variable}) has a lock file: ${owner}. If a requester server is running on it, use that one or stop it. If none is running, remove the lock file by hand and start again: ${refused.lockFile}`;
 }

@@ -5,7 +5,7 @@
  * is tested with real child processes at the end.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,9 +23,37 @@ import { startWorkerProcess, tsxLoaderUrl, workerSpecOf } from "../agents/reques
 import { quoteFirstValues, runAgent, scriptedBrain, type Brain } from "../agents/worker/src/agent.js";
 import { parseAgentTask } from "../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../packages/runtime/src/fsutil.js";
+import { ownerEntryName } from "../packages/runtime/src/owner-lock.js";
 import { agentWorld, APIS, type AgentWorld } from "./agent-doubles.js";
 import { CANARY } from "./fakes.js";
 import { PAY_TO, USDC } from "./helpers.js";
+import { startDaemon as startLockOwner, type Daemon as LockOwner } from "./runtime/owner-lock-daemon.js";
+
+/**
+ * Owners of a lock that are REAL separate processes using the real lock module (`tests/runtime/owner-lock-daemon.ts`).
+ * A "killed" owner is such a process ended with SIGKILL while it holds the lock; a "live" one still runs. Every one
+ * is killed after the test, and ends itself at its own hard deadline.
+ */
+const lockOwners: LockOwner[] = [];
+async function liveOwner(lock: string): Promise<LockOwner> {
+  privateDir(path.dirname(lock));
+  const owner = startLockOwner();
+  lockOwners.push(owner);
+  await owner.ready();
+  const answer = await owner.acquire(lock);
+  if (answer.status !== "held") throw new Error(`the owner process did not get the lock: ${JSON.stringify(answer)}`);
+  return owner;
+}
+async function killedOwner(lock: string): Promise<{ pid: number; entry: string }> {
+  const owner = await liveOwner(lock);
+  const entry = readdirSync(lock)[0]!;
+  await owner.kill();
+  expect(readdirSync(lock)).toEqual([entry]);
+  return { pid: owner.pid, entry };
+}
+afterEach(async () => {
+  for (const owner of lockOwners.splice(0)) await owner.kill();
+});
 
 let root: string;
 let dataDir: string;
@@ -259,44 +287,140 @@ describe("the ceiling is kept on disk", () => {
     return core.idle().then(() => expect(JSON.parse(seen[0]!)).toMatchObject({ committed: "30000" }));
   });
 
-  it("an existing lock is never taken over, whether its owner is alive or dead; the operator is told who holds it", () => {
+  it("a lock held by a LIVE owner is never taken over; the operator is told who holds it, as before", async () => {
     const lockFile = path.join(dataDir, LOCK_FILE);
     const first = openBudget();
+    // This very process holds it.
     expect(HireBudget.open(dataDir)).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: process.pid, ownerAlive: true });
+    expect(lockMessage({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: 7, ownerAlive: true })).toBe(
+      `the data directory (REQUESTER_DATA_DIR) has a lock file: the lock names process 7, which is running. If a requester server is running on it, use that one or stop it. If none is running, remove the lock file by hand and start again: ${lockFile}`,
+    );
     first.close();
-    expect(existsSync(lockFile)).toBe(false);
+    // Given back: the lock directory stays and holds the free baton, nobody's entry.
+    expect(readdirSync(lockFile)).toEqual(["free"]);
 
-    // A server died without giving the directory back: the lock names a process that no longer exists. Still refused.
+    // Another, separate process holds it and runs.
+    const owner = await liveOwner(lockFile);
+    const entry = readdirSync(lockFile);
+    const lines: string[] = [];
+    const refused = HireBudget.open(dataDir, { log: (line) => void lines.push(line) });
+    expect(refused).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: owner.pid, ownerAlive: true });
+    if (!refused.ok) expect(lockMessage(refused)).toContain(`the lock names process ${owner.pid}, which is running`);
+    expect(readdirSync(lockFile)).toEqual(entry);
+    // A live owner is told as before: no block line, no takeover line.
+    expect(lines).toEqual([]);
+    // Once that process gave it back, the directory can be owned.
+    expect((await owner.release(lockFile)).result).toBe("released");
+    openBudget();
+  });
+
+  it("a lock FILE of an older build is never taken over or changed, whether its owner is alive or dead; reported as before", () => {
+    privateDir(dataDir);
+    const lockFile = path.join(dataDir, LOCK_FILE);
+    // A server of an older build died without giving the directory back: the file names a process that no longer exists. Still refused.
     writeFileSync(lockFile, "424242 sometoken\n");
-    const dead = HireBudget.open(dataDir, { isAlive: () => false });
-    expect(dead).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: 424242, ownerAlive: false });
+    const before = statSync(lockFile);
+    const lines: string[] = [];
+    const dead = HireBudget.open(dataDir, { isAlive: () => false, log: (line) => void lines.push(line) });
+    expect(dead).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: 424242, ownerAlive: false, row: "old_format", blockLine: expect.stringContaining("(old_format; process 424242; lock age ") });
     expect(readFileSync(lockFile, "utf8")).toBe("424242 sometoken\n");
+    const after = statSync(lockFile);
+    expect({ file: after.isFile(), ino: after.ino, mtimeMs: after.mtimeMs, size: after.size }).toEqual({ file: true, ino: before.ino, mtimeMs: before.mtimeMs, size: before.size });
     if (!dead.ok) {
-      const told = lockMessage(dead);
-      expect(told).toContain("process 424242, which is not running now");
-      expect(told).toContain("remove the lock file by hand");
-      expect(told).toContain(lockFile);
+      // Told exactly as before the lock named its owner.
+      expect(lockMessage(dead)).toBe(`the data directory (REQUESTER_DATA_DIR) has a lock file: the lock names process 424242, which is not running now. If a requester server is running on it, use that one or stop it. If none is running, remove the lock file by hand and start again: ${lockFile}`);
     }
-    expect(lockMessage({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: 7, ownerAlive: true })).toContain("process 7, which is running");
+    // Reported once as an old-format lock, never as a takeover, however often the start is tried.
+    expect(HireBudget.open(dataDir, { isAlive: () => false, log: (line) => void lines.push(line) })).toMatchObject({ ok: false, reason: "data_directory_in_use", row: "old_format" });
+    expect(lines).toEqual([expect.stringContaining(`requester: ${lockFile} is held and its owner cannot be confirmed gone (old_format; process 424242; lock age `)]);
     // An unreadable lock is a lock too.
     writeFileSync(lockFile, "not a pid\n");
-    expect(HireBudget.open(dataDir, { isAlive: () => false })).toEqual({ ok: false, reason: "data_directory_in_use", lockFile });
+    expect(HireBudget.open(dataDir, { isAlive: () => false })).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, row: "old_format", blockLine: expect.stringContaining("(old_format; process unknown; lock age ") });
+    expect(readFileSync(lockFile, "utf8")).toBe("not a pid\n");
+    // Nothing was created beside it: no lock directory, no leftover of a first use.
+    expect(readdirSync(dataDir)).toEqual([LOCK_FILE]);
     // Removed by hand: the directory can be owned again.
     rmSync(lockFile);
     openBudget();
+    expect(readdirSync(lockFile)).toEqual([expect.stringMatching(new RegExp(`^owner\\.${process.pid}\\.`))]);
+  });
+
+  it("a lock left by a server that was KILLED is taken over at the next start; the budget is read as it was written, and the takeover is said once", async () => {
+    const lockFile = path.join(dataDir, LOCK_FILE);
+    const first = openBudget();
+    expect(first.commit("task-a", 30_000n)).toBe(true);
+    first.close();
+    const written = readFileSync(path.join(dataDir, BUDGET_FILE), "utf8");
+    const dead = await killedOwner(lockFile);
+    const lines: string[] = [];
+    const opened = HireBudget.open(dataDir, { log: (line) => void lines.push(line) });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    budgets.push(opened.budget);
+    expect(lines).toEqual([expect.stringContaining(`requester: took over ${lockFile} from process ${dead.pid}, which is gone (no such process; lock age `)]);
+    expect(readdirSync(lockFile)).toEqual([expect.stringMatching(new RegExp(`^owner\\.${process.pid}\\.`))]);
+    // Nothing but the lock changed: what was committed stays committed, and its id stays taken.
+    expect(readFileSync(path.join(dataDir, BUDGET_FILE), "utf8")).toBe(written);
+    expect(opened.budget.committed).toBe(30_000n);
+    expect(opened.budget.commit("task-a", 1n)).toBe(false);
+    // The directory is owned again by a live process: a further start is refused as for any live owner.
+    expect(HireBudget.open(dataDir)).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: process.pid, ownerAlive: true });
+  });
+
+  it("a lock whose owner cannot be confirmed gone is never taken over, dead pid or not; it is told with the block line, once", async () => {
+    const lockFile = path.join(dataDir, LOCK_FILE);
+    const dead = await killedOwner(lockFile);
+    // The same dead pid under an entry without a boot id: nothing confirms the death.
+    rmSync(lockFile, { recursive: true });
+    const entry = ownerEntryName({ pid: dead.pid, start: "u", pidns: "u", bootId: "u", machineId: "u", atMs: 1, token: "0123456789abcdef0123456789abcdef" });
+    mkdirSync(path.join(lockFile, entry), { recursive: true });
+    const lines: string[] = [];
+    const refused = HireBudget.open(dataDir, { log: (line) => void lines.push(line) });
+    expect(refused).toEqual({ ok: false, reason: "data_directory_in_use", lockFile, ownerPid: dead.pid, ownerAlive: false, row: "boot_unknown", blockLine: expect.stringContaining("(boot_unknown; ") });
+    expect(HireBudget.open(dataDir, { log: (line) => void lines.push(line) })).toMatchObject({ ok: false, reason: "data_directory_in_use", row: "boot_unknown" });
+    expect(readdirSync(lockFile)).toEqual([entry]);
+    expect(existsSync(path.join(dataDir, BUDGET_FILE))).toBe(false);
+    expect(lines).toHaveLength(1);
+    if (!refused.ok && refused.reason === "data_directory_in_use") {
+      expect(lines[0]).toBe(refused.blockLine);
+      expect(lockMessage(refused)).toBe(`the data directory (REQUESTER_DATA_DIR) is locked and was not taken over: requester: ${lockFile} is held and its owner cannot be confirmed gone (boot_unknown; process ${dead.pid}; lock age ${/lock age (\d+) s/.exec(lines[0]!)![1]} s). Nothing was taken over. If no requester is running, remove it by hand.`);
+    }
   });
 
   it("closing gives back only our own lock: one that someone else has taken since stays", () => {
     const lockFile = path.join(dataDir, LOCK_FILE);
     const mine = openBudget();
     // The operator removed our lock by hand and another server took the directory.
-    rmSync(lockFile);
+    rmSync(lockFile, { recursive: true });
     const theirs = openBudget();
-    const before = readFileSync(lockFile, "utf8");
+    const before = readdirSync(lockFile);
+    expect(before).toEqual([expect.stringMatching(new RegExp(`^owner\\.${process.pid}\\.`))]);
     mine.close();
-    expect(readFileSync(lockFile, "utf8")).toBe(before);
+    expect(readdirSync(lockFile)).toEqual(before);
     theirs.close();
-    expect(existsSync(lockFile)).toBe(false);
+    expect(readdirSync(lockFile)).toEqual(["free"]);
+  });
+
+  it("a first use of the lock that never finished is not a hire: the directory is still new, and the leftover does not turn hiring off", () => {
+    privateDir(dataDir);
+    // What an initializer that was killed before its rename leaves beside the lock's path.
+    const leftover = path.join(dataDir, `${LOCK_FILE}.init-0123456789abcdef0123456789abcdef`);
+    mkdirSync(path.join(leftover, "free"), { recursive: true });
+    // And one of that name that is not exactly what a first use makes: the lock module leaves it untouched, so it
+    // is still there when the budget looks at the directory.
+    const kept = path.join(dataDir, `${LOCK_FILE}.init-fedcba9876543210fedcba9876543210`);
+    mkdirSync(path.join(kept, "something-else"), { recursive: true });
+    const budget = openBudget();
+    expect(existsSync(leftover)).toBe(false);
+    expect(readdirSync(kept)).toEqual(["something-else"]);
+    expect(budget.trouble).toBeUndefined();
+    expect(budget.commit("task-a", 1n)).toBe(true);
+    budget.close();
+    // Twin: any other entry in a directory without its budget file still means "hires without a budget".
+    const other = path.join(root, "other");
+    privateDir(other);
+    mkdirSync(path.join(other, `${LOCK_FILE}.init-not-a-token`));
+    expect(openBudget(other).trouble).toBe("missing");
   });
 
   it("of several servers starting at once on one data directory, exactly one gets it", async () => {
@@ -320,10 +444,161 @@ describe("the ceiling is kept on disk", () => {
     );
     expect(outcomes.filter((outcome) => outcome === "owner").length).toBe(1);
     expect(outcomes.filter((outcome) => outcome === "data_directory_in_use").length).toBe(5);
-    // The one owner's record is intact, and its lock (it exited without closing) is still refused, not taken over.
+    // The one owner's record is intact. Its lock (it exited without closing) names a process that no longer exists:
+    // the next start takes it over, and reads the record as it was written.
     expect(JSON.parse(readFileSync(path.join(dataDir, BUDGET_FILE), "utf8"))).toMatchObject({ committed: "0", hires: {} });
-    expect(HireBudget.open(dataDir)).toMatchObject({ ok: false, reason: "data_directory_in_use", ownerAlive: false });
+    const lockFile = path.join(dataDir, LOCK_FILE);
+    const left = readdirSync(lockFile);
+    expect(left).toEqual([expect.stringMatching(/^owner\.[0-9]+\./)]);
+    const lines: string[] = [];
+    const next = HireBudget.open(dataDir, { log: (line) => void lines.push(line) });
+    expect(next.ok).toBe(true);
+    if (next.ok) budgets.push(next.budget);
+    expect(lines).toEqual([expect.stringContaining(`requester: took over ${lockFile} from process ${left[0]!.split(".")[1]}, which is gone (no such process; lock age `)]);
+    expect(JSON.parse(readFileSync(path.join(dataDir, BUDGET_FILE), "utf8"))).toMatchObject({ committed: "0", hires: {} });
   }, 60_000);
+
+  it("servers of this build and of an OLDER build (exclusive file creation) starting at once: never two owners, in any order", async () => {
+    // The older build's lock, exactly as it was (`oldExclusiveCreate` keeps that code), against `HireBudget.open`.
+    const starter = (kind: "new" | "old", dir: string, holdMs: number): Promise<string> => {
+      const script =
+        kind === "new"
+          ? `import(${JSON.stringify(pathToFileURL(path.resolve("agents/requester-mcp/src/budget.ts")).href)}).then((module) => {
+               const opened = module.HireBudget.open(${JSON.stringify(dir)}, { log: () => undefined });
+               process.stdout.write(opened.ok ? "owner:new" : opened.reason);
+               setTimeout(() => process.exit(0), ${holdMs});
+             });`
+          : `import(${JSON.stringify(pathToFileURL(path.resolve("tests/runtime/owner-lock-daemon.ts")).href)}).then((module) => {
+               const made = module.oldExclusiveCreate(${JSON.stringify(path.join(dir, LOCK_FILE))}, "owner");
+               process.stdout.write(made.ok ? "owner:old" : "data_directory_in_use");
+               setTimeout(() => process.exit(0), ${holdMs});
+             });`;
+      return new Promise<string>((resolve) => {
+        execFile(process.execPath, ["--import", tsxLoaderUrl(), "--input-type=module", "-e", script], { timeout: 30_000, killSignal: "SIGKILL" }, (_error, stdout) => resolve(String(stdout)));
+      });
+    };
+    // 1. All at once on a directory nobody has used.
+    for (let round = 0; round < 3; round += 1) {
+      const dir = path.join(root, `mixed-${round}`);
+      privateDir(dir);
+      const outcomes = await Promise.all((["new", "old", "new", "old", "new", "old"] as const).map((kind) => starter(kind, dir, 2500)));
+      expect(outcomes.filter((outcome) => outcome.startsWith("owner:"))).toHaveLength(1);
+      expect(outcomes.filter((outcome) => outcome === "data_directory_in_use")).toHaveLength(5);
+      // What is at the lock's path agrees with who said it owns it: a file for the older build, a directory otherwise.
+      expect(statSync(path.join(dir, LOCK_FILE)).isFile()).toBe(outcomes.includes("owner:old"));
+    }
+    // 2. The older build first, and gone (its file stays, as it always did): this build never takes it.
+    const oldFirst = path.join(root, "old-first");
+    privateDir(oldFirst);
+    expect(await starter("old", oldFirst, 0)).toBe("owner:old");
+    const file = readFileSync(path.join(oldFirst, LOCK_FILE));
+    expect(await Promise.all([starter("new", oldFirst, 0), starter("new", oldFirst, 0)])).toEqual(["data_directory_in_use", "data_directory_in_use"]);
+    expect(readFileSync(path.join(oldFirst, LOCK_FILE)).equals(file)).toBe(true);
+    // 3. This build first, and gone without closing (a dead owner in the lock directory): the older build can never
+    //    create its file there, while this build takes the dead owner's lock over.
+    const newFirst = path.join(root, "new-first");
+    privateDir(newFirst);
+    expect(await starter("new", newFirst, 0)).toBe("owner:new");
+    expect(await Promise.all([starter("old", newFirst, 0), starter("old", newFirst, 0)])).toEqual(["data_directory_in_use", "data_directory_in_use"]);
+    expect(statSync(path.join(newFirst, LOCK_FILE)).isDirectory()).toBe(true);
+    expect(await starter("new", newFirst, 0)).toBe("owner:new");
+    // 4. This build holding it (alive): neither build gets it.
+    const held = path.join(root, "held");
+    const mine = openBudget(held);
+    expect(await Promise.all([starter("old", held, 0), starter("new", held, 0)])).toEqual(["data_directory_in_use", "data_directory_in_use"]);
+    mine.close();
+    // 5. And released: the older build still cannot create its file on the lock directory (it stays for good).
+    expect(await starter("old", held, 0)).toBe("data_directory_in_use");
+    expect(readdirSync(path.join(held, LOCK_FILE))).toEqual(["free"]);
+  }, 120_000);
+
+  it("if reading the budget throws after the lock was taken, the lock is given back before the error leaves: no handle is returned, so nobody else could", () => {
+    privateDir(dataDir);
+    const lockFile = path.join(dataDir, LOCK_FILE);
+    class ListFailed extends Error {}
+    expect(() =>
+      HireBudget.open(dataDir, {
+        list: () => {
+          // The lock is held at this point (by this process).
+          expect(readdirSync(lockFile)).toEqual([expect.stringMatching(new RegExp(`^owner\\.${process.pid}\\.`))]);
+          throw new ListFailed();
+        },
+      }),
+    ).toThrow(ListFailed);
+    expect(readdirSync(lockFile)).toEqual(["free"]);
+    // Twin: the directory can be owned at once (it would answer `data_directory_in_use` had the lock been kept).
+    expect(openBudget().trouble).toBeUndefined();
+    expect(HireBudget.open(dataDir)).toMatchObject({ ok: false, reason: "data_directory_in_use", ownerPid: process.pid });
+  });
+
+  it("the four locks are taken through the lock module only: no file that names one creates, removes or renames anything at such a path itself", () => {
+    // A check of the source text, for the rule "no lock path is acquired other than through the module". Each of the
+    // four lock names may appear in code only as an argument on a line that calls the module (`acquire(` to take
+    // it, `judge(` — the inspection of `homeLocksOf` — to look at it), or as the one constant that is passed on.
+    const sources = ["agents/requester/src/plan-call.ts", "agents/requester/src/verify.ts", "agents/requester/src/hire.ts", "agents/requester-mcp/src/budget.ts", "agents/requester-mcp/src/core.ts", "agents/requester-mcp/src/tools.ts", "packages/toolkit/src/serve.ts"];
+    const code = (file: string): string[] =>
+      readFileSync(path.resolve(file), "utf8")
+        .split("\n")
+        .filter((line) => !/^\s*(\*|\/\*|\/\/)/.test(line));
+    const naming: string[] = [];
+    for (const file of sources) {
+      for (const line of code(file)) {
+        if (!/"(owner|hire|plan|verify)\.lock"/.test(line)) continue;
+        naming.push(file);
+        expect(/\bacquire\(|\bjudge\(|^export const (LOCK_FILE = "owner\.lock"|DECISION_LOCK_FILE = "verify\.lock");$/.test(line), `${file}: ${line.trim()}`).toBe(true);
+      }
+      // Exclusive creation was the old lock; none of these files creates a file that way any more.
+      expect(code(file).filter((line) => line.includes('"wx"')), file).toEqual([]);
+    }
+    // Twin: the names ARE there (the check above looked at something), and the files that take or look at a lock
+    // import the module's functions for it.
+    expect([...new Set(naming)].sort()).toEqual(["agents/requester-mcp/src/budget.ts", "agents/requester-mcp/src/core.ts", "agents/requester/src/hire.ts", "agents/requester/src/plan-call.ts"]);
+    for (const file of ["agents/requester/src/plan-call.ts", "agents/requester/src/hire.ts", "agents/requester-mcp/src/budget.ts"]) expect(readFileSync(path.resolve(file), "utf8")).toMatch(/import \{ acquire[^}]*\} from "[^"]*packages\/runtime\/src\/owner-lock\.js";/);
+    expect(readFileSync(path.resolve("agents/requester-mcp/src/core.ts"), "utf8")).toMatch(/import \{[^}]*\binspect\b[^}]*\} from "[^"]*packages\/runtime\/src\/owner-lock\.js";/);
+    // `verify.lock`'s constant: the acquisition, the planner's read-only inspection of it, and the two places where
+    // the planner's discard SKIPS it. Nothing else.
+    const planner = code("agents/requester/src/plan-call.ts");
+    expect(planner.filter((line) => /\bDECISION_LOCK_FILE\b/.test(line) && !/^export const DECISION_LOCK_FILE/.test(line.trim())).map((line) => line.trim().replace(/\(.*$/, "(…"))).toEqual([
+      "result = acquire(…",
+      "const decisionLock = path.join(…",
+      "if (…",
+    ]);
+    expect(planner.filter((line) => /\bdecisionLock\b/.test(line) && /Sync\(|\binspect\(/.test(line)).map((line) => line.trim())).toEqual(["if (existsSync(decisionLock)) {", "const found = inspect(decisionLock, { log: deps.log ?? ((line: string): void => void process.stderr.write(`${line}\\n`)) });"]);
+    expect(planner.map((line) => line.trim())).toContain("if (entry === DECISION_LOCK_FILE || entry.startsWith(`${DECISION_LOCK_FILE}.init-`)) continue;");
+
+    // A lock can also be removed with a directory ABOVE it. Every removal of a directory (recursive, or `rmdir`) in
+    // the requester's sources is listed here with what it removes; none is a requester home, a task directory, a
+    // data directory or a whole call directory. A new one fails this test until it is looked at and listed.
+    const removals: Record<string, string> = {
+      // One entry of a call directory, never the decision lock: the loop skips it (asserted above, and by behaviour in plan-call-resume.test.ts).
+      "agents/requester/src/plan-call.ts | rmSync(path.join(callDir, entry), { recursive: true, force: true });": "an entry of an unreserved call directory other than the lock",
+      // `rmdir` removes only an EMPTY directory: with a lock path in it, it fails and the directory stays.
+      "agents/requester/src/plan-call.ts | rmdirSync(callDir);": "the call directory, only when empty",
+      "agents/requester/src/audit.ts | rmSync(temp, { recursive: true, force: true });": "the audit's own temporary copy of `keys`",
+      "agents/requester/src/transport-requester-executor.ts | rmSync(path.join(callDir, entry), { recursive: true, force: true });": "a run directory or a bundle temp file (the `if` above it names them)",
+      "agents/requester/src/transport-requester-executor.ts | if (RUN_DIR.test(entry) && entry !== keep) rmSync(path.join(callDir, entry), { recursive: true, force: true });": "an executor run directory",
+      "agents/requester/src/transport-requester-executor.ts | rmSync(runDir, { recursive: true, force: true });": "an executor run directory",
+      "agents/requester/src/transport-requester-executor.ts | rmSync(proveDir, { recursive: true, force: true });": "a prove directory inside a run directory",
+      "packages/toolkit/src/srs.ts | rmSync(staging, { recursive: true, force: true });": "the staging directory of an SRS download",
+    };
+    const filesUnderSource = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesUnderSource(path.join(dir, entry.name)) : entry.name.endsWith(".ts") || entry.name.endsWith(".mjs") ? [path.join(dir, entry.name)] : []));
+    const found: string[] = [];
+    for (const file of ["agents/requester/src", "agents/requester-mcp/src", "packages/toolkit/src"].flatMap(filesUnderSource)) {
+      for (const line of code(file)) {
+        const removesDirectory = /\brmdir(Sync)?\(/.test(line) || (/\brecursive\b/.test(line) && !/\b(mkdir(Sync)?|cp(Sync)?|readdir(Sync)?|privateDir)\(/.test(line));
+        if (removesDirectory) found.push(`${file} | ${line.trim()}`);
+      }
+    }
+    expect(found.sort()).toEqual(Object.keys(removals).sort());
+    // The one in the transport that removes an entry of a call directory is guarded by the names it may remove.
+    const transport = readFileSync(path.resolve("agents/requester/src/transport-requester-executor.ts"), "utf8");
+    expect(transport).toContain("if (RUN_DIR.test(entry) || entry.startsWith(`${LOCAL_BUNDLE_FILE}.tmp`) || (entry === LOCAL_BUNDLE_FILE && !published)) {\n          rmSync(path.join(callDir, entry), { recursive: true, force: true });");
+
+    // `owner.lock`'s constant reaches the file system in one place: the acquisition.
+    const budget = code("agents/requester-mcp/src/budget.ts");
+    expect(budget.filter((line) => /\bLOCK_FILE\b/.test(line) && !/^export const LOCK_FILE|^const LOCK_INIT|name !== LOCK_FILE/.test(line.trim())).map((line) => line.trim())).toEqual(["const lockFile = path.join(dir, LOCK_FILE);"]);
+    expect(budget.filter((line) => /\blockFile\b/.test(line) && /(Sync)\(/.test(line)).map((line) => line.trim())).toEqual(['const recorded = Number(readFileSync(lockFile, "utf8").trim().split(/\\s+/)[0]);']);
+  });
 
   it("a budget file that is not exactly a budget is left as it is and hiring is off", () => {
     privateDir(dataDir);

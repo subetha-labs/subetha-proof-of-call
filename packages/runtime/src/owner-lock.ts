@@ -220,6 +220,24 @@ export interface OwnerLockDeps {
 export interface LockCallOptions {
   /** Where this call's lines go (section 3.7). `acquire` logs to the module's log without it; `inspect` logs nothing without it. */
   readonly log?: (line: string) => void;
+  /**
+   * A cap on THIS call's budget, in milliseconds on the monotonic clock: the call's budget is the smaller of this and
+   * the module's own (`ACQUIRE_BUDGET_MS` for `acquire`, `INSPECT_BUDGET_MS` for `inspect`). For a caller that has
+   * less time left than the module would take (a bounded wait around several acquisitions). Absent: the module's
+   * budget, exactly as without this option. It only ever SHORTENS the time in which lookups, waits and retries are
+   * started (`BUDGET_RESERVE_MS` is kept back from it as from the module's budget); it changes no row of the
+   * decision table: a budget that runs out answers `busy` after a `free` baton that others took, otherwise
+   * `blocked` (`budget_exhausted`, or `owner_exiting` for an owner still exiting) — never `dead`, never `held`
+   * without the rename and the syncs. A value that is not a finite number counts as 0. Synchronous file-system
+   * calls are not bounded by it either.
+   */
+  readonly budgetMs?: number;
+}
+
+/** The budget of one call: the module's, or the caller's cap if that is smaller (`LockCallOptions.budgetMs`). */
+function budgetOf(own: number, cap: number | undefined): number {
+  if (cap === undefined) return own;
+  return Number.isFinite(cap) ? Math.min(own, Math.max(0, cap)) : 0;
 }
 
 export type ReleaseResult = "released" | "lock_lost" | "lock_io_error";
@@ -825,7 +843,7 @@ export function createOwnerLocks(overrides: Partial<OwnerLockDeps> = {}): OwnerL
 
   const acquire = (lockPath: string, options: LockCallOptions = {}): AcquireResult => {
     const log = options.log ?? deps.log;
-    const deadline = deps.monotonicMs() + ACQUIRE_BUDGET_MS - BUDGET_RESERVE_MS;
+    const deadline = deps.monotonicMs() + budgetOf(ACQUIRE_BUDGET_MS, options.budgetMs) - BUDGET_RESERVE_MS;
     const remaining = (): number => deadline - deps.monotonicMs();
     const own = system.identity(Math.min(LOOKUP_LIMIT_MS, remaining()));
     const token = deps.randomToken();
@@ -891,7 +909,7 @@ export function createOwnerLocks(overrides: Partial<OwnerLockDeps> = {}): OwnerL
 
   const inspect = (lockPath: string, options: LockCallOptions = {}): InspectResult => {
     const log = options.log;
-    const deadline = deps.monotonicMs() + INSPECT_BUDGET_MS - BUDGET_RESERVE_MS;
+    const deadline = deps.monotonicMs() + budgetOf(INSPECT_BUDGET_MS, options.budgetMs) - BUDGET_RESERVE_MS;
     const remaining = (): number => deadline - deps.monotonicMs();
     let stat: ReturnType<OwnerLockFs["lstat"]>;
     try {

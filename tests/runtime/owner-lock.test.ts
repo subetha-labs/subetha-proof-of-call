@@ -1761,6 +1761,91 @@ describe("L-12: budgets (CR-13) — when the budget ends the answer is blocked, 
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// The caller's cap on one call's budget (`LockCallOptions.budgetMs`, added for task CR2)
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("budgetMs: a caller may shorten one call's budget; it changes no answer of the table and never lengthens anything", () => {
+  it("an exiting owner is waited for only as long as the caller's budget allows; absent, the module's budget, exactly as before", () => {
+    const waited = (budgetMs: number | undefined): { result: unknown; elapsed: number; logs: string[]; entry: string; world: World } => {
+      const world = newWorld();
+      const entry = entryOf(world);
+      plant(world, entry);
+      world.procs.set(OWNER, { zombie: true, start: "m500" });
+      const me = actor(world);
+      const began = world.mono;
+      const result = me.locks.acquire(world.lock, budgetMs === undefined ? {} : { budgetMs });
+      expect(ls(world.lock)).toEqual([entry]);
+      expect(changes(me)).toEqual([]);
+      return { result, elapsed: world.mono - began, logs: me.logs, entry, world };
+    };
+    // Without the option: the wait runs to the module's budget less its reserve.
+    const whole = waited(undefined);
+    expect(whole.result).toMatchObject({ status: "blocked", row: "owner_exiting" });
+    expect(whole.elapsed).toBe(ACQUIRE_BUDGET_MS - 250);
+    // A cap larger than the module's budget changes nothing.
+    expect(waited(60_000).elapsed).toBe(whole.elapsed);
+    // A smaller cap: the same answer, sooner — the whole call inside the cap.
+    for (const cap of [1_000, 400]) {
+      const capped = waited(cap);
+      expect(capped.result).toMatchObject({ status: "blocked", row: "owner_exiting" });
+      expect(capped.elapsed).toBe(cap - 250);
+      expect(capped.elapsed).toBeLessThanOrEqual(cap);
+    }
+  });
+
+  it("a budget that has run out answers blocked (budget_exhausted) without looking — never dead, never held: a dead owner is not taken over and a free baton is not taken; the twins with time do both", () => {
+    for (const cap of [0, 250, -5, Number.NaN, Number.POSITIVE_INFINITY * 0]) {
+      // A dead owner (its pid is not in the process table).
+      const world = newWorld();
+      const entry = entryOf(world);
+      plant(world, entry);
+      const me = actor(world);
+      expect(me.locks.acquire(world.lock, { budgetMs: cap })).toMatchObject({ status: "blocked", row: "budget_exhausted" });
+      expect(me.locks.inspect(world.lock, { budgetMs: cap })).toMatchObject({ status: "blocked", row: "budget_exhausted" });
+      expect(me.lookups).toEqual([]);
+      expect(ls(world.lock)).toEqual([entry]);
+      expect(changes(me)).toEqual([]);
+      expect(me.logs.filter((line) => line.includes("took over"))).toEqual([]);
+      // Twin: with time, the same actor inspects it as eligible and takes it over.
+      expect(me.locks.inspect(world.lock, { budgetMs: 800 })).toMatchObject({ status: "eligible", pid: OWNER });
+      expect(held(me.locks.acquire(world.lock, { budgetMs: 800 })).takeover).toMatchObject({ pid: OWNER, rule: "no such process" });
+
+      // A free baton.
+      const free = newWorld();
+      mkdirSync(free.lock);
+      mkdirSync(path.join(free.lock, "free"));
+      const other = actor(free);
+      expect(other.locks.acquire(free.lock, { budgetMs: cap })).toMatchObject({ status: "blocked", row: "budget_exhausted" });
+      expect(ls(free.lock)).toEqual(["free"]);
+      expect(held(other.locks.acquire(free.lock, { budgetMs: 800 })).takeover).toBeUndefined();
+    }
+  });
+
+  it("a live owner is busy within a small budget, and a lookup is never given more time than the cap leaves", () => {
+    const world = newWorld();
+    const entry = entryOf(world);
+    plant(world, entry);
+    world.procs.set(OWNER, { zombie: false, start: "m500" });
+    const budgets: number[] = [];
+    const me = actor(world, ME, {
+      read: (pid, budgetMs) => {
+        budgets.push(budgetMs);
+        return world.procs.get(pid);
+      },
+    });
+    expect(me.locks.acquire(world.lock, { budgetMs: 600 })).toMatchObject({ status: "busy", pid: OWNER });
+    expect(me.locks.inspect(world.lock, { budgetMs: 600 })).toMatchObject({ status: "busy", pid: OWNER });
+    expect(budgets).toEqual([350, 350]);
+    // Without the option the lookups get the module's own limits, as before.
+    budgets.length = 0;
+    expect(me.locks.acquire(world.lock)).toMatchObject({ status: "busy" });
+    expect(me.locks.inspect(world.lock)).toMatchObject({ status: "busy" });
+    expect(budgets).toEqual([1000, 750]);
+    expect(ls(world.lock)).toEqual([entry]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // CR-12 and the texts of 3.7
 // ---------------------------------------------------------------------------------------------------------------
 

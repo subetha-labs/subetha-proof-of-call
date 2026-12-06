@@ -16,7 +16,7 @@
  * What a "resume" is here: a second run of the hire with NEW client, factory and transport objects over the same
  * files. The interruption of the first run is an exception raised inside it, not a killed process (real kills: WE1).
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -64,7 +64,9 @@ import {
   type TaskVerdict,
 } from "../../packages/protocol/src/index.js";
 import { fsHooks, readJson, sha256Hex, writePrivateJson } from "../../packages/runtime/src/fsutil.js";
+import { ownerEntryName } from "../../packages/runtime/src/owner-lock.js";
 import { sessionRecorded } from "../fakes.js";
+import { startDaemon as startLockOwner, type Daemon as LockOwner } from "../runtime/owner-lock-daemon.js";
 import { CHILD_NAME, Crash, DelegatingWorker, DoublePorts, hireActionOf, newDelegatedWorld, ROOT_NAME, runRoot } from "../integration/delegated-helpers.js";
 import { granteeClaim, ORIGIN, witnessDouble, workerDouble, type Clock, type WitnessDouble, type WorkerDouble } from "./worker-executor-doubles.js";
 import { newWorld, TARGET, withGateway, type World } from "./world.js";
@@ -246,8 +248,11 @@ interface Bench {
 }
 
 const worlds: World[] = [];
+/** Real separate processes of the lock tests (`tests/runtime/owner-lock-daemon.ts`); killed after each test, and by their own deadline. */
+const lockOwners: LockOwner[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
+  for (const owner of lockOwners.splice(0)) await owner.kill();
   for (const world of worlds.splice(0)) await world.cleanup();
 });
 
@@ -624,11 +629,23 @@ describe("no reservation, no quote", () => {
 });
 
 describe("an ending is claimed only once it is durable", () => {
-  it("another verification holds the call's decision lock: nothing is supplied, the hire stops resumable, and the next run decides", async () => {
+  for (const holder of ["a live process (then killed: its lock is taken over)", "a lock file of an older build (then removed by hand)"] as const) {
+    it(`another verification holds the call's decision lock — ${holder}: nothing is supplied, the hire stops resumable, and the next run decides`, async () => {
     const bench = newBench();
     bench.worker.script = [{ seq: 1, apiId: "eth-price" }, "done"];
     const lock = path.join(callDirOf(bench.world.home, 1), "verify.lock");
-    bench.worker.onExecute = () => writeFileSync(lock, "");
+    // A separate process that is running already; the hook, which cannot wait, puts the lock's baton under its name
+    // (with the identity that process reported), so the lock is held by a live process for every reader.
+    const other = startLockOwner();
+    lockOwners.push(other);
+    const ready = await other.ready();
+    const entry = ownerEntryName({ pid: ready.pid, ...ready.identity, atMs: Date.now(), token: "0123456789abcdef0123456789abcdef" });
+    const live = holder.startsWith("a live process");
+    bench.worker.onExecute = () => {
+      if (!live) writeFileSync(lock, "");
+      else if (existsSync(lock)) renameSync(path.join(lock, "free"), path.join(lock, entry));
+      else mkdirSync(path.join(lock, entry), { recursive: true });
+    };
     const first = await bench.hire();
     expect(first).toEqual({ ok: false, reason: "call_ending_not_recorded:verification_in_progress" });
     expect(bench.worker.supplied).toEqual([]);
@@ -637,9 +654,15 @@ describe("an ending is claimed only once it is durable", () => {
     expect(readHire(bench.world.home)!.seqs[0]!.history.map((entry) => entry.state)).toEqual(["received", "planning"]);
     expect((readJson(path.join(bench.world.home, "hire-input.json")) as Record<string, unknown>)["ended"]).toBeUndefined();
     expect(existsSync(path.join(bench.world.home, "task-verdict.json"))).toBe(false);
+    // The holder's lock is exactly as it was.
+    if (live) expect(readdirSync(lock)).toEqual([entry]);
+    else expect({ file: statSync(lock).isFile(), bytes: readFileSync(lock).length }).toEqual({ file: true, bytes: 0 });
 
-    // The other verification is gone; the hire resumes the same call and decides it once.
-    rmSync(lock);
+    // The other verification is gone; the hire resumes the same call and decides it once. A killed process's lock is
+    // taken over by the resumed hire (nobody removes it); an older build's file is never taken over and is removed
+    // by hand.
+    if (live) await other.kill();
+    else rmSync(lock);
     bench.worker.onExecute = undefined;
     const second = await bench.hire();
     if (!second.ok) throw new Error(second.reason);
@@ -648,7 +671,9 @@ describe("an ending is claimed only once it is durable", () => {
     expect(bench.double.admitted).toBe(1);
     expect(bench.ledger().filter((line) => line.type === "call_verdict")).toHaveLength(1);
     expect(bench.worker.supplied.map((item) => [item.seq, item.outcome, item.callNumber])).toEqual([[1, "verified", 1]]);
-  });
+    if (live) expect(readdirSync(lock)).toEqual(["free"]);
+    });
+  }
 
   it("the call's records disagree about its mode: no ending is claimed, in this run or the next; the hire is not ended", async () => {
     const bench = newBench();

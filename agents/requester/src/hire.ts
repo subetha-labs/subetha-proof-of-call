@@ -1,5 +1,5 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { pinnedFetch, type PinnedFetchOptions, type PinnedHost } from "../../../packages/identity/src/safe-fetch.js";
@@ -59,6 +59,7 @@ import {
 } from "../../../packages/protocol/src/index.js";
 import { privateDir, readBounded, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { acquire, type HeldLock } from "../../../packages/runtime/src/owner-lock.js";
 import { childHomeOf, TreeCorruptError, type BudgetTree } from "./budget-tree.js";
 import { delegatedSuppliedOf, HireSeqs, TASK_MODE_FILE, type ChildPorts, type HireSeqEnd } from "./child-runner.js";
 import { workerExecutionPortOf, type HireTransportFactory } from "./hire-transport.js";
@@ -360,6 +361,11 @@ export class Hire {
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #random: (size: number) => Uint8Array;
   readonly #log: (line: string) => void;
+  /**
+   * The caller's log as a dependency member, absent when the caller gave none: the lock module then writes its
+   * takeover and block lines to standard error instead of losing them in the no-op `#log` falls back to.
+   */
+  readonly #logDep: { readonly log?: (line: string) => void };
   readonly #signatures: { readonly acceptance: typeof verifyAcceptance; readonly answer: typeof verifyAnswer; readonly delegatedAnswer: typeof verifyDelegatedAnswer };
   #record!: HireRecord;
   #input!: HireInput;
@@ -387,6 +393,7 @@ export class Hire {
     this.#sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     this.#random = deps.randomBytes ?? ((size: number) => nodeRandomBytes(size));
     this.#log = deps.log ?? (() => undefined);
+    this.#logDep = deps.log === undefined ? {} : { log: deps.log };
     this.#signatures = { acceptance: deps.signatures?.acceptance ?? verifyAcceptance, answer: deps.signatures?.answer ?? verifyAnswer, delegatedAnswer: deps.signatures?.delegatedAnswer ?? verifyDelegatedAnswer };
   }
 
@@ -515,7 +522,7 @@ export class Hire {
     // the marker makes the next run complete this very repair.
     let fresh = false;
     if (!lines.some((line) => line.type === "call_verdict")) {
-      const recorded = recordUnverified({ home, callNumber }, "reservation_interrupted", this.#now);
+      const recorded = recordUnverified({ home, callNumber }, "reservation_interrupted", this.#now, this.#deps.log);
       if (!recorded.ok && recorded.reason !== "already_decided") return this.#notRecorded(callNumber, recorded.reason);
       fresh = recorded.ok;
     }
@@ -535,22 +542,24 @@ export class Hire {
     const mandate = loadMandate(this.#options.home);
     if (mandate === undefined) return { ok: false, reason: "mandate_missing_or_invalid" };
     privateDir(this.#options.home);
-    const lockFile = path.join(this.#options.home, "hire.lock");
-    let lockFd: number;
+    // `<home>/hire.lock`, through the lock module (specs/requester-crash-recovery.md 3.3): one acquisition, no
+    // waiting. Held — also when it was taken over from an owner that is confirmed dead, which the module logs once —
+    // means this run continues from the hire's records exactly as it would behind a lock it took free. A live owner
+    // (`busy`) and an owner that cannot be confirmed gone (`blocked`, logged once per process by the module) both
+    // answer `hire_in_progress`, as before.
+    let held: HeldLock;
     try {
-      lockFd = openSync(lockFile, "wx", 0o600);
+      const acquired = acquire(path.join(this.#options.home, "hire.lock"), this.#logDep);
+      if (acquired.status !== "held") return { ok: false, reason: "hire_in_progress" };
+      held = acquired.lock;
     } catch {
       return { ok: false, reason: "hire_in_progress" };
     }
     try {
       return await this.#run(mandate);
     } finally {
-      closeSync(lockFd);
-      try {
-        unlinkSync(lockFile);
-      } catch {
-        // Reported by the next run.
-      }
+      // A lock this run lost meanwhile is logged by the module (`lock_lost`) and never repaired.
+      held.release();
     }
   }
 
@@ -1010,7 +1019,7 @@ export class Hire {
     const reserved = reservedLine !== undefined;
     const api = this.#input.apis.find((candidate) => candidate.id === entry.apiId)!;
     // The hire's transport (`transportForHire`'s when given), never another one for any call of this hire.
-    const deps = { router: this.#deps.router, lab: this.#deps.lab, transport: this.#transport, now: this.#now, log: this.#log };
+    const deps = { router: this.#deps.router, lab: this.#deps.lab, transport: this.#transport, now: this.#now, ...this.#logDep };
     const executorMode = this.#input.executor !== undefined;
     // Delegated mode: DB-7 before anything is planned or resumed for this seq.
     const delegation = this.#options.delegation;
@@ -1056,14 +1065,14 @@ export class Hire {
         if (planned.callNumber !== callNumber) return "internal_mismatch";
         // Reserved (and maybe paid) but no execution: a not-verified verdict with the reason; never retried.
         if (planned.stage === "execution") return this.#verified(entry, callNumber);
-        return this.#afterRecording(entry, callNumber, await recordUnverifiedThenCleanUp(this.#transport, { home, callNumber }, reasonCode(`${planned.stage}:${planned.reason}`), this.#now));
+        return this.#afterRecording(entry, callNumber, await recordUnverifiedThenCleanUp(this.#transport, { home, callNumber }, reasonCode(`${planned.stage}:${planned.reason}`), this.#now, this.#deps.log));
       }
       return this.#verified(entry, callNumber);
     }
     // A ledger line exists for this call: resume that call only (6.1 table), then verify.
     const resumed = await resumeCall({ ...deps, randomBytes: this.#random }, { home, handoffDir: this.#options.handoffDir, callNumber });
     if (resumed.action === "error") return "internal_mismatch";
-    if (resumed.action === "ended") return this.#afterRecording(entry, callNumber, await recordUnverifiedThenCleanUp(this.#transport, { home, callNumber }, reasonCode(resumed.reason), this.#now));
+    if (resumed.action === "ended") return this.#afterRecording(entry, callNumber, await recordUnverifiedThenCleanUp(this.#transport, { home, callNumber }, reasonCode(resumed.reason), this.#now, this.#deps.log));
     if (resumed.action === "verify") return this.#verified(entry, callNumber);
     // `decided`: a verdict line exists. The hire takes that decision only as the one validated reader gives it.
     return this.#takeDecision(entry, callNumber);
@@ -1101,7 +1110,7 @@ export class Hire {
     const ledgerVerified = lines.some((line) => line.verified === true);
     const kind = callKindOf(call);
     if (call.deadlines !== undefined && (kind === "requester-executor" || kind === "worker-executor" || ledgerVerified)) {
-      const asked = await verifyCall({ router: this.#deps.router, lab: this.#deps.lab, transport: this.#transport, now: this.#now, sleep: this.#sleep, log: this.#log }, { home, handoffDir: this.#options.handoffDir, callNumber });
+      const asked = await verifyCall({ router: this.#deps.router, lab: this.#deps.lab, transport: this.#transport, now: this.#now, sleep: this.#sleep, ...this.#logDep }, { home, handoffDir: this.#options.handoffDir, callNumber });
       if (!asked.ok) return fail(asked.reason);
       const verdict = asked.verdict;
       if (verdict.callNumber !== callNumber || verdict.orderId !== reserved.orderId || verdict.verified !== ledgerVerified) return fail("verdict_record_missing_or_modified");
@@ -1133,7 +1142,7 @@ export class Hire {
   }
 
   async #verified(entry: SeqRecord, callNumber: number): Promise<SeqRecord | "stopping"> {
-    const verified = await verifyCall({ router: this.#deps.router, lab: this.#deps.lab, transport: this.#transport, now: this.#now, sleep: this.#sleep, log: this.#log }, { home: this.#options.home, handoffDir: this.#options.handoffDir, callNumber });
+    const verified = await verifyCall({ router: this.#deps.router, lab: this.#deps.lab, transport: this.#transport, now: this.#now, sleep: this.#sleep, ...this.#logDep }, { home: this.#options.home, handoffDir: this.#options.handoffDir, callNumber });
     // Worker-executor: `execution_not_requested` is not an ending (the call's execution was never requested, and only
     // `planCall` / `resumeCall` know how such a call ended). Nothing is recorded for it here; the seq stays in
     // `planning` and this run of the hire stops, resumable: the next run resumes that call from its own records.
@@ -1141,7 +1150,7 @@ export class Hire {
       this.#log(`requester: call ${callNumber}: its execution was not requested; nothing recorded here, the hire stops and resumes this call from its records`);
       return "stopping";
     }
-    if (!verified.ok) return this.#afterRecording(entry, callNumber, await recordUnverifiedThenCleanUp(this.#transport, { home: this.#options.home, callNumber }, reasonCode(verified.reason), this.#now));
+    if (!verified.ok) return this.#afterRecording(entry, callNumber, await recordUnverifiedThenCleanUp(this.#transport, { home: this.#options.home, callNumber }, reasonCode(verified.reason), this.#now, this.#deps.log));
     return this.#push(entry.seq, { state: "call_ended", callNumber, verified: verified.verdict.verified });
   }
 

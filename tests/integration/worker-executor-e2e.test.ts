@@ -393,9 +393,10 @@ describe("the witness does not offer the mode: a worker-executor configuration i
       expect(w.r.router.counts).toMatchObject({ quote: 0, sign: 0, purchase: 0 });
       expect(w.registrations).toEqual([]);
       expect(w.worker!.calls).toEqual([]);
-      // No task directory (the budget's own file is there from the start).
+      // No task directory (the budget's own file is there from the start; so is the data directory's lock, which is a
+      // directory since the crash-recovery change and is not a task).
       const tasks = path.join(bench.dataDir, "tasks");
-      expect(existsSync(tasks) ? readdirSync(tasks, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name) : []).toEqual([]);
+      expect(existsSync(tasks) ? readdirSync(tasks, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== "owner.lock" && !entry.name.startsWith("owner.lock.init-")).map((entry) => entry.name) : []).toEqual([]);
     }, 120_000);
   }
 

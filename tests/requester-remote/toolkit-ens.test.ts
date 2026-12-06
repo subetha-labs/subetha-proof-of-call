@@ -302,7 +302,8 @@ describe("toolkit MCP server: hiring by ENS name", () => {
     // Stopped after the signed acceptance and before any request: nothing quoted or paid, nothing marked ended.
     expect(readHire(home)?.acceptance?.valid).toBe(true);
     expect(world.router.counts.quote).toBe(0);
-    expect(existsSync(path.join(home, "hire.lock"))).toBe(false);
+    // The hire lock was given back: its directory holds the free baton, nobody's entry.
+    expect(readdirSync(path.join(home, "hire.lock"))).toEqual(["free"]);
     // Resumed from the record (no new resolution): it runs to its end.
     const before = resolutions;
     const resumed = await seamOf().run({ home, handoffDir: path.join(baseDir, taskId, "handoff"), trust: "lab-fixture-ca", worker: readHire(home)!.worker as never, instruction: "Report the ETH reference price.", apis: [{ id: PROVIDER.id, description: PROVIDER.description, target: { method: "GET", host: PROVIDER.host, path: PROVIDER.path } }] });
@@ -321,7 +322,7 @@ describe("toolkit MCP server: hiring by ENS name", () => {
     };
     const notEnded = (): void => {
       expect((readJson(path.join(world.home, "hire-input.json")) as Record<string, unknown>)["ended"]).toBeUndefined();
-      expect(existsSync(path.join(world.home, "hire.lock"))).toBe(false);
+      expect(readdirSync(path.join(world.home, "hire.lock"))).toEqual(["free"]);
     };
 
     it("a stop asked during the quote pacing plans nothing; the resumed hire plans that request then", async () => {

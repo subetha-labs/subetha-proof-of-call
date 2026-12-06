@@ -1,5 +1,5 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, chmodSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, chmodSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -24,6 +24,7 @@ import {
 } from "../../../packages/protocol/src/index.js";
 import { fsHooks, privateDir, readBounded, readJson, sha256Hex, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
+import { acquire, inspect } from "../../../packages/runtime/src/owner-lock.js";
 import { testPausePoint } from "../../../packages/runtime/src/test-pause.js";
 import { appendLedger, readLedger, summarize } from "./ledger.js";
 import { checkQuote, expiryRefusal, precheck, profileOf, type IntentFacts } from "./policy.js";
@@ -287,11 +288,21 @@ export function transportOf(deps: { readonly transport?: RequesterTransport }, o
 
 /**
  * The call's DECISION lock (`calls/<n>/verify.lock`): whoever decides a call's verdict holds it. The ONE place this
- * lock is acquired — verification (`verifyCall`) and terminal recording (`recordUnverified`) both come through here
- * (a later lock module replaces this body only).
+ * lock is acquired — verification (`verifyCall`) and terminal recording (`recordUnverified`) both come through here.
  *
- * Try-lock: the release function, or `undefined` when another owner holds it (the caller decides whether to wait and
- * ask again). Exclusive creation; only an in-use marker, never taken over. Any other failure throws.
+ * The lock names its owner and follows specs/requester-crash-recovery.md (`packages/runtime/src/owner-lock.ts`): it
+ * is taken over only from an owner that is confirmed dead, by the module, and that takeover is logged once by the
+ * process that made it. A try-lock with three answers:
+ *  - `held`: this call holds it; `release` gives it back;
+ *  - `busy`: a live owner holds it (the caller decides whether to wait and ask again);
+ *  - `blocked`: it is held and its owner cannot be confirmed gone (an owner whose identity cannot be checked, a lock
+ *    file of an older build, an I/O failure): nothing was taken over, and asking again does not help. The module
+ *    logs the reason once per process.
+ * Callers answer `verification_in_progress` for both `busy` and `blocked`, as before this lock named its owner.
+ * `log` receives the module's lines (takeover, block); without it they go to standard error.
+ *
+ * A takeover grants only what the lock granted: whoever holds it reads the call's record and ledger as they are and
+ * validates any saved verdict before using it (`verifyLocked`, `existingVerdict`); nothing is decided twice.
  *
  * THE PLANNER DOES NOT TAKE THIS LOCK. Planning and deciding cannot conflict over a call, by a rule over the ledger
  * instead of a lock: a verdict is recorded only for a call whose ledger has BOTH its reservation line and a
@@ -305,43 +316,43 @@ export function transportOf(deps: { readonly transport?: RequesterTransport }, o
  * LOCK ORDER: `verify.lock` (one call's decision) BEFORE a transport's own per-call locks. Nothing that holds
  * `verify.lock` takes `plan.lock` (the home's planner), and the planner takes no decision lock.
  */
-export function tryDecisionLock(callDir: string): (() => void) | undefined {
-  const lockFile = path.join(callDir, "verify.lock");
-  let lockFd: number;
+/** The name of a call's decision lock inside its call directory. */
+export const DECISION_LOCK_FILE = "verify.lock";
+
+export type DecisionLock ={ readonly status: "held"; readonly release: () => void } | { readonly status: "busy" } | { readonly status: "blocked" };
+
+export function tryDecisionLock(callDir: string, log?: (line: string) => void, budgetMs?: number): DecisionLock {
+  let result: ReturnType<typeof acquire>;
   try {
-    lockFd = openSync(lockFile, "wx", 0o600);
-  } catch (error) {
-    if ((error as { code?: unknown }).code === "EEXIST") return undefined;
-    throw error;
+    // `budgetMs`: what the caller has left of a bounded wait; the module then takes no longer than that for this
+    // acquisition (absent: the module's own budget).
+    result = acquire(path.join(callDir, DECISION_LOCK_FILE), { ...(log === undefined ? {} : { log }), ...(budgetMs === undefined ? {} : { budgetMs }) });
+  } catch {
+    // The module answers every failure it knows as `blocked`; anything else is not a held lock either.
+    return { status: "blocked" };
   }
-  return (): void => {
-    closeSync(lockFd);
-    try {
-      unlinkSync(lockFile);
-    } catch {
-      // Only an in-use marker; the next run reports a lock it cannot take.
-    }
-  };
+  if (result.status !== "held") return { status: result.status };
+  const held = result.lock;
+  // A lock this owner lost meanwhile is logged by the module (`lock_lost`) and never repaired.
+  return { status: "held", release: (): void => void held.release() };
 }
 
-/** Takes the planner lock (exclusive creation; never taken over automatically). */
-function takePlanLock(home: string): (() => void) | undefined {
+/**
+ * Takes the planner lock (`<home>/plan.lock`) through the lock module: taken over only from an owner that is
+ * confirmed dead (specs/requester-crash-recovery.md 3.2). `undefined` for a live owner (`busy`) and for an owner that
+ * cannot be confirmed gone (`blocked`; the module logs the reason once per process): the callers answer
+ * `another_call_is_being_planned` for both. A takeover changes nothing else: the caller runs what it ran before.
+ */
+function takePlanLock(home: string, log?: (line: string) => void): (() => void) | undefined {
   privateDir(home);
-  const lockFile = path.join(home, "plan.lock");
-  let lockFd: number;
   try {
-    lockFd = openSync(lockFile, "wx", 0o600);
+    const result = acquire(path.join(home, "plan.lock"), log === undefined ? {} : { log });
+    if (result.status !== "held") return undefined;
+    const held = result.lock;
+    return (): void => void held.release();
   } catch {
     return undefined;
   }
-  return (): void => {
-    closeSync(lockFd);
-    try {
-      unlinkSync(lockFile);
-    } catch {
-      // The lock file is only an in-use marker; a failed removal is reported by the next run.
-    }
-  };
 }
 
 /**
@@ -360,7 +371,7 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
   if (mandate === undefined) return { ok: false, stage: "mandate", reason: "mandate_missing_or_invalid", signed: false };
 
   // One planner at a time: reserve -> sign must not race another call on the same budget.
-  const unlock = takePlanLock(options.home);
+  const unlock = takePlanLock(options.home, deps.log);
   if (unlock === undefined) return { ok: false, stage: "lock", reason: "another_call_is_being_planned", signed: false };
 
   try {
@@ -377,7 +388,41 @@ export async function planCall(deps: PlanCallDeps, options: PlanCallOptions): Pr
     if (options.expectCallNumber !== undefined && options.expectCallNumber !== callNumber) return { ok: false, stage: "internal", reason: "call_number_mismatch", signed: false };
     const callDir = privateDir(callDirOf(options.home, callNumber));
     const keys = path.join(callDir, "keys");
-    const discard = (): void => rmSync(callDir, { recursive: true, force: true });
+    // A call number that was never reserved is used again, and its directory with it. That directory may hold the
+    // call's decision lock: a recorder that came for the unreserved call made it (and was answered
+    // `call_not_reserved`), or an older build left a lock file there. The planner takes no decision lock (see
+    // `tryDecisionLock`), but it does not plan into a call directory whose decision lock somebody holds: a live
+    // owner, an owner that cannot be confirmed gone, or a lock file of an older build refuse this call with the
+    // planner's own busy reason, before anything is generated, quoted or reserved — and nothing there is touched.
+    // A free lock directory, or one left by an owner that is confirmed dead, does not refuse (nothing is taken over
+    // here: whoever decides the call later acquires it). Looked at through the lock module's `inspect` only.
+    const decisionLock = path.join(callDir, DECISION_LOCK_FILE);
+    if (existsSync(decisionLock)) {
+      let held = true;
+      try {
+        // A lock that refuses the call is reported (the module: once per process for each lock entry) to the
+        // caller's log, or — as the acquisitions do without one — to standard error; `inspect` alone reports nowhere.
+        const found = inspect(decisionLock, { log: deps.log ?? ((line: string): void => void process.stderr.write(`${line}\n`)) });
+        held = found.status === "busy" || found.status === "blocked";
+      } catch {
+        held = true;
+      }
+      if (held) return { ok: false, stage: "lock", reason: "another_call_is_being_planned", signed: false };
+    }
+    // Gives up this unreserved call: everything the planner wrote in its directory goes — but never the decision
+    // lock (its directory stays for good, and a lock file of an older build is never removed), nor a first use of it
+    // that is still under way; those belong to the lock module. The directory itself goes only when it is empty.
+    const discard = (): void => {
+      for (const entry of readdirSync(callDir)) {
+        if (entry === DECISION_LOCK_FILE || entry.startsWith(`${DECISION_LOCK_FILE}.init-`)) continue;
+        rmSync(path.join(callDir, entry), { recursive: true, force: true });
+      }
+      try {
+        rmdirSync(callDir);
+      } catch {
+        // Not empty (the lock is there) or already gone.
+      }
+    };
 
     // 1. Key generation with the task-bound order_id. The Grumpkin secret stays in `keys/` (written by the lab binary).
     const random16 = random(16);
@@ -835,7 +880,7 @@ export async function resumeCall(deps: ResumeDeps, options: { readonly home: str
   const logLine = deps.log ?? (() => undefined);
   const transport = transportOf(deps, options);
   const ledgerFile = path.join(options.home, "ledger.jsonl");
-  const unlock = takePlanLock(options.home);
+  const unlock = takePlanLock(options.home, deps.log);
   if (unlock === undefined) return { action: "error", reason: "another_call_is_being_planned" };
   try {
     // Requester-executor: decided calls of this home that still hold session output are cleaned first (retry).

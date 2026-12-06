@@ -19,15 +19,17 @@
  * processes' captured output, except where 5.5 retains it, which is asserted file by file with its digest; spending
  * preserved (one quote, one inbound payment signed, one purchase, one reservation, at most one verdict line).
  *
- * Recovery that needs a person is shown as such, never as automatic: a real kill inside planning leaves the planner
- * lock (`plan.lock`: the restart answers `another_call_is_being_planned` and sends nothing until it is removed by hand,
- * DS-5); a real kill inside verification leaves `verify.lock` (C2's record: no stale-owner detection; verification
- * answers `verification_in_progress` until it is removed by hand). Both are asserted first, then removed, then the
- * recovery is asserted. A run that cannot be confirmed gone quarantines the home (E-5): asserted, including the
- * plaintext the quarantine retains.
+ * Recovery is AUTOMATIC (specs/requester-crash-recovery.md, CR4, test L-15): the locks name their owner
+ * (`packages/runtime/src/owner-lock.ts`), and a lock whose owner the decision table calls dead is taken over by the
+ * restarted requester. A real kill inside planning leaves `plan.lock` naming the dead process; a real kill inside
+ * verification leaves `verify.lock` naming it. Each is asserted as the kill left it (one owner entry, the dead pid),
+ * then the restarted process takes it over — the takeover line is asserted exactly once, from the process whose rename
+ * succeeded, and in no other process — and the case's downstream assertions follow unchanged. NO lock path is removed,
+ * renamed or written by this file. (Before CR2 these cases were ASSISTED: a person removed the lock file by hand.)
+ * A run that cannot be confirmed gone quarantines the home (E-5): asserted, including the plaintext the quarantine
+ * retains; the takeover does not lift it.
  */
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -35,12 +37,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callDirOf } from "../../agents/requester/src/plan-call.js";
 import { CLEANUP_MARKER_FILE, LOCAL_BUNDLE_FILE, PROVE_LOCK_FILE, SESSION_PAUSE_POINTS, type SessionPausePoint } from "../../agents/requester/src/transport-requester-executor.js";
 import { sha256Hex } from "../../packages/protocol/src/index.js";
+import { parseOwnerEntry } from "../../packages/runtime/src/owner-lock.js";
 import type { TestPausePoint } from "../../packages/runtime/src/test-pause.js";
-import { attachDiscipline, FAKE_EXECUTOR, groupMembers, holdsMarker, MARKER, plaintextFiles, processesUnder, REPO, startRpc, startWorld, waitFor, type E1World } from "./requester-executor-harness.js";
+import { attachDiscipline, groupMembers, holdsMarker, MARKER, plaintextFiles, processesUnder, startRpc, startWorld, waitFor, type E1World } from "./requester-executor-harness.js";
+import { lockEntries, occurrences, startRequester, takeoverPrefix, type RequesterAction, type RequesterProcess } from "./requester-executor-kill-daemon.js";
 
-const DAEMON = path.join(REPO, "tests/integration/requester-executor-kill-daemon.ts");
-/** A requester process that has not ended by itself by then is killed (each test's own bound is larger). */
-const DAEMON_DEADLINE_MS = 100_000;
 const CASE_TIMEOUT_MS = 180_000;
 
 let w: E1World;
@@ -48,15 +49,7 @@ let rpc: { readonly origin: string; close(): Promise<void> } | undefined;
 let pauseDir: string;
 const daemons: Daemon[] = [];
 
-interface Daemon {
-  readonly child: ChildProcess;
-  readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
-  /** `result <json>` of a requester that ended by itself (rejects otherwise). */
-  readonly result: Promise<Record<string, unknown>>;
-  /** `planned <json>` of a `plan_hold` requester (rejects if it ended first). */
-  readonly planned: Promise<Record<string, unknown>>;
-  output(): string;
-}
+type Daemon = RequesterProcess;
 
 beforeEach(async () => {
   w = await startWorld();
@@ -89,62 +82,8 @@ afterEach(async () => {
   if (failures.length > 0) throw failures[0];
 });
 
-function startDaemon(action: "plan" | "plan_hold" | "resume" | "verify", options: { readonly pauseAt?: SessionPausePoint | TestPausePoint; readonly verdictLine?: boolean } = {}): Daemon {
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    NODE_ENV: "test",
-    KILL_HOME: w.home,
-    KILL_HANDOFF: w.r.handoff,
-    KILL_RPC: rpc!.origin,
-    KILL_ORIGIN: w.origin,
-    KILL_FUNDING_KEY: w.r.fundingKey,
-    KILL_CONTROL: w.controlFile,
-    KILL_FAKE: FAKE_EXECUTOR,
-    KILL_ACTION: action,
-    KILL_CALL: "1",
-    KILL_GROUPS: w.groupsFile,
-  };
-  delete env["POC_TEST_PAUSE_AT"];
-  delete env["POC_TEST_PAUSE_DIR"];
-  delete env["KILL_PAUSE_VERDICT_LINE"];
-  if (options.pauseAt !== undefined) {
-    env["POC_TEST_PAUSE_AT"] = options.pauseAt;
-    env["POC_TEST_PAUSE_DIR"] = pauseDir;
-  }
-  if (options.verdictLine === true) env["KILL_PAUSE_VERDICT_LINE"] = pauseDir;
-  const child = spawn(process.execPath, ["--import", "tsx", DAEMON], { cwd: REPO, env, stdio: ["ignore", "pipe", "pipe"] });
-  const deadline = setTimeout(() => child.kill("SIGKILL"), DAEMON_DEADLINE_MS);
-  let out = "";
-  let err = "";
-  child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (err += chunk));
-  child.stdout?.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
-  // Settles on `exit`, and also when the process could not be spawned at all (no `exit` follows an `error` then).
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => {
-    child.once("exit", (code, signal) => done({ code, signal }));
-    child.once("error", () => done({ code: null, signal: null }));
-  }).finally(() => clearTimeout(deadline));
-  const line = (prefix: string): Record<string, unknown> | undefined => {
-    const found = out.split("\n").find((candidate) => candidate.startsWith(prefix));
-    return found === undefined ? undefined : (JSON.parse(found.slice(prefix.length)) as Record<string, unknown>);
-  };
-  const result = exited.then((end) => {
-    const value = line("result ");
-    if (end.code !== 0 || value === undefined) throw new Error(`the requester ended without a result (${String(end.code)}/${String(end.signal)}): ${err.slice(-3000)}`);
-    return value;
-  });
-  result.catch(() => undefined);
-  const planned = (async () => {
-    let ended = false;
-    void exited.then(() => (ended = true));
-    await waitFor(() => {
-      if (line("planned ") !== undefined) return true;
-      if (ended) throw new Error(`the requester ended before planning was done: ${err.slice(-3000)}`);
-      return false;
-    }, "the end of planning", 60_000);
-    return line("planned ")!;
-  })();
-  planned.catch(() => undefined);
-  const daemon: Daemon = { child, exited, result, planned, output: () => `${out}\n${err}` };
+function startDaemon(action: RequesterAction, options: { readonly pauseAt?: SessionPausePoint | TestPausePoint; readonly verdictLine?: boolean } = {}): Daemon {
+  const daemon = startRequester({ world: w, rpcOrigin: rpc!.origin, pauseDir, action, ...options });
   daemons.push(daemon);
   return daemon;
 }
@@ -159,11 +98,14 @@ async function paused(daemon: Daemon, name: string): Promise<void> {
   }, `the pause point ${name}`, 60_000);
 }
 
-/** SIGKILL, and the process is gone. */
+/** SIGKILL of a process that is alive right before it, and the process is gone. */
 async function kill(daemon: Daemon): Promise<void> {
+  expect(daemon.ended()).toBe(false);
+  expect(alive(daemon.pid)).toBe(true);
   daemon.child.kill("SIGKILL");
   const end = await daemon.exited;
   expect(end.signal).toBe("SIGKILL");
+  expect(alive(daemon.pid)).toBe(false);
 }
 
 /** A binary of this world with `command` in its arguments is alive right now (checked immediately before a kill). */
@@ -211,33 +153,44 @@ async function nothingRetained(deadPids: readonly number[]): Promise<void> {
   for (const pid of deadPids) expect(alive(pid)).toBe(false);
 }
 
-/** What the restarted requester's planning-lock refusal looks like (DS-5): nothing is sent, nothing decided. */
-async function planLockRefusesRestart(): Promise<void> {
-  const before = { requests: w.relay.requests.length, status: w.r.router.counts.status, purchased: w.purchased.length };
-  const refused = await startDaemon("resume").result;
-  expect(refused).toEqual({ resume: { action: "error", reason: "another_call_is_being_planned" } });
-  expect({ requests: w.relay.requests.length, status: w.r.router.counts.status, purchased: w.purchased.length }).toEqual(before);
-  expect(verdictLines()).toEqual([]);
+const planLock = (): string => path.join(w.home, "plan.lock");
+const verifyLock = (n = 1): string => path.join(dir(n), "verify.lock");
+
+/** What a real kill leaves: the lock directory holds exactly one owner entry, naming the killed process, which is gone. */
+function heldByDead(lock: string, pid: number): void {
+  expect(lstatSync(lock).isDirectory()).toBe(true);
+  const names = lockEntries(lock);
+  expect(names).toHaveLength(1);
+  expect(parseOwnerEntry(names[0]!)?.pid).toBe(pid);
+  expect(alive(pid)).toBe(false);
 }
 
-/** The operator's step for a requester killed while planning: the stale planner lock is removed by hand. */
-function removePlanLock(): void {
-  expect(existsSync(path.join(w.home, "plan.lock"))).toBe(true);
-  rmSync(path.join(w.home, "plan.lock"));
+/** The specified state of a lock nobody holds: the directory stays, holding the baton `free` (spec 3.1). */
+function lockFree(lock: string): void {
+  expect(lstatSync(lock).isDirectory()).toBe(true);
+  expect(lockEntries(lock)).toEqual(["free"]);
 }
 
-/** C2's record, shown with a real kill: the stale `verify.lock` blocks verification until it is removed by hand. */
-function verifyLockBlocks(daemonResult: Record<string, unknown>): void {
-  expect(daemonResult["verify"]).toEqual({ ok: false, reason: "verification_in_progress" });
-  expect(existsSync(path.join(dir(), "verify.lock"))).toBe(true);
-  expect(verdictLines()).toEqual([]);
+/** The takeover of `lock` from `deadPid` is logged exactly once, by `by`; no other requester process of the test took `lock` over. */
+function tookOver(by: Daemon, lock: string, deadPid: number): void {
+  expect(occurrences(by.output(), takeoverPrefix(lock, deadPid))).toBe(1);
+  for (const other of daemons) if (other !== by) expect(occurrences(other.output(), `took over ${lock} `)).toBe(0);
+}
+
+/** A process that took nothing over (every lock it met was free, or first used). */
+function tookNothingOver(daemon: Daemon): void {
+  expect(occurrences(daemon.output(), "took over")).toBe(0);
 }
 
 /** Restarted once more after the verdict (5.5's last row): decided, nothing asked of anyone. */
 async function decidedOnRestart(): Promise<void> {
   const asked = w.relay.requests.length;
-  expect((await startDaemon("resume").result)["resume"]).toEqual({ action: "decided" });
+  const again = startDaemon("resume");
+  expect((await again.result)["resume"]).toEqual({ action: "decided" });
   expect(w.relay.requests).toHaveLength(asked);
+  // The planner lock was given back by the process that took it over: nothing left to take over.
+  tookNothingOver(again);
+  lockFree(planLock());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -417,10 +370,12 @@ describe("RT-8: the requester killed (SIGKILL) at each frozen point of the sessi
         await kill(first);
         expect(w.purchased).toEqual(["pay-1"]);
 
-        // The planner lock of the dead process: the restart refuses until a person removes it (shown once here).
-        if (c.point === "re_after_attach_sent") await planLockRefusesRestart();
-        removePlanLock();
-        const second = await startDaemon("resume").result;
+        // The planner lock names the dead process. Nobody removes it: the restart takes it over (L-15).
+        heldByDead(planLock(), first.pid);
+        const restarted = startDaemon("resume");
+        const second = await restarted.result;
+        tookOver(restarted, planLock(), first.pid);
+        lockFree(planLock());
         if (c.verified) {
           expect(second["resume"]).toEqual({ action: "verify", execution: "exists" });
           expect(second["verify"]).toMatchObject({ ok: true, recorded: "now", verdict: { verified: true, unverifiedReason: null } });
@@ -472,9 +427,12 @@ describe("RT-8: the requester killed (SIGKILL) at each frozen point of the sessi
       expect(w.session()?.secretSha256).toBeUndefined();
       const atKill = (await processesUnder(w.root)).map((entry) => entry.pid);
       await kill(first);
-      removePlanLock();
+      heldByDead(planLock(), first.pid);
       w.control();
-      const second = await startDaemon("resume").result;
+      const restarted = startDaemon("resume");
+      const second = await restarted.result;
+      tookOver(restarted, planLock(), first.pid);
+      lockFree(planLock());
       expect(second["resume"]).toEqual({ action: "verify", execution: "refused", reason: "execution_refused:session_interrupted" });
       // Right after the recovery: the plaintext is gone.
       expect(existsSync(secret)).toBe(false);
@@ -505,8 +463,11 @@ describe("RT-8: the requester killed (SIGKILL) at each frozen point of the sessi
       await waitFor(() => w.record("pay-1")?.state === "closed" || w.record("pay-1")?.state === "failed", "the witness's session end", 30_000);
       expect(w.verifier.accepts).toBe(1);
 
-      removePlanLock();
-      const second = await startDaemon("resume").result;
+      heldByDead(planLock(), first.pid);
+      const restarted = startDaemon("resume");
+      const second = await restarted.result;
+      tookOver(restarted, planLock(), first.pid);
+      lockFree(planLock());
       expect(second["resume"]).toEqual({ action: "verify", execution: "refused", reason: "execution_refused:session_interrupted" });
       expect(second["verify"]).toMatchObject({ ok: true, verdict: { verified: false, unverifiedReason: "execution_failed:session_interrupted" } });
       expect(w.relay.kinds().filter((kind) => kind === "attach" || kind === "view")).toEqual(["attach", "view"]);
@@ -530,8 +491,8 @@ describe("RT-8: the requester killed (SIGKILL) at each frozen point of the sessi
 async function planThenKill(expected: Record<string, unknown>): Promise<number[]> {
   const first = startDaemon("plan_hold");
   expect(await first.planned).toMatchObject(expected);
-  // The planner lock was released when planning ended; no verdict exists.
-  expect(existsSync(path.join(w.home, "plan.lock"))).toBe(false);
+  // The planner lock was released when planning ended (its directory stays, holding `free`); no verdict exists.
+  lockFree(planLock());
   expect(verdictLines()).toEqual([]);
   const atKill = (await processesUnder(w.root)).map((entry) => entry.pid);
   await kill(first);
@@ -549,8 +510,11 @@ describe("RT-8 / design 5.5: every other row of the resume table, from a real ki
       expect(w.relay.requests).toEqual([]);
       const atKill = (await processesUnder(w.root)).map((entry) => entry.pid);
       await kill(first);
-      removePlanLock();
-      const second = await startDaemon("resume").result;
+      heldByDead(planLock(), first.pid);
+      const restarted = startDaemon("resume");
+      const second = await restarted.result;
+      tookOver(restarted, planLock(), first.pid);
+      lockFree(planLock());
       expect(second["resume"]).toMatchObject({ action: "verify" });
       expect(second["verify"]).toMatchObject({ ok: true, verdict: { verified: true } });
       expect(w.relay.kinds()).toEqual(["attach"]);
@@ -569,10 +533,13 @@ describe("RT-8 / design 5.5: every other row of the resume table, from a real ki
       await paused(first, "re_after_prepared");
       const atKill = (await processesUnder(w.root)).map((entry) => entry.pid);
       await kill(first);
-      removePlanLock();
+      heldByDead(planLock(), first.pid);
       // 15 s pass: less than 30 s of the credential is left when the session could start again.
       w.r.clock += 15_000;
-      const second = await startDaemon("resume").result;
+      const restarted = startDaemon("resume");
+      const second = await restarted.result;
+      tookOver(restarted, planLock(), first.pid);
+      lockFree(planLock());
       expect(second["resume"]).toEqual({ action: "verify", execution: "refused", reason: "execution_refused:credential_lifetime_too_short" });
       expect(second["verify"]).toMatchObject({ ok: true, verdict: { verified: false, unverifiedReason: "execution_failed:credential_lifetime_too_short" } });
       expect(w.relay.requests).toEqual([]);
@@ -591,9 +558,12 @@ describe("RT-8 / design 5.5: every other row of the resume table, from a real ki
       await paused(first, "re_after_attach_sent");
       const atKill = (await processesUnder(w.root)).map((entry) => entry.pid);
       await kill(first);
-      removePlanLock();
+      heldByDead(planLock(), first.pid);
       w.relay.viewPlans.push("drop_answer");
-      const second = await startDaemon("resume").result;
+      const restarted = startDaemon("resume");
+      const second = await restarted.result;
+      tookOver(restarted, planLock(), first.pid);
+      lockFree(planLock());
       expect(second["resume"]).toEqual({ action: "verify", execution: "refused", reason: "execution_refused:session_interrupted" });
       expect(second["verify"]).toMatchObject({ ok: true, verdict: { verified: false, unverifiedReason: "execution_failed:session_interrupted" } });
       expect(w.relay.kinds()).toEqual(["view"]);
@@ -719,8 +689,11 @@ describe("RT-8 / design 5.5: every other row of the resume table, from a real ki
       await kill(first);
       const secret = runSecret(w.runDirs()[0]!);
       writeFileSync(secret, "{\"payload_hex\":\"00\"}");
-      removePlanLock();
-      const second = await startDaemon("resume").result;
+      heldByDead(planLock(), first.pid);
+      const restarted = startDaemon("resume");
+      const second = await restarted.result;
+      tookOver(restarted, planLock(), first.pid);
+      lockFree(planLock());
       expect(second["resume"]).toEqual({ action: "verify", execution: "refused", reason: "execution_refused:session_output_missing" });
       expect(w.runDirs()).toEqual([]);
       expect(second["verify"]).toMatchObject({ ok: true, verdict: { verified: false, unverifiedReason: "execution_failed:session_output_missing" } });
@@ -827,7 +800,7 @@ const PROVE_CASES: readonly ProveCase[] = [
 describe("RT-8: the requester killed (SIGKILL) while it proves, then restarted", () => {
   for (const c of PROVE_CASES) {
     it(
-      `${c.point} (5.5 row: ${c.row}): retention right after recovery; verification held by the dead process's verify.lock until it is removed by hand; then verified`,
+      `${c.point} (5.5 row: ${c.row}): retention right after recovery; the dead process's verify.lock taken over by the next verification (no lock removed); then verified`,
       async () => {
         c.control?.();
         const first = startDaemon("plan", { pauseAt: c.point });
@@ -837,14 +810,20 @@ describe("RT-8: the requester killed (SIGKILL) while it proves, then restarted",
         const atKill = (await processesUnder(w.root)).map((entry) => entry.pid);
         if (c.liveAtKill !== undefined) expect(await c.liveAtKill()).toBe(true);
         await kill(first);
-        expect(existsSync(path.join(w.home, "plan.lock"))).toBe(false);
+        // Planning had ended (the planner lock is free); verification had the decision lock: it names the dead process.
+        lockFree(planLock());
+        heldByDead(verifyLock(), first.pid);
         w.control();
 
-        // Restart: the session's records are recovered, but verification is refused while the dead process's
-        // verify.lock is there. Nothing is proved, attested or decided.
-        const second = await startDaemon("resume").result;
+        // Restart, the resume alone first: the session's records are recovered. The resume takes no decision lock, so
+        // the dead process's verify.lock is as the kill left it; nothing is proved, attested or decided yet.
+        const resumer = startDaemon("resume_only");
+        const second = await resumer.result;
         expect(second["resume"]).toEqual({ action: "verify", execution: "exists" });
-        verifyLockBlocks(second);
+        expect(second["verify"]).toBeUndefined();
+        tookNothingOver(resumer);
+        heldByDead(verifyLock(), first.pid);
+        expect(verdictLines()).toEqual([]);
         expect(existsSync(path.join(dir(), "verdict.json"))).toBe(false);
         expect(w.r.router.counts.attest).toBe(0);
 
@@ -866,9 +845,11 @@ describe("RT-8: the requester killed (SIGKILL) while it proves, then restarted",
           expect(plaintextFiles(w)).toEqual([]);
         }
 
-        // The person removes the lock; the next verification proves (if needed) and verifies.
-        rmSync(path.join(dir(), "verify.lock"));
-        const third = await startDaemon("verify").result;
+        // Nobody removes the lock: the next verification takes it over, proves (if needed) and verifies.
+        const verifier = startDaemon("verify");
+        const third = await verifier.result;
+        tookOver(verifier, verifyLock(), first.pid);
+        lockFree(verifyLock());
         expect(third["verify"]).toMatchObject({ ok: true, recorded: "now", verdict: { verified: true, unverifiedReason: null } });
         expect(w.session()).toMatchObject({ state: "bundle_ready" });
         expect(w.session()?.prove?.attempts ?? 0).toBe(c.attempts);
@@ -895,9 +876,13 @@ describe("RT-8: the requester killed (SIGKILL) while it proves, then restarted",
       expect(w.session()).toMatchObject({ prove: { attempts: 1 } });
       const atKill = (await processesUnder(w.root)).map((entry) => entry.pid);
       await kill(first);
-      verifyLockBlocks(await startDaemon("resume").result);
-      rmSync(path.join(dir(), "verify.lock"));
-      const third = await startDaemon("verify").result;
+      heldByDead(verifyLock(), first.pid);
+      // One restart, as a restarted requester runs it: resume, then verify (which takes the dead verifier's lock over).
+      const restarted = startDaemon("resume");
+      const third = await restarted.result;
+      expect(third["resume"]).toEqual({ action: "verify", execution: "exists" });
+      tookOver(restarted, verifyLock(), first.pid);
+      lockFree(verifyLock());
       expect(third["verify"]).toMatchObject({ ok: true, verdict: { verified: false, unverifiedReason: "execution_failed:prove_failed" } });
       expect(w.session()).toMatchObject({ state: "failed:prove_failed", prove: { attempts: 2 } });
       expect(w.starts("executor-prove")).toHaveLength(1);
@@ -910,12 +895,12 @@ describe("RT-8: the requester killed (SIGKILL) while it proves, then restarted",
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// The verdict file written, its ledger line not (C2's record: assisted recovery)
+// The verdict file written, its ledger line not (automatic recovery since CR2; before it, assisted)
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("RT-8: the requester killed between the verdict file and its ledger line", () => {
   it(
-    "verification answers verification_in_progress while the dead process's verify.lock stays; removed by hand, the line is completed from the saved evidence and nothing is decided anew",
+    "the next verification takes the dead process's verify.lock over (no lock removed): the line is completed from the saved evidence, one attest, no new proof, nothing decided anew",
     async () => {
       const first = startDaemon("plan", { verdictLine: true });
       await paused(first, "verdict_line");
@@ -927,15 +912,13 @@ describe("RT-8: the requester killed between the verdict file and its ledger lin
       expect(verdictLines()).toEqual([]);
       expect(w.r.router.counts.attest).toBe(1);
 
-      // Stuck: not recovered automatically. A restarted process, and a verification in this process, both refuse.
-      verifyLockBlocks(await startDaemon("verify").result);
-      expect(await w.verify(w.transport())).toEqual({ ok: false, reason: "verification_in_progress" });
-      expect(readFileSync(verdictFile).equals(saved)).toBe(true);
-      expect(verdictLines()).toEqual([]);
-
-      // Assisted: a person removes the lock. Only then does the orphan recovery run.
-      rmSync(path.join(dir(), "verify.lock"));
-      const recovered = await startDaemon("verify").result;
+      // The decision lock names the dead process (planning had ended: the planner lock is free). Nobody removes it.
+      heldByDead(verifyLock(), first.pid);
+      lockFree(planLock());
+      const recoverer = startDaemon("verify");
+      const recovered = await recoverer.result;
+      tookOver(recoverer, verifyLock(), first.pid);
+      lockFree(verifyLock());
       expect(recovered["verify"]).toMatchObject({ ok: true, recorded: "earlier", verdict: { verified: true, unverifiedReason: null } });
       expect(verdictLines()).toEqual([expect.objectContaining({ verified: true })]);
       expect(readFileSync(verdictFile).equals(saved)).toBe(true);
@@ -975,9 +958,15 @@ describe("RT-8 / E-5: the requester and its prove supervisor killed, a member wi
       for (const entry of left) expect(alive(entry.pid)).toBe(true);
       await kill(first);
       w.control();
+      lockFree(planLock());
+      heldByDead(verifyLock(), first.pid);
 
-      const second = await startDaemon("resume").result;
+      const restarted = startDaemon("resume");
+      const second = await restarted.result;
       expect(second["resume"]).toEqual({ action: "verify", execution: "refused", reason: "execution_refused:cleanup_unconfirmed" });
+      // L-19: the restart took the dead verifier's lock over and the quarantine still holds (asserted below).
+      tookOver(restarted, verifyLock(), first.pid);
+      expect(second["verify"]).toMatchObject({ ok: true, recorded: "now", verdict: { verified: false, unverifiedReason: "execution_failed:cleanup_unconfirmed" } });
       expect(w.session()?.state).toBe("failed:cleanup_unconfirmed");
       expect(existsSync(path.join(w.home, CLEANUP_MARKER_FILE))).toBe(true);
       for (const entry of left) expect(alive(entry.pid)).toBe(true);

@@ -4,7 +4,7 @@
  * how the budget is counted and how the verdict is decided. They do not prove anything about the real Router or the
  * real zkTLS proofs; that is the job of the integration run (see demo/).
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -15,8 +15,34 @@ import { verifyCall } from "../agents/requester/src/verify.js";
 import { finalOrderMismatch, work } from "../agents/worker/src/work.js";
 import { parseMandate, TASK_VERSION } from "../packages/protocol/src/index.js";
 import { privateDir, writePrivateJson } from "../packages/runtime/src/fsutil.js";
+import { createOwnerLocks, ownerEntryName, realOwnerLockFs } from "../packages/runtime/src/owner-lock.js";
 import { CANARY, fakeLab, fakeRouter, sessionRecorded, type FakeLab, type FakeRouter } from "./fakes.js";
 import { mandateDoc } from "./helpers.js";
+import { startDaemon as startLockOwner, type Daemon as LockOwner } from "./runtime/owner-lock-daemon.js";
+
+/**
+ * Owners of a lock that are REAL separate processes using the real lock module (`tests/runtime/owner-lock-daemon.ts`).
+ * A "dead owner" below is such a process killed with SIGKILL while it holds the lock; a "live owner" is one that
+ * still runs. Every one is killed after the test, and ends itself at its own hard deadline.
+ */
+const lockOwners: LockOwner[] = [];
+async function liveOwner(lock: string): Promise<LockOwner> {
+  const owner = startLockOwner();
+  lockOwners.push(owner);
+  await owner.ready();
+  const answer = await owner.acquire(lock);
+  if (answer.status !== "held") throw new Error(`the owner process did not get the lock: ${JSON.stringify(answer)}`);
+  return owner;
+}
+async function killedOwner(lock: string): Promise<{ pid: number; entry: string }> {
+  const owner = await liveOwner(lock);
+  const entry = readdirSync(lock)[0]!;
+  await owner.kill();
+  return { pid: owner.pid, entry };
+}
+afterEach(async () => {
+  for (const owner of lockOwners.splice(0)) await owner.kill();
+});
 
 let root: string;
 let home: string;
@@ -274,11 +300,45 @@ describe("budget: once reserved, always spent; never retried", () => {
     expect(router.counts.purchase).toBe(1);
   });
 
-  it("a second planner cannot run while one holds the lock", async () => {
-    writeFileSync(path.join(home, "plan.lock"), "");
+  it("a second planner cannot run while a live planner holds the lock; it plans once that one has released", async () => {
+    const lock = path.join(home, "plan.lock");
+    const owner = await liveOwner(lock);
+    const entry = readdirSync(lock);
     const result = await plan();
-    expect(result).toMatchObject({ ok: false, stage: "lock" });
+    expect(result).toEqual({ ok: false, stage: "lock", reason: "another_call_is_being_planned", signed: false });
     expect(router.counts.quote).toBe(0);
+    // The live owner's entry is exactly as it was.
+    expect(readdirSync(lock)).toEqual(entry);
+    expect((await owner.release(lock)).result).toBe("released");
+    expect((await plan()).ok).toBe(true);
+    expect(readdirSync(lock)).toEqual(["free"]);
+  });
+
+  it("a plan lock FILE of an older build blocks as before and is left byte for byte; removed by hand, planning proceeds", async () => {
+    const lock = path.join(home, "plan.lock");
+    writeFileSync(lock, "");
+    const before = statSync(lock);
+    const result = await plan();
+    expect(result).toEqual({ ok: false, stage: "lock", reason: "another_call_is_being_planned", signed: false });
+    expect(router.counts.quote).toBe(0);
+    const after = statSync(lock);
+    expect(after.isFile()).toBe(true);
+    expect(readFileSync(lock).length).toBe(0);
+    expect({ ino: after.ino, mtimeMs: after.mtimeMs, size: after.size }).toEqual({ ino: before.ino, mtimeMs: before.mtimeMs, size: before.size });
+    rmSync(lock);
+    expect((await plan()).ok).toBe(true);
+  });
+
+  it("a plan lock left by a planner that was killed is taken over: the next plan runs, and says so once", async () => {
+    const lock = path.join(home, "plan.lock");
+    const dead = await killedOwner(lock);
+    expect(readdirSync(lock)).toEqual([dead.entry]);
+    const lines: string[] = [];
+    const result = await planCall({ router, lab, now, log: (line) => void lines.push(line) }, { home, handoffDir: handoff, target, trust: "lab-fixture-ca" });
+    expect(result.ok).toBe(true);
+    expect(lines.filter((line) => line.includes("took over"))).toHaveLength(1);
+    expect(lines.filter((line) => line.includes("took over"))[0]).toContain(`took over ${lock} from process ${dead.pid}, which is gone (no such process; lock age `);
+    expect(readdirSync(lock)).toEqual(["free"]);
   });
 });
 
@@ -398,7 +458,8 @@ describe("the verdict does not depend on what the worker says", () => {
     const verdicts = readLedger(path.join(home, "ledger.jsonl")).filter((line) => line.type === "call_verdict");
     expect(verdicts).toHaveLength(1);
     expect(verdicts[0]).toMatchObject({ verified: true });
-    expect(existsSync(path.join(callDirOf(home, 1), "verify.lock"))).toBe(false);
+    // The decision lock was given back: its directory stays and holds the free baton, nobody's entry.
+    expect(readdirSync(path.join(callDirOf(home, 1), "verify.lock"))).toEqual(["free"]);
   });
 
   it("concurrent verifications of two different calls do not block each other's verdicts", async () => {
@@ -415,25 +476,210 @@ describe("the verdict does not depend on what the worker says", () => {
     expect(ledger().verifiedOrderIds.size).toBe(2);
   });
 
-  it("a verification lock held by another process: waits a bounded time, then stops without a verdict", async () => {
+  it("a verification lock held by another LIVE process: waits a bounded time, then stops without a verdict", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const lock = path.join(callDirOf(home, 1), "verify.lock");
+    const owner = await liveOwner(lock);
+    const entry = readdirSync(lock);
+    // A real process and real lookups: what is asserted is the exclusion, not how many times it was asked (the
+    // exact counts and times of the wait are the next tests, over controlled answers).
+    const blocked = await verify(1);
+    expect(blocked).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(router.counts).toMatchObject({ attest: 0, status: 0, record: 0 });
+    expect(readLedger(path.join(home, "ledger.jsonl")).filter((line) => line.type === "call_verdict")).toHaveLength(0);
+    // The live owner's lock is not touched by the run that could not take it.
+    expect(readdirSync(lock)).toEqual(entry);
+    expect((await owner.release(lock)).result).toBe("released");
+    const verified = await verify(1);
+    expect(verified).toMatchObject({ ok: true, recorded: "now" });
+    expect(verified.ok && verified.verdict.verified).toBe(true);
+  });
+
+  it("the wait for a busy decision lock, exactly (controlled answers, injected monotonic clock): polled every 500 ms at most 20 times, and the whole wait — acquisitions included — ends within 10 s", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    /** A wait in which every acquisition answers `busy` and takes `costMs` of the injected clock; pauses take what they were asked for. */
+    const wait = async (costMs: number): Promise<{ result: unknown; budgets: number[]; pauses: number[]; end: number }> => {
+      let mono = 7_000;
+      const begin = mono;
+      const budgets: number[] = [];
+      const pauses: number[] = [];
+      const result = await verifyCall(
+        {
+          router,
+          lab,
+          now,
+          monotonicMs: () => mono,
+          sleep: async (ms) => {
+            pauses.push(ms);
+            mono += ms;
+          },
+          decisionLock: (_dir, _log, budgetMs) => {
+            // The budget each acquisition is given is exactly what is left of the 10 s at that moment.
+            expect(budgetMs).toBe(10_000 - (mono - begin));
+            budgets.push(budgetMs!);
+            mono += costMs;
+            return { status: "busy" };
+          },
+        },
+        { home, handoffDir: handoff, callNumber: 1 },
+      );
+      return { result, budgets, pauses, end: mono - begin };
+    };
+    // Acquisitions that take no time: 20 pauses of 500 ms, as before the lock named its owner — and no 21st
+    // acquisition at 10 s, where nothing is left.
+    const instant = await wait(0);
+    expect(instant.result).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(instant.pauses).toEqual(Array.from({ length: 20 }, () => 500));
+    expect(instant.budgets).toEqual(Array.from({ length: 20 }, (_unused, index) => 10_000 - 500 * index));
+    expect(instant.end).toBe(10_000);
+    // Acquisitions that take 30 ms each: the last pause is cut to what is left (430 ms), and the wait ends at 10 s.
+    const quick = await wait(30);
+    expect(quick.result).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(quick.pauses).toEqual([...Array.from({ length: 18 }, () => 500), 430]);
+    expect(quick.budgets).toHaveLength(19);
+    expect(quick.end).toBe(10_000);
+    // Acquisitions that take 300 ms each: the 13th is given the 400 ms that are left and nothing is started after it.
+    const slow = await wait(300);
+    expect(slow.result).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(slow.pauses).toEqual(Array.from({ length: 12 }, () => 500));
+    expect(slow.budgets).toHaveLength(13);
+    expect(slow.budgets.at(-1)).toBe(400);
+    expect(slow.end).toBe(9_900);
+    for (const run of [instant, quick, slow]) expect(run.end).toBeLessThanOrEqual(10_000);
+    expect(router.counts).toMatchObject({ attest: 0, status: 0, record: 0 });
+    // Twin: an answer of `blocked` ends the wait at once, and `held` proceeds.
+    let asked = 0;
+    const blockedAtOnce = await verifyCall({ router, lab, now, sleep: async () => { throw new Error("no pause expected"); }, decisionLock: () => { asked += 1; return { status: "blocked" }; } }, { home, handoffDir: handoff, callNumber: 1 });
+    expect(blockedAtOnce).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(asked).toBe(1);
+    expect((await verify(1)).ok).toBe(true);
+  });
+
+  it("an owner that is EXITING when the wait is nearly over does not carry it past 10 s: the acquisition is given only what is left (the lock module over an injected clock and process table)", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const dir = callDirOf(home, 1);
+    const lock = path.join(dir, "verify.lock");
+    const BOOT = "11111111-1111-4111-8111-111111111111";
+    const MACHINE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const OWNER = 4242;
+    const entry = ownerEntryName({ pid: OWNER, start: "m500", pidns: "0", bootId: BOOT, machineId: MACHINE, atMs: 1, token: "0123456789abcdef0123456789abcdef" });
+    /**
+     * One wait. The owner is alive until `exitingFrom` (ms into the wait) and a zombie after it; it is reaped
+     * (`kill(pid, 0)` says ESRCH) from `reapedFrom` on, if given. Every state lookup takes 20 ms of the injected clock.
+     */
+    const wait = async (exitingFrom: number, reapedFrom: number | undefined, capped: boolean): Promise<{ result: Awaited<ReturnType<typeof verifyCall>>; end: number; lines: string[] }> => {
+      rmSync(lock, { recursive: true, force: true });
+      mkdirSync(path.join(lock, entry), { recursive: true });
+      let mono = 0;
+      const lines: string[] = [];
+      const locks = createOwnerLocks({
+        system: {
+          pid: 7001,
+          identity: () => ({ start: "m1000", pidns: "0", bootId: BOOT, machineId: MACHINE }),
+          exists: () => reapedFrom === undefined || mono < reapedFrom,
+          read: () => {
+            mono += 20;
+            return { zombie: mono >= exitingFrom, start: "m500" };
+          },
+        },
+        fs: realOwnerLockFs(),
+        monotonicMs: () => mono,
+        sleep: (ms) => void (mono += ms),
+        startEvidence: false,
+        log: (line) => void lines.push(line),
+      });
+      const result = await verifyCall(
+        {
+          router,
+          lab,
+          now,
+          monotonicMs: () => mono,
+          sleep: async (ms) => void (mono += ms),
+          log: (line) => void lines.push(line),
+          // `tryDecisionLock`, over the injected module. `capped: false` drops the budget, as the code did before.
+          decisionLock: (callDir, log, budgetMs) => {
+            const answer = locks.acquire(path.join(callDir, "verify.lock"), { ...(log === undefined ? {} : { log }), ...(capped && budgetMs !== undefined ? { budgetMs } : {}) });
+            return answer.status === "held" ? { status: "held", release: () => void answer.lock.release() } : { status: answer.status };
+          },
+        },
+        { home, handoffDir: handoff, callNumber: 1 },
+      );
+      return { result, end: mono, lines };
+    };
+    // The owner starts exiting 9.3 s into the wait and is never reaped: the acquisition that meets it waits for it
+    // only to the end of the 10 s, then the wait is over. Nothing is taken over, nothing decided.
+    const exiting = await wait(9_300, undefined, true);
+    expect(exiting.result).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(exiting.end).toBeGreaterThan(9_300);
+    expect(exiting.end).toBeLessThanOrEqual(10_000);
+    expect(readdirSync(lock)).toEqual([entry]);
+    expect(exiting.lines.filter((line) => line.includes("took over"))).toEqual([]);
+    expect(exiting.lines.filter((line) => line.includes("cannot be confirmed gone"))).toEqual([expect.stringContaining(`(owner_exiting; process ${OWNER}; `)]);
+    expect(router.counts).toMatchObject({ attest: 0, status: 0, record: 0 });
+    // What the cap is for: the same wait without it runs the module's whole budget and ends after 10 s.
+    const uncapped = await wait(9_300, undefined, false);
+    expect(uncapped.result).toEqual({ ok: false, reason: "verification_in_progress" });
+    expect(uncapped.end).toBeGreaterThan(10_000);
+    // Twin: the exiting owner is reaped inside the time that is left: its lock is taken over and the call verified.
+    const reaped = await wait(9_300, 9_600, true);
+    expect(reaped.result).toMatchObject({ ok: true, recorded: "now", verdict: { verified: true } });
+    expect(reaped.end).toBeLessThanOrEqual(10_000);
+    expect(reaped.lines.filter((line) => line.includes("took over"))).toEqual([expect.stringContaining(`requester: took over ${lock} from process ${OWNER}, which is gone (no such process; lock age `)]);
+    expect(readdirSync(lock)).toEqual(["free"]);
+  });
+
+  it("a verification lock FILE of an older build: stops at once without a verdict, the file is left byte for byte; removed by hand, verification proceeds", async () => {
     const planned = await plan();
     if (!planned.ok) throw new Error("plan failed");
     await doWork(1);
     sessionRecorded(router, planned.paymentId);
     const lock = path.join(callDirOf(home, 1), "verify.lock");
     writeFileSync(lock, "");
+    const before = statSync(lock);
     const started = clock;
     const blocked = await verify(1);
     expect(blocked).toEqual({ ok: false, reason: "verification_in_progress" });
-    expect(clock - started).toBe(20 * 500);
+    // Nothing to wait for: an old-format lock is not polled.
+    expect(clock - started).toBe(0);
     expect(router.counts).toMatchObject({ attest: 0, status: 0, record: 0 });
     expect(readLedger(path.join(home, "ledger.jsonl")).filter((line) => line.type === "call_verdict")).toHaveLength(0);
-    // The foreign lock is not removed by the run that could not take it.
-    expect(existsSync(lock)).toBe(true);
+    // The foreign lock is not removed, replaced or rewritten by the run that could not take it.
+    const after = statSync(lock);
+    expect(after.isFile()).toBe(true);
+    expect(readFileSync(lock).length).toBe(0);
+    expect({ ino: after.ino, mtimeMs: after.mtimeMs }).toEqual({ ino: before.ino, mtimeMs: before.mtimeMs });
     rmSync(lock);
     const verified = await verify(1);
     expect(verified).toMatchObject({ ok: true, recorded: "now" });
     expect(verified.ok && verified.verdict.verified).toBe(true);
+  });
+
+  it("a verification lock left by a verifier that was killed is taken over at once: the call is verified, once", async () => {
+    const planned = await plan();
+    if (!planned.ok) throw new Error("plan failed");
+    await doWork(1);
+    sessionRecorded(router, planned.paymentId);
+    const lock = path.join(callDirOf(home, 1), "verify.lock");
+    const dead = await killedOwner(lock);
+    const lines: string[] = [];
+    let pauses = 0;
+    const verified = await verifyCall({ router, lab, now, log: (line) => void lines.push(line), sleep: async () => { pauses += 1; } }, { home, handoffDir: handoff, callNumber: 1 });
+    expect(verified).toMatchObject({ ok: true, recorded: "now" });
+    expect(verified.ok && verified.verdict.verified).toBe(true);
+    expect(pauses).toBe(0);
+    expect(lines.filter((line) => line.includes("took over"))).toEqual([expect.stringContaining(`took over ${lock} from process ${dead.pid}, which is gone (no such process; lock age `)]);
+    expect(router.counts.attest).toBe(1);
+    expect(readLedger(path.join(home, "ledger.jsonl")).filter((line) => line.type === "call_verdict")).toHaveLength(1);
+    expect(readdirSync(lock)).toEqual(["free"]);
   });
 
   it("a lock released while waiting lets the verification proceed", async () => {
@@ -442,9 +688,9 @@ describe("the verdict does not depend on what the worker says", () => {
     await doWork(1);
     sessionRecorded(router, planned.paymentId);
     const lock = path.join(callDirOf(home, 1), "verify.lock");
-    writeFileSync(lock, "");
+    const owner = await liveOwner(lock);
     let polls = 0;
-    const result = await verifyCall({ router, lab, now, sleep: async () => { polls += 1; if (polls === 3) rmSync(lock); } }, { home, handoffDir: handoff, callNumber: 1 });
+    const result = await verifyCall({ router, lab, now, sleep: async () => { polls += 1; if (polls === 3) await owner.release(lock); } }, { home, handoffDir: handoff, callNumber: 1 });
     expect(result).toMatchObject({ ok: true, recorded: "now" });
     expect(polls).toBe(3);
   });
