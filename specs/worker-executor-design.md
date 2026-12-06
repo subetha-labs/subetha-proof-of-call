@@ -164,19 +164,32 @@ money table below.
 
 - *Where the purchase timeout is passed.* The Router client already has the option: `createPrivateRouterClient({
   …, executeTimeoutMs })` (`client.ts:110`); **`packages/router-client` is not edited**. What lacks is a way to
-  choose it per call: `RouterPort.privatePurchase` (`agents/requester/src/router.ts:44`) gains one optional
-  input member, `executeTimeoutMs?: number`. Each of the file's two port factories (the vendored-client one at
-  `:145-152` and the Router-checkout one at `:219-227`) keeps its client as it is and, when the member is
+  choose it per call: `RouterPort.privatePurchase` (`agents/requester/src/router.ts:49`; line references in this
+  bullet amended 2026-12-06 to the code at that date) gains one optional
+  input member, `executeTimeoutMs?: number`. Each of the file's two port factories (the vendored-client one,
+  its timed path at `:194-213`, and the Router-checkout one, its timed path at `:284-304`) keeps its client as it is and, when the member is
   present, sends the purchase through a second client instance constructed with the same access and that
   `executeTimeoutMs` (created on first use). Absent member → today's client, today's 180,000. `plan-call.ts`
-  (`:270`) passes `executeTimeoutMs: purchaseTimeoutMs` when the transport's kind is `worker-executor`, and
+  (`:520`) passes `executeTimeoutMs: purchaseTimeoutMs` when the transport's kind is `worker-executor`, and
   nothing otherwise.
+  **Amended 2026-12-06 (coordinator decision, accepted in review):** the timed path keeps the quote binding. The
+  client that issued a quote checks a purchase against it; the second client issued nothing and would check
+  nothing. So the port itself remembers a snapshot of every quote it hands out (the client's own
+  `privateBindingOf`, with the request id; the last 1,024 quotes) and, **before anything is sent** on the timed
+  path, refuses a changed quote (`quote_binding_changed`), another request id (`request_id_changed`), and a quote
+  it did not issue or no longer remembers (`quote_not_issued_by_client`) — each as `resource_mismatch`, the
+  client's own outcome and reasons (`agents/requester/src/router.ts`, `quoteBindings`). A worker-executor
+  purchase therefore must use a quote from the same port instance. The untimed path is the client's own,
+  unchanged.
 - *Where the finalize timeout is passed.* `finalizeOrder(lab, callDir, call)` (`plan-call.ts:318`, the literal
   `60_000` at `:322`) gains an optional fourth parameter `timeoutMs = 60_000`; the two call sites (`:299`, and
   the resume path at `:538`) pass `finalizeTimeoutMs` for this kind only.
 - *Check right after the purchase answer, before finalize* (this kind only): if `min(credentialExpiresAt,
   sessionBy) - now < T_register`, R stops there — no finalize, no grant, no registration — and records the call
   paid, not verified, `credential_lifetime_too_short`. This saves work and W's slot, not the payment.
+  **Amended 2026-12-06 (coordinator decision, accepted in review):** the stop is written to the ledger as the
+  purchase outcome `not_finalized` (reason `credential_lifetime_too_short`), after `awaiting_session`; it is
+  terminal for the call — a resume ends the call with that reason and never finalizes.
 - *Money.* A purchase that times out is `unknown` (`transport_uncertain`) under the existing rules: **possibly
   paid, never repeated**, resolved later by the existing status read; the credential, if one was issued, was
   never delivered to R and is not presented to the provider. A finalize that times out is after payment: paid,
@@ -550,10 +563,35 @@ makes "one reservation per seq, ever" hold across restarts.
 A 7.7 statement exists exactly for admitted executions: `outcome: bundle` at `bundle_ready`, `outcome: failed`
 with the failure's `stage:reason` as its reason at `failed`.
 
+**Amended 2026-12-06 (coordinator decision, accepted in review): two readers of a state answer.** The worker's
+contract stays strict: `parseExecutionStateOutput` requires the statement exactly at `bundle_ready` and `failed`,
+and is what a worker must emit. The requester reads an answer with `parseExecutionStateAnswer`, which differs in
+one case only: a `bundle_ready` answer whose `bundle` passed every bundle rule (presence, shape, canonical
+base64, at most 256 KiB, length and sha256 equal to the bytes) and whose `statement` is absent, or present and
+not a statement by shape, is read as **the bundle without a statement**, with `statementDefect`
+(`ExecutionStatementDefect`) `statement_missing` or `statement_malformed`; nothing of a malformed statement is
+returned and an absent one is never returned as present. Every other rule still refuses the whole answer — the
+envelope's exact keys, the state, the hand-over digest, every bundle rule, the failure rules, and the statement
+rule of every answer that carries no bundle. **Exception, accepted in review:** the rules on the document as a
+whole refuse the answer even when the defect lies inside the statement — the raw reader's size limit and its
+refusal of a key twice at any depth (`parseWorkerExecutionJson`), and the JSON bounds (nesting depth; a
+forbidden key `__proto__`, `constructor`, `prototype`). They are read before any member is; verification is
+independent of the statement once a bounded, unambiguous answer has yielded an accepted bundle — not before.
+
 **Response size.** Both `execute_call` and `execution_state` may carry the bundle (≤ 256 KiB raw, ≈ 350 KiB as
 base64). For **these two tools only**, the worker's response limit and the requester's client parser limit are
 `MAX_WORKER_EXECUTION_RESPONSE_BYTES` = 512 KiB; every other tool, and every request, keeps
 `MAX_WORKER_PAYLOAD_BYTES` (256 KiB, `packages/protocol/src/witness.ts:45`).
+**Amended 2026-12-06 (coordinator decision, accepted in review): what each 512 KiB bounds.** On the worker the
+limit bounds the **tool text** (the JSON of the answer; over it, the tool answers the error `response_too_large`,
+`agents/worker-service/src/mcp.ts`). On the requester it bounds the **HTTP body** of the two tools' answers — a
+second worker client whose pinned fetch has `maxBytes` = 512 KiB carries `execute_call` and `execution_state`
+only (`reserve_execution` and every other tool keep the 256 KiB client) — and the bounded reader then bounds the
+tool text to 512 KiB as well; since the body carries the MCP framing around the text, the effective tool text on
+the requester side is a little smaller than 512 KiB. The largest bundle answer (a 256 KiB bundle with its
+statement) fits: WR3 records 350,370 bytes, and its adapter test asserts between 350,000 and 352,000 through the
+real MCP client and the pinned fetch. That it also passes the reverse proxy of the deployment is for WE2 to show
+(WET-16); it has not been shown yet.
 
 **`responseSha256`** is the sha256 of the **exact response body bytes**, with no sanitising: on R the bytes of
 `response.bin` as `payer-decrypt` wrote them; on W the payload bytes of its own session output, decoded but
@@ -1142,6 +1180,18 @@ must decode canonically, be ≤ 256 KiB and hash to `bundle.sha256`. R stores it
 statement in `execution.json`. A lost answer is only ever followed by another `execution_state` or the identical
 `execute_call` — never a new grant, a new purchase or an attach by R.
 
+**Amended 2026-12-06 (coordinator decision, accepted in review): the bundle does not wait for the statement.**
+R reads each answer with `parseExecutionStateAnswer` (3.5). A bundle that passes the checks above is collected
+when its statement is missing, is not a statement, or fails R's checks. `execution.json` then holds **either**
+`statement` (the statement verified against R's own values and the pinned key) **or** `statementRejected` (the
+fixed code of why none is kept: `statement_missing`, `statement_malformed`, `statement_other_call`,
+`statement_acceptance`, `statement_digest`, `statement_signer`, `statement_signature`, `statement_unchecked`).
+The two are alternatives, settled together by the answer whose bundle R stores: until a bundle is stored, every
+`bundle_ready` answer carrying a bundle replaces both with what that answer itself gives (an earlier valid
+statement does not survive a later answer without one); once the bundle is on disk, no answer adds, replaces or
+removes either. An answer refused as a whole (3.5) yields no bundle: R keeps polling, and if no accepted bundle
+arrives by `returnBundleBy` the call ends without a bundle as below (`no_bundle`).
+
 **What R concludes about the claim comes from the witness, not from W.** Whenever the call ends without a
 bundle, R reads the grant view (authenticated) before it records the reason: `claimed` by the grantee path →
 `session_interrupted` or `no_bundle` (a claim was consumed); `registered` or `lapsed` → `no_session` (none was);
@@ -1174,15 +1224,59 @@ is `false` with the reason (`grant_view_unavailable`, `claim_path_payer`, `claim
 `claim_grant_digest`, `attached_by_other`, `not_attached`, `statement_missing`, `statement_signer`,
 `statement_digest`, …); it never changes `verified`. A call that is not verified is never attributed.
 
+**Amended 2026-12-06 (coordinator decision, accepted in review): stricter than the table above, and recomputed.**
+Every verdict of this mode carries `attribution` (not verified: all false, reason `not_verified`). For a
+verified call, two more conditions are required: **the payer's signature on the grant** — it must recover, over
+the saved 7.5 text, the address the hire's acceptance names as requester (else (a) fails, `grant_signature`);
+and **a v2 acceptance for this call's witness origin, signed by the pinned address** — the hire record's
+acceptance judged valid, a canonical v2 text naming this origin, its signature recovering the pinned address
+(else (c) fails with `acceptance_missing`, `acceptance_not_valid`, `acceptance_not_v2`,
+`acceptance_witness_origin`, `acceptance_signer`, or in the audit `acceptance_text_differs`). The reasons for
+(c) include the codes of R's record (8.1): `statement_missing`, `statement_malformed`, `statement_other_call`,
+`statement_acceptance`, `statement_digest`, `statement_signer`, `statement_signature`, `statement_unchecked`.
+The attribution is computed from the saved files (`workerAttributionOf`, `agents/requester/src/verify.ts`), and
+**recomputed from them** whenever a saved verdict is read (a saved member the files do not bear out makes the
+saved verdict invalid) and in the audit (a difference is reported).
+
 ### 8.4 Where the two results appear [WR-7, WD-3]
 
 | Place | Content |
 |---|---|
 | `verdict.json` | `verified` as today; a new optional member `attribution` (absent in the other modes); `nonClaims` = this mode's list (11.2) |
 | Ledger `call_verdict` | `verified`, and `attributed` |
-| `execution.json` | reservation, grant, registration, hand-over, W's states, the statement, the grant view's summary |
-| Task verdict and report | Per call: "verified; worker attributed" or "verified; **worker not attributed** (missing: …)" or "not verified (…)"; the report prints no sentence about who ran a call that is not attributed |
+| `execution.json` | reservation, grant, registration, hand-over, W's states, the statement — or, *amended 2026-12-06 (coordinator decision, accepted in review)*, `statementRejected` in its place (8.1) — the grant view's summary |
+| Task verdict and report (placement amended 2026-12-06, below) | Per call: "verified; worker attributed" or "verified; **worker not attributed** (missing: …)" or "not verified (…)"; the report prints no sentence about who ran a call that is not attributed |
 | Audit | Recomputes both predicates from the saved files, without the network, and **revalidates rather than trusts** them: rebuilds the 7.5 text from `call.json` and checks its digest and the payer's signature; rebuilds the acceptance digest and the 7.7 text and checks W's signature against the pinned address; checks the saved grant view's origin, payment id, path and session grant binding as in (b); hashes the exact saved bundle bytes against the Router status and the statement. A missing or inconsistent file fails the predicate it belongs to; a disagreement with the saved verdict is reported |
+
+**Amended 2026-12-06 (coordinator decision, accepted in review).**
+
+- **The mode of a call is recorded before anything else.** `call.json` gains `planned: { transport:
+  "worker-executor", witnessOrigin }` and the ledger's reservation line `planned: "worker-executor"` — for this
+  mode only; records and lines of the three other kinds are unchanged. The mode of a call is read with
+  `callKindOf(call)` and its witness origin with `callWitnessOriginOf(call)`, never from `call.execution?.transport`
+  (absent until the execution is requested). A reservation line that disagrees with the record, or a record that
+  disagrees with its own execution request, gives `call_record_inconsistent` in verification and a finding in the
+  audit.
+- **When an ending may be recorded (every kind).** A not-verified ending is recorded only for a call with its
+  reservation line **and** a purchase-outcome line (`call_purchase`); otherwise `call_not_reserved` or
+  `call_still_being_planned`, and nothing is written. Every planner path after the reservation ends with a
+  purchase-outcome line, and a resume adds it for an interrupted call; so no new inbound signature or purchase
+  request follows a recorded ending (a request already sent may still settle remotely after an unknown outcome).
+  The planner takes no decision lock; recorders take the call's decision lock (`tryDecisionLock`).
+- **Verification reads the call under the decision lock** (every kind): whatever another process recorded meanwhile
+  is what it judges. A worker-executor call whose execution has not been requested yet answers
+  `execution_not_requested`: **not an ending** — nothing is recorded, and it may be asked again.
+- **Task verdict and report (replaces the row above for the placement):** the attribution sits on the **call
+  rows** of the task verdict. A row, or a report line, says "worker attributed" only when the saved verdict's
+  member says so, its three flags are exactly `true`, and a ledger verdict line of the call says `attributed:
+  true`. Otherwise the two say what is missing differently. **The task-verdict row**
+  (`agents/requester/src/task-verdict.ts`, `callAttributionOf`) names each flag the saved member does not state as
+  `true`; only when all three are stated `true` and attribution still cannot be established (the member's own
+  `attributed` is not `true`, or the ledger line does not say `attributed: true`) does it name all three. **The
+  report** (`agents/requester/src/report.ts`) first reconciles the saved verdict with the ledger: a verdict whose
+  `verified` the ledger does not bear out is shown as not verified (`verdict_not_in_ledger`); an `attributed` that
+  differs from the ledger's discards the whole member (every flag false, `attribution_not_in_ledger`), so the line
+  names all three; otherwise the line names the flags not stated `true`. A row not verified is never attributed.
 
 ## 9. Requester transport and hire changes
 
@@ -1237,10 +1331,41 @@ export interface PlanCallOptions { /* unchanged members */ readonly workerSeq?: 
   - `collect` → 8.1.
 - `hire.ts`: the v2 acceptance (required, verified before any quote); the port handed to the transport;
   `workerSeq: entry.seq` in the `planCall` options (`:662`); the seq loop otherwise unchanged; `supply_result` v2
-  (outcome and `responseSha256`); the v2 answer check; the worker section of the task verdict gains the per-call
-  attribution. **Mandate, policy, quote check, ledger reservation, per-call and task budgets, the charged-calls
+  (outcome and `responseSha256`); the v2 answer check; the per-call attribution on the call rows of the task verdict
+  (*amended 2026-12-06 (coordinator decision, accepted in review)*: formerly "the worker section of the task
+  verdict"; 8.4). **Mandate, policy, quote check, ledger reservation, per-call and task budgets, the charged-calls
   rule and the non-refund rule are the existing code paths, untouched** [WR-1, WT-7]: the transport is entered
   only after them and cannot change an amount, a recipient or a target.
+  **Amended 2026-12-06 (coordinator decision, accepted in review): the hire flow as built.**
+  - *The mode of a hire* is fixed at creation: a hire is in this mode exactly when `HireDeps.workerExecutor` is
+    given (`hire-input.json` then has `executor`, and `task` is the v2 body as sent). Its transport is built once
+    per run, after the hire record is written or loaded, by `HireDeps.transportForHire`, and is the transport of
+    every `planCall`, `resumeCall` and `verifyCall` of the hire.
+  - *A mode mismatch is refused with `mode_unavailable`, never run another way*, with nothing marked ended: a home
+    recorded in this mode run without the mode's dependencies; a home of another mode, or whose mode record is
+    unreadable, run with them; a missing factory, a missing 512 KiB client (`HireDeps.workerLarge`) or a client
+    without raw tool text (`WorkerClient.callRaw`); no witness origin or no well-formed pin; a transport of the
+    wrong kind or origin. Where a per-home selector exists (`EnsSeamDeps.workerExecutorFor(home)`), the mode
+    members given globally are removed before its answer applies.
+  - *Acceptance before any spending:* R rebuilds the v2 acceptance text for each published pin and requires the
+    signature to recover the pinned address before any quote, signature, purchase, reservation or registration.
+    An `accept_task` that throws (an old worker's schema error, an unreachable worker) leaves no valid acceptance:
+    the hire ends `mode_unavailable` (a new member of `HireEnd`), final. On every later run the saved acceptance
+    is rechecked — its text against R's own inputs, the origin, the current pins **and its signature** — before
+    any new call; a new call under an acceptance that no longer stands is not planned (its seq is answered
+    refused, `failed:mode_unavailable`); calls already reserved still resume.
+  - *An ending is claimed only once it is durable* (every mode): when the recording of an ending does not record
+    (a busy decision lock, a call not yet reserved or still being planned, an inconsistent or broken record),
+    nothing is supplied, the seq stays where it is, the hire is not ended, and the run stops, resumable, with
+    `call_ending_not_recorded:<reason>`. `execution_not_requested` likewise stops the run without recording
+    anything.
+  - *An existing decision is taken over only through the validated reader* (`#savedDecision`): the ledger first;
+    a verified decision, and any decision of the two executor modes with deadlines, is asked of `verifyCall`; the
+    supplied digest is the validated verdict's, and `response.bin` must hash to it. A failure stops the run,
+    resumable, with `call_decision_not_usable:<reason>`. Consequence: a stale decision lock left by a killed
+    process keeps the hire pending, with the reason returned, until the crash-recovery tasks land.
+  - *The quote binding on the timed purchase path* (section 2, amended): a worker-executor purchase uses a quote
+    from the same `RouterPort` instance.
 - `plan-call.ts` also selects the disclosure lines of 11.1 for this kind.
 - W's brain (`agents/worker/src/agent.ts`, `brains.ts`): unchanged; the `CallPort` implementation of the worker
   service resolves `callApi` at step 12 with W's own response text when the supplied outcome is `verified` and
@@ -1282,8 +1407,13 @@ on). "R concludes": the recorded outcome.
 | 7 | W's cleanup cannot confirm its processes are gone | `cleanup: "unconfirmed"`; executor off; nothing deleted; reported | — | later reservations refused `executor_off` |
 | 8 | a duplicate `execute_call` arrives after the call ended, after `supply_result`, after the task completed or after W restarted | the retained state is returned; nothing launched | — | — |
 | 7–8 | W withholds the bundle | session recorded at S, no bundle | paid | not verified `no_bundle`; grant view shows a session ran |
-| 8 | W returns a wrong, modified or foreign bundle | — | paid | not verified (`router_bundle_unbound` / `decrypt_failed`) |
-| 8 | bundle valid, statement missing / invalid | — | paid | **verified; not attributed** (statement) |
+| 8 | W returns a wrong, modified or foreign bundle | — | paid | not verified (`router_bundle_unbound` / `decrypt_failed`) — *amended 2026-12-06 (coordinator decision, accepted in review):* for a bundle that passes the answer's checks; a bundle refused at the answer level (its digest, size, length or base64, or the answer as a whole, 3.5) is never stored: R polls until `returnBundleBy` and the call ends not verified, `no_bundle` (with the grant view's reason, 8.1) |
+| 8 | bundle valid, statement missing (*amended 2026-12-06 (coordinator decision, accepted in review)*: formerly "missing / invalid"; an invalid statement has the rows below) | — | paid | **verified; not attributed** (statement) — *amended 2026-12-06:* now so in code; the record keeps `statement_missing` (the answer has no statement member) |
+| 8 | *amended 2026-12-06 (coordinator decision, accepted in review):* bundle valid, the statement member not a statement by shape (`null`, a string, another shape, a text over the limit or without the 7.7 first line, a signer not EIP-55, a malformed signature) | — | paid | **verified; not attributed** (`statement_malformed`) |
+| 8 | *amended 2026-12-06:* bundle valid, a statement by shape signed by W for another call — another seq, payment or grant, or `outcome: failed` | — | paid | **verified; not attributed** (`statement_other_call`) |
+| 8 | *amended 2026-12-06:* bundle valid, the statement names another bundle, or another acceptance | — | paid | **verified; not attributed** (`statement_digest`, `statement_acceptance`) |
+| 8 | *amended 2026-12-06:* bundle valid, the right text signed by another key (naming itself, or naming W) | — | paid | **verified; not attributed** (`statement_signer`, `statement_signature`) |
+| 8 | *amended 2026-12-06:* bundle valid, the answer breaks a whole-document rule — over 512 KiB, a key twice, too deep, a forbidden key — even inside the statement | no bundle taken from that answer | paid | as a bundle refused at the answer level: not verified, `no_bundle` if no accepted bundle arrives by `returnBundleBy` |
 | 9 | grant view unreadable, or names another key | — | paid | **verified; not attributed** (session record) |
 | 10 | Router does not attest (WX-1 would show this generally) | — | paid | not verified |
 | 10–11 | R crashes after collecting | bundle on disk | paid | resumes at verify |
@@ -1376,6 +1506,11 @@ For a call that is verified and not attributed the verdict text is "verified; wo
   `hire_worker` then reports `mode_unavailable` with the modes that are available, and **a new hire with an
   explicitly named other mode** (`mode: "requester-executor"` in the tool input, or the CLI flag) is the only way
   to proceed [WC-2]. No code path goes from a worker-executor home to an attach by R or to `POST /v1/executions`.
+  *Amended 2026-12-06 (coordinator decision, accepted in review):* the acceptance is checked before any spending
+  and its signature is rechecked on every later run before any new call; a mode mismatch (a home and the given
+  dependencies disagreeing, a missing 512 KiB client, a transport of the wrong kind or origin) is refused
+  `mode_unavailable` and never run another way; an ending is claimed only once durable, and an existing decision
+  is taken over only through the validated reader — section 9, "the hire flow as built".
 - **Old workers** [WC-3]: an old worker's MCP schema does not know the `executor` member of `accept_task`; whatever
   it returns (a schema error, or a v1 acceptance), R's check of the acceptance text fails → `mode_unavailable`.
   The old worker is then usable in the other modes unchanged. Tested against a worker built from `deac26f`.
@@ -1450,6 +1585,13 @@ extension while a child runs is unchanged; the delegated terms gain nothing. W1 
 (as today), never W2's order, grant or bundle — asserted on W1's received payloads. **Until S3 is built** [WN-4]:
 a root home in this mode answers a `hire` action with the refusal `hire_not_allowed` (existing code) before
 resolving anything.
+
+**Amended 2026-12-06 (coordinator decision, accepted in review): the refusal path.** Not the existing code: the
+delegated path's `checkHire` is unreachable here, because the v2 acceptance input has no `delegated` member. The
+refusal is an **explicit branch of the worker-executor hire** (`agents/requester/src/hire.ts`): a `hire` action
+is recorded at its seq and answered as a refused outcome (`hire_not_allowed`) in the v2 supply, before any name
+is resolved, any child home or tree created, the Router asked or the ledger written; the hire continues. A hire
+created with the delegated option in this mode is refused `hire_not_allowed` before anything is written or sent.
 
 ## 15. Experiments WX-1…WX-4
 
@@ -1736,7 +1878,7 @@ the committed payer wire format or to the specified `startGated` / `startForward
 
 | Part | Files |
 |---|---|
-| Protocol | new `packages/protocol/src/execution-grant.ts`; `packages/protocol/src/witness.ts` (the transport-kind union; acceptance / answer v2 builders next to v1) ; `packages/protocol/src/types.ts` ⚠ (non-claims, `BODY_PRIVACY_STATE`; after A2, CZ*); `packages/protocol/src/index.ts`; new `tests/execution-grant-protocol.test.ts` |
+| Protocol | new `packages/protocol/src/execution-grant.ts`; `packages/protocol/src/witness.ts` (the transport-kind union; acceptance / answer v2 builders next to v1) ; `packages/protocol/src/types.ts` ⚠ (non-claims, `BODY_PRIVACY_STATE`; after A2, CZ*); `packages/protocol/src/index.ts`; new `tests/execution-grant-protocol.test.ts`. *Amended 2026-12-06 (coordinator decision, accepted in review):* `types.ts` imports nothing from `execution-grant.ts` at run time (that import made a module-initialization cycle); `callNonClaims` / `taskNonClaims` take this mode's lines from the caller (`modeNonClaims`, `verdictNonClaims` in `agents/requester/src/verdict.ts`); the state, the three sentences and the witness line live in the leaf module `packages/protocol/src/body-privacy.ts` (no imports), which `types.ts` and `execution-grant.ts` both load; `execution-grant.ts` re-exports the state and its type and keeps `bodyPrivacySentence` (tasks 4A) |
 | Witness | new `witness/src/grant-front.ts`, `witness/src/grant-store.ts`; `witness/src/gateway.ts` ⚠, `witness/src/verifier-front.ts` ⚠ (shared pipe code), `witness/src/session-store.ts` ⚠ (two internal fields), `witness/src/http.ts` ⚠, `witness/src/main.ts` ⚠ (all after B1, B2); `live/deploy/witness.Caddyfile` ⚠, env example ⚠, `live/DEPLOY.md` ⚠ (after B4); new `tests/witness/grant-*.test.ts` |
 | Worker service | new `agents/worker-service/src/executor.ts`, `agents/worker-service/src/execution-store.ts`; `agents/worker-service/src/{service,mcp,config,main,store}.ts` (no requester-executor task owns these); `live/deploy/proof-of-call-worker*.env.example`; new `tests/worker-service/executor-*.test.ts` |
 | Requester | new `agents/requester/src/transport-worker-executor.ts`; `agents/requester/src/hire.ts` ⚠, `plan-call.ts` ⚠, `verify.ts` ⚠, `verdict.ts` ⚠, `audit.ts` ⚠, `task-verdict.ts` ⚠, `transport-local.ts` ⚠ (after C1, C2, CZ1, CZ3); `agents/requester/src/child-runner.ts` ⚠ (S3; after C3); new `tests/requester-remote/worker-executor-*.test.ts` |
@@ -1760,7 +1902,7 @@ the committed payer wire format or to the specified `startGated` / `startForward
 | 7 | The capability commitment names the binary's sha256 and the witness origin in the signed acceptance | WE-7; lets R refuse an unpinned binary before paying |
 | 8 | `BODY_PRIVACY_STATE` is a release constant chosen by recorded evidence | WM-7, WD-7: one switch for every text |
 | 9 | Restricted membership is the payer's; the grantee key has its own concurrency pool of 1 and its own rate and open-registration budgets, charged only after authentication (5.4) | WDD-9, WF-5 |
-| 10 | Until S3, a root in this mode refuses sub-hires with the existing `hire_not_allowed` | WN-4, no new code path |
+| 10 | Until S3, a root in this mode refuses sub-hires with the existing `hire_not_allowed` — *amended 2026-12-06 (coordinator decision, accepted in review):* the code `hire_not_allowed` is the existing one, the path is a new explicit branch of the worker-executor hire (14.2) | WN-4 |
 
 **Questions of revision 1, as decided by the coordinator after review 1.**
 
@@ -1794,6 +1936,29 @@ shows which). The provider's behaviour for a credential presented outside the se
 verified in the requirements and in the RE design.
 
 ## 18. Revisions 2 and 3: what changed, the requirement sentences affected, coverage
+
+### 18.8 Amendments of 2026-12-06, second set (coordinator decisions, accepted in review; built in WR2, the statement fix, the body-privacy leaf module and WR3)
+
+Each is marked in place "amended 2026-12-06 (coordinator decision, accepted in review)". Sources: the carry-overs
+"From WR2", "From the statement fix", "From WD1", "The last body-privacy release blocker closed" and "From WR3" in
+section 10 of the tasks document, checked against the code at the commit that holds them.
+
+| Place | Change |
+|---|---|
+| **2**, "Where the purchase timeout is passed" | The timed path keeps the quote binding: the port refuses a changed quote, another request id, and a quote it did not issue or no longer remembers (`quote_not_issued_by_client`) before anything is sent; a worker-executor purchase uses a quote from the same port instance |
+| **2**, "Where the purchase timeout is passed", line references | Refreshed to the code of 2026-12-06 (`router.ts:49`, `:194-213`, `:284-304`; `plan-call.ts:520`) |
+| **2**, "Check right after the purchase answer" | The stop is the terminal purchase outcome `not_finalized`; a resume never finalizes |
+| **3.5**, after the statement sentence | Two readers: the worker's strict `parseExecutionStateOutput`; the requester's `parseExecutionStateAnswer`, which reads a `bundle_ready` answer with an accepted bundle and an absent or malformed statement as the bundle without a statement (`ExecutionStatementDefect`); whole-document rules still refuse the answer |
+| **3.5**, "Response size" | 512 KiB bounds the tool text on the worker and the HTTP body (then the tool text) on the requester; the largest bundle answer fits; the reverse proxy is WE2's to show |
+| **8.1** | The bundle does not wait for the statement; the record holds the verified statement or the code of why none is kept, settled together by the answer whose bundle R stores, unchanged after the bundle is stored |
+| **8.3** | Attribution also requires the payer's signature on the grant and a v2 acceptance for this witness origin signed by the pinned address; the reasons including `statement_malformed`; recomputed from the files on every saved verdict and in the audit |
+| **8.4**, table and a new list | `planned` in `call.json` and on the reservation line, `callKindOf`; when an ending may be recorded; verification under the decision lock, `execution_not_requested` not an ending; attribution on the call rows of the task verdict, attributed only when the saved member, its three flags and the ledger agree, with the task row and the report naming the missing evidence differently; `statementRejected` in `execution.json` |
+| **9**, the `hire.ts` bullet | Attribution placement; the hire flow as built: the mode fixed at creation, `mode_unavailable` for a mismatch, acceptance before spending and rechecked with its signature on every run, an ending claimed only once durable, an existing decision taken only through the validated reader |
+| **10**, the rows of step 8 | A bundle refused at the answer level ends `no_bundle`; the row renamed "bundle valid, statement missing", now so in code; new rows for a malformed statement, a statement for another call, another bundle or acceptance, another signer, and a whole-document rule broken inside the statement |
+| **12**, "Per hire" | A pointer to section 9's hire flow |
+| **14.2** | Sub-hires are refused by an explicit branch of the worker-executor hire; `checkHire` is unreachable in this mode |
+| **16**, the Protocol row | `types.ts` imports nothing from `execution-grant.ts`; the caller passes the mode's non-claim lines; the body-privacy state lives in the leaf module `body-privacy.ts` |
+| **17**, decision 10 | The refusal code is the existing one, the path is new |
 
 ### 18.7 Amendments of 2026-12-06 (coordinator decisions, accepted in review; built in WK3)
 

@@ -309,7 +309,12 @@ export type WorkerExecutionState = "admitted" | "attached" | "session_done" | "p
 export interface ExecutionStateOk { /* design 3.5 */ }
 export type ExecutionStateOutput = ExecutionStateOk | WorkerRefusal;
 export function parseReserveExecutionOutput(v: unknown): Parsed<ReserveExecutionOutput>;
-export function parseExecutionStateOutput(v: unknown): Parsed<ExecutionStateOutput>;
+export function parseExecutionStateOutput(v: unknown): Parsed<ExecutionStateOutput>;   // the worker's contract, strict
+// amended 2026-12-06 (coordinator decision, accepted in review; the statement fix): the requester's reading, beside
+// the strict one. Only for `bundle_ready` with a bundle that passed every bundle rule: an absent or malformed
+// statement gives the bundle without a statement and `statementDefect`; every other rule refuses as above (design 3.5).
+export type ExecutionStatementDefect = "statement_missing" | "statement_malformed";
+export function parseExecutionStateAnswer(v: unknown): Parsed<ExecutionStateOutput> & { readonly statementDefect?: ExecutionStatementDefect };
 export function parseExecuteCallInput(v: unknown): Parsed<ExecuteCallInput>;
 export function handoverSha256(input: ExecuteCallInput): string;        // canonical JSON without taskSecret
 export const MAX_WORKER_EXECUTION_RESPONSE_BYTES: 524288;
@@ -360,8 +365,12 @@ export const WORKER_EXECUTOR_THRESHOLDS: { tRegisterMs: 32000; tHandoverMs: 2900
 /** Decodes ExecuteCallInput.finalOrderB64 and requires it to be ALREADY canonical ("exact"): the bytes W hashes, checks and writes. */
 export function handoverOrderOf(input: ExecuteCallInput): Parsed<{ readonly bytes: Buffer; readonly sha256: string; readonly order: FinalOrder }>;
 // texts
-export type BodyPrivacyState = "demonstrated" | "inconclusive" | "contrary";
-export const BODY_PRIVACY_STATE: BodyPrivacyState;                      // "inconclusive" until WB
+// amended 2026-12-06 (coordinator decision, accepted in review): the type, the state and the three sentences live in
+// the leaf module `packages/protocol/src/body-privacy.ts` (no imports; not exported by the barrel), loaded by both
+// this module and `types.ts`; this module re-exports the type and the state (the same binding) and keeps
+// `bodyPrivacySentence`, which throws `WitnessFormatError` (the leaf cannot import it without a cycle).
+export type BodyPrivacyState = "demonstrated" | "inconclusive" | "contrary";   // re-exported from body-privacy.ts
+export const BODY_PRIVACY_STATE: BodyPrivacyState;                      // "inconclusive" until WB; re-exported from body-privacy.ts
 export function bodyPrivacySentence(state?: BodyPrivacyState): string;
 export function workerExecutorDisclosures(state?: BodyPrivacyState): readonly string[];   // design 11.1, lines 3–7
 export function workerExecutorNonClaims(state?: BodyPrivacyState): readonly string[];     // design 11.2
@@ -601,6 +610,21 @@ export function computeAttribution(input: { verified: boolean; callDir: string; 
 export function noBundleReason(view: GrantView | undefined): "no_session" | "session_interrupted" | "no_bundle" | "claimed_by_other_path" | "attach_outcome_unknown";
 ```
 
+**Amended 2026-12-06 (coordinator decision, accepted in review): the optional members of the constructor's deps**
+(`WorkerExecutorTransportDeps`, `agents/requester/src/transport-worker-executor.ts`; a caller that passes none gets
+the design's behaviour):
+
+```ts
+  readonly acceptanceSha256?: string | (() => string | undefined);  // sha256 (acceptanceSha256V2) of THIS hire's verified v2 acceptance text,
+      // a value or a function read when a bundle arrives; W's statement is checked against it before anything of it is stored.
+      // Absent: the bundle is still collected, the record says `statement_unchecked`, and the call cannot be attributed
+  readonly sleep?: (ms: number) => Promise<void>;   // the pause between two polls of `execution_state`; default a real timer
+  readonly pollMs?: number;                         // collect's first poll interval, doubling up to maxPollMs; default 1,000 (design 8.1)
+  readonly maxPollMs?: number;                      // the largest poll interval; default 5,000
+  readonly lockWaitMs?: number;                     // how long `collect` waits for another process that owns this call right now
+                                                    // (the per-call lock); default 30,000; then `execution_unreachable` (`handover_busy`)
+```
+
 WR1 writes into `calls/<n>/execution.json` the members `reservation`, `grant`, `grantRegistration`, `handover`,
 `workerState`, `statement` and the file `calls/<n>/grant-view.json`, through its own reader and writer; WR2 makes
 `readExecution` accept them.
@@ -619,6 +643,27 @@ export interface Verdict { /* unchanged members */ readonly attribution?: { attr
 export function callNonClaims(transport: ExecutionTransportKind, payment?: …): readonly string[];   // fourth kind → workerExecutorNonClaims()
 // agents/requester/src/plan-call.ts
 export interface PlanCallOptions { /* unchanged members */ readonly workerSeq?: number }
+```
+
+**Amended 2026-12-06 (coordinator decision, accepted in review; a deviation from the block above, accepted in WR2's
+review):** `types.ts` imports nothing from `execution-grant.ts` at run time — that import made a
+module-initialization cycle that stopped real processes. Its one run-time import is the leaf module
+`body-privacy.ts` (WP1's block above), from which `WITNESS_NON_CLAIMS[1]` follows the state. The mode's lines are
+passed in by the caller:
+
+```ts
+// packages/protocol/src/types.ts
+export function callNonClaims(transport: ExecutionTransportKind, payment?: Pick<InboundRecord, "asset" | "recipientCheck">,
+  modeLines?: readonly string[]): readonly string[];
+  // worker-executor: modeLines required (throws without them); requester-executor: optional (without them the design's
+  // own list); local, witness: fixed lists, modeLines refused
+export function taskNonClaims(witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean;
+  readonly mode?: "witness-executor" | "requester-executor" | "worker-executor"; readonly inboundAsset?: InboundAsset;
+  readonly modeLines?: readonly string[] }): readonly string[];   // modeLines as in callNonClaims
+// agents/requester/src/verdict.ts — the callers that build the lines for the release's state
+export function modeNonClaims(kind: ExecutionTransportKind, state?: BodyPrivacyState): readonly string[] | undefined;   // undefined for local, witness
+export function verdictNonClaims(kind: ExecutionTransportKind, payment?: Pick<InboundRecord, "asset" | "recipientCheck">,
+  state?: BodyPrivacyState): readonly string[];
 ```
 
 **WR3** — the per-hire transport hand-off. **Single owner: WR3** (the factory, the MCP adapter, the hire and
@@ -657,6 +702,29 @@ with `pinnedFetch(pin, { ...fetchOptions, maxBytes: MAX_WORKER_EXECUTION_RESPONS
 (`PinnedFetchOptions.maxBytes` exists, `packages/identity/src/safe-fetch.ts:242`; no identity-package edit) and
 closes both. The dependency spreads of `hire-ens.ts:249-254` and `core.ts:916` already pass unknown `HireDeps`
 members through; where one does not, the pass-through line is WR3's in `hire-ens.ts` and WT1's in `core.ts`.
+
+**Amended 2026-12-06 (coordinator decision, accepted in review): WR3's additions, all optional:**
+
+```ts
+// agents/requester/src/hire.ts
+export interface WorkerClient { /* unchanged members */
+  callRaw?(tool: string, args: Readonly<Record<string, unknown>>): Promise<string> }   // the RAW tool text; the three execution tools only
+export interface HireDeps { /* as above */
+  readonly workerLarge?: WorkerClient }      // a second client to the same worker, 512 KiB; only execute_call and execution_state go through it
+export type HireEnd = /* unchanged members */ | "mode_unavailable";   // no valid v2 acceptance; decided before anything is quoted, signed or paid
+// agents/requester/src/hire-transport.ts
+export interface WorkerExecutorModeDeps { /* as above */ readonly sleep?: (ms: number) => Promise<void> }   // the pause between two polls
+export function workerExecutorHireDeps(deps: WorkerExecutorModeDeps): { readonly transportForHire: HireTransportFactory;
+  readonly workerExecutor: { readonly deliveryPins: readonly string[]; readonly witnessOrigin: string } };   // both members from one set of deps
+// agents/requester/src/hire-ens.ts
+export interface EnsSeamDeps { /* unchanged members */
+  readonly workerExecutorFor?: (home: string) => Pick<HireDeps, "transportForHire" | "workerExecutor"> | undefined }
+```
+
+With `workerExecutor` given, `transportForHire`, `workerLarge` and `callRaw` on both clients are required, and the
+hire refuses `mode_unavailable` without them (design 9, amended). `hire-ens.ts` opens `workerLarge` itself
+(`EnsHireDeps` omits it). When `workerExecutorFor` is given, the `transportForHire` and `workerExecutor` members
+given directly are removed before its answer for the home applies.
 
 **WT1** assembles `WorkerExecutorModeDeps` in `packages/toolkit/src/mcp.ts` (the witness access, `signText` and
 `payerAddress` it already builds for `WitnessTransport`, plus `DELIVERY_SHA256_PINS` from `pins.ts`) and, for a
@@ -1818,3 +1886,10 @@ exception for a run-root entry whose name cannot be recorded), listed in 18.7.
 - **Not shown by WR3:** real process kills; the real WK2 worker service or an old worker against this hire;
   Caddy; `already_decided` with a verified result arriving through a recording site (same reader as the tested
   path); a body-privacy state change; zUSDC; nested hires.
+
+### Design brought in line with the code on 2026-12-06 (reviews `specs/reviews/worker-executor-design-amend2-review{1,2}.md`)
+
+The amendments listed as "to amend" in "From WR2", "From the statement fix" and "From WR3" are made: design 2, 3.5,
+8.1, 8.3, 8.4, 9, 10, 12, 14.2, 16, 17 and section 4A of this document, each marked in place and listed in the
+design's 18.8. Nothing in them is new behaviour; each statement was checked against the code. Still to be shown,
+as the design now says: the largest bundle answer through the reverse proxy (WE2).
