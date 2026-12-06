@@ -9,8 +9,9 @@
  */
 import path from "node:path";
 
-import { NON_CLAIMS, WITNESS_CALL_NON_CLAIMS, WITNESS_NON_CLAIMS } from "../../../packages/protocol/src/index.js";
+import { attributionLine, NON_CLAIMS, WITNESS_CALL_NON_CLAIMS, WITNESS_NON_CLAIMS, type AttributionEvidence } from "../../../packages/protocol/src/index.js";
 import { readJson } from "../../../packages/runtime/src/fsutil.js";
+import { verdictNonClaims } from "./verdict.js";
 
 const BASE_SEPOLIA = "eip155:84532";
 const BASE_SEPOLIA_USDC = "0x036cbd53842c5426634e7929541ec2318f3dcf7e";
@@ -55,11 +56,60 @@ const count = (value: unknown): number | undefined => (typeof value === "number"
 /**
  * The list printed under "What a verdict does not say": this code's own constants, never text read from a file. The
  * witness list when any saved verdict carries the witness lines (a call executed through the witness), else the local
- * list.
+ * list. When a saved verdict is of worker-executor mode (it carries `attribution`, which only that mode's verdicts
+ * do): that mode's list, worded for the release's body-privacy state (`verdictNonClaims`).
  */
 export function reportNonClaims(verdicts: readonly unknown[]): readonly string[] {
+  if (verdicts.some((verdict) => isRecord(verdict) && isRecord(verdict["attribution"]))) return verdictNonClaims("worker-executor");
   const witness = verdicts.some((verdict) => isRecord(verdict) && Array.isArray(verdict["nonClaims"]) && verdict["nonClaims"].includes(WITNESS_NON_CLAIMS[0]));
   return witness ? WITNESS_CALL_NON_CLAIMS : NON_CLAIMS;
+}
+
+const ALL_EVIDENCE: readonly AttributionEvidence[] = ["grant", "session_record", "statement"];
+
+/**
+ * Worker-executor design 8.4, requirement WD-3: the one line a report prints about the two predicates of a call —
+ * "verified; worker attributed", "verified; worker not attributed (missing: …)" or "not verified (<reason>)". The
+ * words are the protocol's (`attributionLine`). Rules: a call that is not verified is never attributed; attributed
+ * only when `attributed` and each of the three pieces of evidence is exactly `true`; a verified call that is not
+ * attributed names the pieces not stated `true` (all three when the statement contradicts itself). Never throws.
+ */
+export function attributionLineOf(call: { readonly verified: boolean; readonly reason?: string | null; readonly attributed?: unknown; readonly grant?: unknown; readonly sessionRecord?: unknown; readonly statement?: unknown; readonly missing?: unknown }): string {
+  if (!call.verified) return `${attributionLine({ verified: false, attributed: false })} (${typeof call.reason === "string" && call.reason !== "" ? call.reason : "not_verified"})`;
+  // The missing pieces: as listed (a task verdict's row), else from the three flags (a call verdict's member).
+  const listed = Array.isArray(call.missing) ? ALL_EVIDENCE.filter((name) => (call.missing as readonly unknown[]).includes(name)) : undefined;
+  const flagged = ALL_EVIDENCE.filter((name) => (name === "grant" ? call.grant : name === "session_record" ? call.sessionRecord : call.statement) !== true);
+  const missing = listed ?? flagged;
+  if (call.attributed === true && missing.length === 0) return attributionLine({ verified: true, attributed: true });
+  return attributionLine({ verified: true, attributed: false, missing: missing.length === 0 ? ALL_EVIDENCE : missing });
+}
+
+/**
+ * The line for a saved call verdict (`verdict.json`), or `undefined` when the verdict has no `attribution` member —
+ * a call of another mode, about which nothing is printed here.
+ */
+export function verdictAttributionLine(verdict: unknown): string | undefined {
+  if (!isRecord(verdict) || !isRecord(verdict["attribution"])) return undefined;
+  const attribution = verdict["attribution"];
+  const verified = verdict["verified"] === true && verdict["unverifiedReason"] === null;
+  return attributionLineOf({ verified, reason: text(verdict["unverifiedReason"]) ?? null, attributed: attribution["attributed"], grant: attribution["grant"], sessionRecord: attribution["sessionRecord"], statement: attribution["statement"] });
+}
+
+/** Whether a line produced by `attributionLineOf` is the attributed one. */
+const isAttributedLine = (line: string): boolean => line === attributionLine({ verified: true, attributed: true });
+
+/**
+ * Printed with an ATTRIBUTED call only (requirement WD-3; design 11.1 line 7, 11.2): what the witness's record and
+ * the worker's statement say, in the words "authenticated" and "connected" — not that the connection was then used,
+ * and not who held the key. For a call that is not attributed no sentence about who ran it is printed at all.
+ */
+export const ATTRIBUTED_NOTE =
+  "The witness recorded that it authenticated a request signed by the worker's key under the requester's grant and connected it to the purchase's Verifier, and that key signed a statement naming this proof. The proof itself does not identify the worker, and the record does not show that the connection was then used or who held the key.";
+
+/** The attribution block of a call card or table cell: the line, and for an attributed call the note. Escaped. */
+export function attributionHtml(line: string | undefined): string {
+  if (line === undefined) return "";
+  return `<span class="attribution">Worker attribution: <code>${escapeHtml(line)}</code>${isAttributedLine(line) ? ` <span class="dim">${escapeHtml(ATTRIBUTED_NOTE)}</span>` : ""}</span>`;
 }
 
 /** Escapes text for HTML element content and double-quoted attributes. */
@@ -94,6 +144,37 @@ function eventsOf(value: unknown): ReportEvent[] {
   return out;
 }
 
+/**
+ * A saved call verdict of worker-executor mode (it carries `attribution`) as a report may show it: reconciled with the
+ * LEDGER first, because a verdict file alone is not the requester's record of a decision. Verdicts of every other
+ * mode are returned as they are (their rendering is unchanged). Rules, with the ledger lines read as data:
+ *  - the verdict must be this call's — its `callNumber` the one asked for and its `orderId` the reservation line's —
+ *    and a `call_verdict` line of that call and order must say the same `verified`; a verdict that says verified
+ *    without that is shown as NOT verified (`verdict_not_in_ledger`), and so never attributed;
+ *  - `attributed` must be said by both the saved member and such a line (`verified` and `attributed: true`); when
+ *    they disagree nothing of the member is relied on: not attributed, every piece of evidence missing.
+ */
+function reconciledWithLedger(saved: Record<string, unknown>, ledgerLines: readonly unknown[], callNumber: number | undefined): Record<string, unknown> {
+  const attribution = saved["attribution"];
+  if (!isRecord(attribution)) return saved;
+  const lines = ledgerLines.filter(isRecord);
+  const number = callNumber ?? count(saved["callNumber"]);
+  const reserved = lines.find((line) => line["type"] === "call_reserved" && line["callNumber"] === number);
+  const orderId = text(reserved?.["orderId"]);
+  const decided = lines.filter((line) => line["type"] === "call_verdict" && line["callNumber"] === number && orderId !== undefined && line["orderId"] === orderId);
+  const savedVerified = saved["verified"] === true && saved["unverifiedReason"] === null;
+  const own = number !== undefined && saved["callNumber"] === number && orderId !== undefined && saved["orderId"] === orderId;
+  const ledgerVerified = decided.some((line) => line["verified"] === true);
+  const none = { attributed: false, grant: false, sessionRecord: false, statement: false };
+  if (!own || decided.length === 0 || savedVerified !== ledgerVerified) {
+    // Not the ledger's decision. A verdict that is not verified stays as it says; a verified one is not shown as such.
+    return savedVerified || saved["verified"] === true ? { ...saved, verified: false, unverifiedReason: "verdict_not_in_ledger", attribution: { ...none, reason: "not_verified" } } : saved;
+  }
+  const ledgerAttributed = decided.some((line) => line["verified"] === true && line["attributed"] === true);
+  if ((attribution["attributed"] === true) !== ledgerAttributed) return { ...saved, attribution: { ...none, reason: "attribution_not_in_ledger" } };
+  return saved;
+}
+
 /** Input from an evidence file written by `demo/run-demo.sh` (`{ api, call1, call2, …, ledger }`). */
 export function reportInputFromEvidence(evidence: unknown): ReportInput | undefined {
   if (!isRecord(evidence) || !isRecord(evidence["ledger"])) return undefined;
@@ -101,7 +182,8 @@ export function reportInputFromEvidence(evidence: unknown): ReportInput | undefi
   const verdicts = Object.keys(evidence)
     .filter((key) => /^call[0-9]+$/.test(key) && isRecord(evidence[key]))
     .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)))
-    .map((key) => evidence[key]);
+    // A worker-executor verdict is shown only as the evidence file's own ledger events bear it out.
+    .map((key) => reconciledWithLedger(evidence[key] as Record<string, unknown>, Array.isArray(ledger["events"]) ? (ledger["events"] as readonly unknown[]) : [], undefined));
   const api = text(evidence["api"]);
   const taskId = text(ledger["taskId"]);
   const totalMax = text(ledger["totalMax"]);
@@ -139,7 +221,7 @@ export function reportInputFromHome(home: string, mandate: unknown, ledgerLines:
   for (const event of events) {
     if (event.type !== "call_reserved" || event.callNumber === undefined) continue;
     const saved = readJson(path.join(home, "calls", String(event.callNumber), "verdict.json"));
-    verdicts.push(isRecord(saved) ? saved : { callNumber: event.callNumber, pending: true });
+    verdicts.push(isRecord(saved) ? reconciledWithLedger(saved, ledgerLines, event.callNumber) : { callNumber: event.callNumber, pending: true });
   }
   return {
     ...(taskId === undefined ? {} : { taskId }),
@@ -321,12 +403,16 @@ function verdictCard(verdict: unknown): string {
   const lead = verified
     ? `<p>${e(VERIFIED_LEAD)}</p>`
     : `<p>${reasonText(text(record["unverifiedReason"]) ?? undefined)}</p><p>The payment to the Router was already made, so ${total === undefined ? "the reserved amount" : amount(total, isUsdc)} stays counted against the budget.</p>`;
+  // Worker-executor calls only (the verdict carries `attribution`): the one line about the two predicates. Nothing is
+  // added to the card of a call of another mode.
+  const attributionLineText = verdictAttributionLine(record);
+  const attribution = attributionLineText === undefined ? "" : `\n<p>${attributionHtml(attributionLineText)}</p>`;
 
   return `<section class="card ${verified ? "ok" : "bad"}">
 <p class="kicker">${title}</p>
 <p class="marks">${MARK_PAYMENT_RECORDED}${verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}</p>
 <h3>${headline}</h3>
-${lead}
+${lead}${attribution}
 <div class="cols">
 <div><h4>Checked by the Router's zkTLS Verifier</h4><table class="checks">${routerRows}</table></div>
 <div><h4>Checked by the requester itself</h4><table class="checks">${localRows}${checkRow("The worker's report points at the proven response", deliverable["referencesResponse"], "informational", evaluated)}</table></div>

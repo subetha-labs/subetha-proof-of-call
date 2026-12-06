@@ -3,8 +3,8 @@ import path from "node:path";
 
 import type { ClaimStatus, Mandate, TaskVerdict, TaskVerdictCall } from "../../../packages/protocol/src/index.js";
 import { isDelegatedVerdict, type TaskVerdictChild, type TaskVerdictDelegated } from "./child-verdict.js";
-import { tokenAt } from "./task-verdict.js";
-import { BRAND_BAR, escapeHtml, FEE_NOTE, formatUnits6, MARK_CALL_NOT_VERIFIED, MARK_CALL_VERIFIED, MARK_NOT_CHECKED, MARK_PAYMENT_RECORDED, MARK_REFUSED, partiesPanel, percent, STYLE, type ReportParties } from "./report.js";
+import { tokenAt, type TaskVerdictCallRow } from "./task-verdict.js";
+import { attributionHtml, attributionLineOf, BRAND_BAR, escapeHtml, FEE_NOTE, formatUnits6, MARK_CALL_NOT_VERIFIED, MARK_CALL_VERIFIED, MARK_NOT_CHECKED, MARK_PAYMENT_RECORDED, MARK_REFUSED, partiesPanel, percent, STYLE, type ReportParties } from "./report.js";
 
 /**
  * The page of an agent-mode task (specs/agent-mode.md, specs/demo-concept.md). The answer and its evidence come
@@ -192,6 +192,21 @@ const CHILD_STATUS: Readonly<Record<TaskVerdictChild["status"], string>> = {
   running: "Still running when this record was made",
 };
 
+/**
+ * Worker-executor design 8.4, requirement WD-3: the attribution of one call row of the task verdict, as the one line
+ * "verified; worker attributed" / "verified; worker not attributed (missing: …)" / "not verified (<reason>)" — and,
+ * for an attributed call only, the note of what the witness's record and the worker's statement say. Empty for a row
+ * without `attribution` (a call of another mode): those rows are printed exactly as before. The row is read as data.
+ */
+function rowAttribution(call: TaskVerdictCall): string {
+  const attribution: unknown = (call as TaskVerdictCallRow).attribution;
+  if (typeof attribution !== "object" || attribution === null || Array.isArray(attribution)) return "";
+  const member = attribution as { readonly attributed?: unknown; readonly missing?: unknown };
+  // A row states the missing pieces as a list; an attributed row has none. A row that is not verified never counts
+  // as attributed, whatever it says.
+  return `<br>${attributionHtml(attributionLineOf({ verified: call.verified === true, reason: call.unverifiedReason, attributed: member.attributed, missing: Array.isArray(member.missing) ? member.missing : [] }))}`;
+}
+
 const signatureMark = (valid: boolean, what: string): string =>
   valid ? `<span class="badge none">${what} SIGNATURE VALID · ATTRIBUTION ONLY</span>` : `<span class="badge fail">${what} SIGNATURE NOT VALID</span>`;
 
@@ -208,7 +223,7 @@ export function renderChildSection(delegated: TaskVerdictDelegated, money: (atom
       : `<table class="history"><tr><th>Call</th><th>API</th><th>Evidence</th><th>Paid</th><th>Requester → Router</th><th>Router's credential → API</th></tr>${calls
           .map(
             (call) =>
-              `<tr><td class="call">${e(call.callNumber)}</td><td><code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.responseBytes === undefined ? "" : `<br><span class="dim">proven response: ${e(call.responseBytes)} bytes${call.responseSha256 === undefined ? "" : `, sha256 ${e(call.responseSha256.slice(0, 16))}…`}</span>`}</td><td>${call.inboundTxRef === undefined ? "" : `${MARK_PAYMENT_RECORDED} `}${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}${call.verified ? "" : `<br><span class="dim">${reasonText(call.unverifiedReason)}</span>`}</td><td>${money(call.total)}</td><td>${txLink(call.inboundTxRef, isBase)}</td><td>${txLink(call.outboundTxRef, isBase)}</td></tr>`,
+              `<tr><td class="call">${e(call.callNumber)}</td><td><code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.responseBytes === undefined ? "" : `<br><span class="dim">proven response: ${e(call.responseBytes)} bytes${call.responseSha256 === undefined ? "" : `, sha256 ${e(call.responseSha256.slice(0, 16))}…`}</span>`}</td><td>${call.inboundTxRef === undefined ? "" : `${MARK_PAYMENT_RECORDED} `}${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}${call.verified ? "" : `<br><span class="dim">${reasonText(call.unverifiedReason)}</span>`}${rowAttribution(call)}</td><td>${money(call.total)}</td><td>${txLink(call.inboundTxRef, isBase)}</td><td>${txLink(call.outboundTxRef, isBase)}</td></tr>`,
           )
           .join("")}</table>`;
   const children = delegated.children
@@ -334,7 +349,7 @@ ${facts}
       : `<table class="history"><tr><th>Call</th><th>API</th><th>Evidence</th><th>Paid</th><th>Requester → Router</th><th>Router's credential → API</th></tr>${verdict.calls
           .map(
             (call) =>
-              `<tr><td class="call">${e(call.callNumber)}</td><td><code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.responseBytes === undefined ? "" : `<br><span class="dim">proven response: ${e(call.responseBytes)} bytes${call.responseSha256 === undefined ? "" : `, sha256 ${e(call.responseSha256.slice(0, 16))}…`}</span>`}</td><td>${call.inboundTxRef === undefined ? "" : `${MARK_PAYMENT_RECORDED} `}${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}${call.verified ? "" : `<br><span class="dim">${reasonText(call.unverifiedReason)}</span>`}</td><td>${money(call.total)}</td><td>${txLink(call.inboundTxRef, isBase)}</td><td>${txLink(call.outboundTxRef, isBase)}</td></tr>`,
+              `<tr><td class="call">${e(call.callNumber)}</td><td><code>GET https://${e(call.api.host)}${e(call.api.path)}</code>${call.responseBytes === undefined ? "" : `<br><span class="dim">proven response: ${e(call.responseBytes)} bytes${call.responseSha256 === undefined ? "" : `, sha256 ${e(call.responseSha256.slice(0, 16))}…`}</span>`}</td><td>${call.inboundTxRef === undefined ? "" : `${MARK_PAYMENT_RECORDED} `}${call.verified ? MARK_CALL_VERIFIED : MARK_CALL_NOT_VERIFIED}${call.verified ? "" : `<br><span class="dim">${reasonText(call.unverifiedReason)}</span>`}${rowAttribution(call)}</td><td>${money(call.total)}</td><td>${txLink(call.inboundTxRef, isBase)}</td><td>${txLink(call.outboundTxRef, isBase)}</td></tr>`,
           )
           .join("")}</table>`;
   const children = delegated === undefined ? "" : renderChildSection(delegated, money, isBase);

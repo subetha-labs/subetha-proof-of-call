@@ -1241,7 +1241,7 @@ available only after WZ2.
 | WS2 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WS2" below |
 | WK3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 2 | APPROVE | See "From WK3" below. Full suite on the integrated tree: 2336 passed, 1 skipped |
 | WR2 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 7 | APPROVE | See "From WR2" below. Order with CZ1 / CZ3: WR2 first (CZ not started). Full suite on the integrated tree: 2799 passed, 1 skipped. Ownership extended by the coordinator to `ledger.ts` (two optional members), `router.ts` (quote binding on the timed path) and eight lines of the C2 resume test |
-| WR3 | | | | | order with CZ2: |
+| WR3 | `task/requester-executor` (written in a separate worktree, copied in after approval) | (this commit) | 3 | APPROVE | See "From WR3" below. Order with CZ2: WR3 first (CZ not started). Full suite on the integrated tree: 3044 passed, 1 skipped. Ownership extended to one line of the C2 resume test |
 | WT1 | | | | | order with CZ1 / CZ3: |
 | WD1 | `task/requester-executor` (written by an Opus writer in a separate worktree, copied in after approval) | (this commit) | 4 | APPROVE | See "From WD1" below. Full suite on the integrated tree: 2962 passed, 1 skipped. Ownership extended to `live/src/guide.ts` (the llms.txt text) and one declaring line in two evidence files; the `WITNESS_NON_CLAIMS` blocker stays open as a follow-up |
 | WE1 | | | | | |
@@ -1770,3 +1770,51 @@ exception for a run-root entry whose name cannot be recorded), listed in 18.7.
   fixed at module load; a test documents it).
 - The review's one SHOULD (resolve the child on close, not exit) was applied by the coordinator at integration.
   Full suite on the integrated tree: 2980 passed, 1 skipped.
+
+### From WR3 (binding for WT1, WE1, WE2, CZ2, CR2; reviews `specs/reviews/worker-executor-wr3-review{1,2,3}.md`)
+
+- **The mode of a hire:** a hire is in this mode exactly when `HireDeps.workerExecutor` is given; fixed at
+  creation (`hire-input.json` gains `executor`; `task` is the v2 body as sent). A mismatch is refused, never run
+  another way: `{ ok: false, reason: "mode_unavailable" }` with nothing marked ended (a home recorded in this
+  mode without the mode's dependencies; a home of another mode, or unreadable, with them; a missing factory,
+  512 KiB client or raw tool text; no valid pin; a transport of the wrong kind or origin). When the per-home
+  selector `workerExecutorFor` exists, the globally given mode members are removed before its answer applies.
+- **Additions to section 4A (all optional):** `HireDeps.workerLarge`, `WorkerClient.callRaw`,
+  `WorkerExecutorModeDeps.sleep`, `EnsSeamDeps.workerExecutorFor(home)`; `HireEnd` gains `mode_unavailable`.
+- **Acceptance before spending:** R rebuilds the v2 acceptance text per pin and requires the signature to
+  recover the pinned address before any quote, signature, purchase, reservation or registration; a thrown
+  `accept_task` is `mode_unavailable` and final (an old worker's schema error arrives as a throw; an unreachable
+  worker ends the hire the same way). On every later run the saved acceptance is rechecked — text, origin,
+  current pins AND its signature — before any new call; already reserved calls still resume.
+- **Sub-hires (WN-4):** a hire with the delegated option is refused before anything is written; a `hire` action
+  is recorded as refused at its seq and supplied as a refused v2 outcome; the hire continues.
+- **An ending is claimed only once it is durable (all four modes):** when the recording of an ending does not
+  record (a busy decision lock, a call not yet reserved or still being planned, an inconsistent or broken
+  record), nothing is supplied, the seq stays where it is, the hire is not ended, and the run returns
+  `call_ending_not_recorded:(reason)`; a later run resumes. An existing decision is taken over only through one
+  reader, `#savedDecision`: ledger first; a verified decision, and any decision of the two executor modes with
+  deadlines, is asked of `verifyCall`; the supplied digest is the validated verdict's and `response.bin` must
+  hash to it; a failure returns `call_decision_not_usable:(reason)`. Before this change a missing or corrupted
+  saved verdict, or a recording that did not happen, let the seq end anyway. **Consequence:** a stale decision
+  lock left by a killed process now keeps the hire pending (the known lock limitation, visible in the returned
+  reason) until the crash-recovery tasks land; the worker closes the task by its own deadlines meanwhile.
+- **Attribution in reports:** on the call rows of the task verdict (design 9's placement wording to be
+  amended); a row or a report line says attributed only when the saved member says so, its three flags are
+  true and the ledger line agrees; a verdict not borne out by the ledger is shown as not verified.
+- **The adapter (`hire-transport.ts`):** `execute_call` and `execution_state` go through the 512 KiB client and
+  the port's readers; `reserve_execution` through the standard client; a fresh connection per reservation
+  exchange; both clients closed on the error paths (shown with server-side socket counters). The 512 KiB limit
+  bounds the HTTP body, so the effective tool text is a little smaller; the largest bundle answer (350,370
+  bytes) fits. WE2 must show it through real MCP and the proxy.
+- **Local-worker path:** a requester-executor task verdict now follows the body-privacy state (WR2's override in
+  `hire.ts` is gone).
+- **For WT1:** call `workerExecutorHireDeps(deps)` and pass the result per home; the requester must be the
+  payer's EIP-55 address; never combine the delegated option with this mode; `child-runner.ts` does not know
+  the mode yet (`ExecutionMode`, `readTaskMode`) — WT1 owns that.
+- **Open, small:** `reportNonClaims` prints the local list for requester-executor verdicts and is not
+  asset-aware (CZ2); for a local or witness verified decision a missing or oversized `response.bin` still falls
+  through to a not-verified supply with `response_missing` (pre-existing); the `supplying` state replays its
+  persisted payload without re-reading the verdict; design 14.2's refusal path wording.
+- **Not shown by WR3:** real process kills; the real WK2 worker service or an old worker against this hire;
+  Caddy; `already_decided` with a verified result arriving through a recording site (same reader as the tested
+  path); a body-privacy state change; zUSDC; nested hires.

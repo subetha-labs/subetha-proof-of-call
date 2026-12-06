@@ -8,6 +8,7 @@ import {
   type AgentAnswer,
   type AnswerClaim,
   type ApiTarget,
+  type AttributionEvidence,
   type ClaimStatus,
   type Mandate,
   type TaskVerdict,
@@ -15,7 +16,8 @@ import {
 } from "../../../packages/protocol/src/index.js";
 import { readBounded, readJson, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import { readLedger, summarize, type LedgerLine } from "./ledger.js";
-import { callDirOf, loadMandate } from "./plan-call.js";
+import { callDirOf, callKindOf, loadMandate, type CallRecord } from "./plan-call.js";
+import { modeNonClaims } from "./verdict.js";
 
 /**
  * The task verdict of agent mode (specs/agent-mode.md section 3). Everything here is decided from the requester's own
@@ -25,6 +27,17 @@ import { callDirOf, loadMandate } from "./plan-call.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Worker-executor calls only (worker-executor design 8.3, 8.4): the second predicate of a call, "worker attributed",
+ * as the task verdict states it. `attributed` is never true for a call that is not verified. `missing`: for a
+ * verified call that is not attributed, the pieces of evidence it lacks (at least one); absent otherwise. The report
+ * pages print it as the one line of requirement WD-3 (`attributionLineOf` in `report.ts`).
+ */
+export interface CallAttribution {
+  readonly attributed: boolean;
+  readonly missing?: readonly AttributionEvidence[];
 }
 
 /** One call as the requester recorded it, with the response it decrypted (present only for a verified call). */
@@ -39,6 +52,36 @@ export interface RecordedCall {
   readonly outboundTxRef?: string;
   readonly responseSha256?: string;
   readonly response?: Buffer;
+  /** Present exactly for a call of worker-executor mode; absent for every other call, whose rows are unchanged. */
+  readonly attribution?: CallAttribution;
+}
+
+/** A row of the task verdict's `calls`; a worker-executor call's row also carries its attribution. */
+export type TaskVerdictCallRow = TaskVerdictCall & { readonly attribution?: CallAttribution };
+
+const ALL_EVIDENCE: readonly AttributionEvidence[] = ["grant", "session_record", "statement"];
+
+/**
+ * The attribution of one worker-executor call for the task verdict, from what the requester saved about it: the
+ * call's own verdict (`attribution`, which verification computed from the saved evidence and revalidates whenever the
+ * verdict is read) and the ledger's verdict line. Rules:
+ *  - a call that is not verified HERE (the row's own `verified`, which also needs the decrypted response) is never
+ *    attributed, whatever a file says;
+ *  - attributed only when the saved member states each of the three pieces of evidence as exactly `true` AND a ledger
+ *    verdict line of this call says `attributed: true`;
+ *  - otherwise `missing` names the pieces not stated `true`; when the saved member states all three and the ledger
+ *    does not agree, nothing of the member is relied on and all three are named.
+ */
+function callAttributionOf(verified: boolean, saved: unknown, ledgerAttributed: boolean): CallAttribution {
+  if (!verified) return { attributed: false };
+  const member = isRecord(saved) ? saved : {};
+  const missing: AttributionEvidence[] = [];
+  if (member["grant"] !== true) missing.push("grant");
+  if (member["sessionRecord"] !== true) missing.push("session_record");
+  if (member["statement"] !== true) missing.push("statement");
+  // The saved predicate itself must say attributed: three flags without it are a member that contradicts itself.
+  if (missing.length === 0 && member["attributed"] === true && ledgerAttributed) return { attributed: true };
+  return { attributed: false, missing: missing.length === 0 ? ALL_EVIDENCE : missing };
 }
 
 const BEFORE_BLOCKS = /[A-Za-z0-9.+-]/;
@@ -271,7 +314,7 @@ export interface TaskVerdictInput {
    * signature line for an ENS worker, the common-operator line where one operator runs every party). Absent: the
    * local flow's list, unchanged.
    */
-  readonly witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean; /** The task's execution mode; absent: `witness-executor`. */ readonly mode?: "witness-executor" | "requester-executor" };
+  readonly witness?: { readonly ensWorker: boolean; readonly commonOperator?: boolean; /** The task's execution mode; absent: `witness-executor`. */ readonly mode?: "witness-executor" | "requester-executor" | "worker-executor" };
   /**
    * Delegated mode only (specs/delegated-d.md DH-11): the requester's own records of each child's calls, by child task
    * id. A claim with `childTaskId` is checked against that child's call exactly like an own call; without this map
@@ -281,7 +324,7 @@ export interface TaskVerdictInput {
 }
 
 /** The verdict row of one recorded call (no response bytes, only their count). */
-export function verdictCallOf(call: RecordedCall): TaskVerdictCall {
+export function verdictCallOf(call: RecordedCall): TaskVerdictCallRow {
   return {
     callNumber: call.callNumber,
     api: call.api,
@@ -293,7 +336,24 @@ export function verdictCallOf(call: RecordedCall): TaskVerdictCall {
     ...(call.outboundTxRef === undefined ? {} : { outboundTxRef: call.outboundTxRef }),
     ...(call.responseSha256 === undefined ? {} : { responseSha256: call.responseSha256 }),
     ...(call.response === undefined ? {} : { responseBytes: call.response.length }),
+    // Worker-executor calls only; a row that is not verified never says attributed, whatever it was given.
+    ...(call.attribution === undefined ? {} : { attribution: call.verified ? call.attribution : { attributed: false } }),
   };
+}
+
+/**
+ * The `nonClaims` of a task verdict (`taskNonClaims`), with the lines of the task's mode worded for the release's
+ * body-privacy state (worker-executor requirements WM-7, WD-7): for `requester-executor` and `worker-executor` the
+ * lines come from `modeNonClaims`, never from a list that states body privacy unconditionally. `witness-executor`
+ * (or no mode) and the local flow have fixed lists and are passed through as before.
+ */
+function taskNonClaimsFor(witness: TaskVerdictInput["witness"]): readonly string[] {
+  if (witness === undefined) return taskNonClaims();
+  if (witness.mode !== "requester-executor" && witness.mode !== "worker-executor") return taskNonClaims(witness);
+  const modeLines = modeNonClaims(witness.mode);
+  // `modeNonClaims` has lines for exactly these two kinds; without them nothing is written (never another mode's list).
+  if (modeLines === undefined) throw new TypeError("mode non-claims unavailable");
+  return taskNonClaims({ ...witness, modeLines });
 }
 
 /** Pure. */
@@ -323,18 +383,8 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
   const quotes = claims.length === 0 ? "none_submitted" : backedClaims === 0 ? "none_matched" : backedClaims === claims.length ? "all_matched" : "some_matched";
   const matched = claims.filter((claim) => claim.status === "backed").map((claim) => claim.quote.trim());
   const uncheckedSentences = answer === undefined ? [] : sentencesOf(answer.answer).filter((sentence) => !matched.some((quote) => occursAsToken(sentence, quote)));
-  const calls: TaskVerdictCall[] = input.calls.map((call) => ({
-    callNumber: call.callNumber,
-    api: call.api,
-    paymentId: call.paymentId,
-    total: call.total,
-    verified: call.verified,
-    unverifiedReason: call.unverifiedReason,
-    ...(call.inboundTxRef === undefined ? {} : { inboundTxRef: call.inboundTxRef }),
-    ...(call.outboundTxRef === undefined ? {} : { outboundTxRef: call.outboundTxRef }),
-    ...(call.responseSha256 === undefined ? {} : { responseSha256: call.responseSha256 }),
-    ...(call.response === undefined ? {} : { responseBytes: call.response.length }),
-  }));
+  // One row per recorded call; a worker-executor call's row also carries its attribution (design 8.4).
+  const calls: TaskVerdictCallRow[] = input.calls.map(verdictCallOf);
   const refusals = input.ledger
     .filter((line): line is Extract<LedgerLine, { type: "call_refused" }> => line.type === "call_refused")
     .map((line) => ({ ...(line.host === undefined ? {} : { host: line.host }), ...(line.path === undefined ? {} : { path: line.path }), reason: line.reason }));
@@ -349,7 +399,7 @@ export function decideTaskVerdict(input: TaskVerdictInput): TaskVerdict {
     uncheckedSentences,
     summary: { paidCalls: input.calls.length, verifiedCalls, claims: claims.length, backedClaims, consumed: summary.consumed.toString(), totalMax: input.mandate.totalMax, quotes, uncheckedSentences: uncheckedSentences.length },
     notChecked: TASK_NOT_CHECKED,
-    nonClaims: taskNonClaims(input.witness),
+    nonClaims: taskNonClaimsFor(input.witness),
   };
 }
 
@@ -372,6 +422,9 @@ export function recordedCalls(home: string, ledger: readonly LedgerLine[]): Reco
     const router = isRecord(decided?.["router"]) ? decided["router"] : undefined;
     const local = isRecord(decided?.["local"]) ? decided["local"] : undefined;
     const response = verified ? readBounded(path.join(dir, "response.bin"), MAX_RESPONSE_BYTES) : undefined;
+    // Worker-executor calls only (the mode from the call's own record, `callKindOf`): the second predicate.
+    const workerExecutor = isRecord(call) && callKindOf(call as unknown as Pick<CallRecord, "execution" | "planned">) === "worker-executor";
+    const attribution = workerExecutor ? callAttributionOf(verified && response !== undefined, decided?.["attribution"], ledgerVerdict.some((entry) => entry.verified === true && entry.attributed === true)) : undefined;
     out.push({
       callNumber: line.callNumber,
       api: target,
@@ -384,6 +437,7 @@ export function recordedCalls(home: string, ledger: readonly LedgerLine[]): Reco
       ...(typeof router?.["outboundTxRef"] === "string" ? { outboundTxRef: router["outboundTxRef"] } : {}),
       ...(typeof local?.["responseSha256"] === "string" ? { responseSha256: local["responseSha256"] } : {}),
       ...(response === undefined ? {} : { response }),
+      ...(attribution === undefined ? {} : { attribution }),
     });
   }
   return out;
@@ -413,6 +467,19 @@ export function usedRequesterExecutor(home: string, ledger: readonly LedgerLine[
   });
 }
 
+/**
+ * Whether any call this home reserved budget for is a worker-executor call, from the same records. The mode is read
+ * as `callKindOf` reads it: the execution request's kind, or — for a call that ended before one existed — the mode
+ * the call was planned in.
+ */
+export function usedWorkerExecutor(home: string, ledger: readonly LedgerLine[]): boolean {
+  return ledger.some((line) => {
+    if (line.type !== "call_reserved") return false;
+    const call = readJson(path.join(callDirOf(home, line.callNumber), "call.json"));
+    return isRecord(call) && callKindOf(call as unknown as Pick<CallRecord, "execution" | "planned">) === "worker-executor";
+  });
+}
+
 export type VerifyTaskResult = { readonly ok: true; readonly verdict: TaskVerdict; readonly file: string } | { readonly ok: false; readonly reason: string };
 
 /** Reads the home and the worker's answer, decides, and saves `task-verdict.json` in the home. Asks nobody. */
@@ -422,8 +489,16 @@ export function verifyTask(options: { readonly home: string; readonly handoffDir
   const ledger = readLedger(path.join(options.home, "ledger.jsonl"));
   const parsed = parseAgentAnswer(readJson(path.join(options.handoffDir, "answer.json"), 64 * 1024));
   // A local worker (serve-task) whose calls ran through the witness: the witness lines, without the ENS line. One
-  // whose calls this requester executed itself: the lines of that mode instead.
-  const witness = usedRequesterExecutor(options.home, ledger) ? { witness: { ensWorker: false, mode: "requester-executor" as const } } : usedWitness(options.home, ledger) ? { witness: { ensWorker: false } } : {};
+  // whose calls this requester executed itself, or whose calls a hired worker executed: the lines of that mode
+  // instead, worded for the release's body-privacy state (`decideTaskVerdict`). A home's calls carry one mode; the
+  // worker-executor lines are looked for first, so a home that holds such a call never gets another mode's list.
+  const witness = usedWorkerExecutor(options.home, ledger)
+    ? { witness: { ensWorker: false, mode: "worker-executor" as const } }
+    : usedRequesterExecutor(options.home, ledger)
+      ? { witness: { ensWorker: false, mode: "requester-executor" as const } }
+      : usedWitness(options.home, ledger)
+        ? { witness: { ensWorker: false } }
+        : {};
   const verdict = decideTaskVerdict({ mandate, ledger, calls: recordedCalls(options.home, ledger), ...(parsed.ok ? { answer: parsed.value } : {}), ...witness });
   const file = path.join(options.home, "task-verdict.json");
   writePrivateJson(file, verdict);

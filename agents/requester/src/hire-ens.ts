@@ -19,7 +19,7 @@ import { isIP } from "node:net";
 
 import { ensConfigFromEnv, normalizeEnsName, resolveWorker, viemEnsReader, type EnsSnapshot, type ResolveOutcome } from "../../../packages/identity/src/ens.js";
 import { isForbiddenAddress, pinEndpoint, type PinnedFetchOptions, type PinnedHost, type PinOptions } from "../../../packages/identity/src/safe-fetch.js";
-import { isAgentEndpoint, type Trust } from "../../../packages/protocol/src/index.js";
+import { isAgentEndpoint, MAX_WORKER_EXECUTION_RESPONSE_BYTES, type Trust } from "../../../packages/protocol/src/index.js";
 import type { ChildPorts } from "./child-runner.js";
 import { hireWorker, mcpWorkerClient, readHire, type EnsWorker, type HireApi, type HireDelegation, type HireDeps, type HireOptions, type HireResult, type WorkerClient } from "./hire.js";
 import type { RequesterTransport } from "./transport-local.js";
@@ -101,14 +101,28 @@ function recordedPin(worker: EnsWorker, connection: WorkerConnection): PinnedHos
  * A worker client that connects on first use, so the hire record (snapshot and pin) is on disk before the worker is
  * contacted. A failed connection makes every call throw, which ends the hire `worker_gone`.
  */
-function lazyWorkerClient(connect: () => Promise<WorkerClient & { close(): Promise<void> }>): WorkerClient & { close(): Promise<void> } {
+function lazyWorkerClient(connect: () => Promise<WorkerClient & { close(): Promise<void> }>, onConnected?: () => void): WorkerClient & { close(): Promise<void>; warm(): void } {
   let connecting: Promise<WorkerClient & { close(): Promise<void> }> | undefined;
-  const client = (): Promise<WorkerClient & { close(): Promise<void> }> => (connecting ??= connect());
+  const client = (): Promise<WorkerClient & { close(): Promise<void> }> =>
+    (connecting ??= connect().then((connected) => {
+      onConnected?.();
+      return connected;
+    }));
   return {
     acceptTask: async (input) => (await client()).acceptTask(input),
     nextAction: async (input) => (await client()).nextAction(input),
     supplyResult: async (input) => (await client()).supplyResult(input),
     getResult: async (input) => (await client()).getResult(input),
+    // Worker-executor mode: the raw text of an execution tool's result. A client that cannot give it fails the call.
+    callRaw: async (tool, args) => {
+      const connected = await client();
+      if (connected.callRaw === undefined) throw new Error("worker client has no raw tool call");
+      return connected.callRaw(tool, args);
+    },
+    // Starts connecting without waiting; a failure shows at the first call through this client.
+    warm: () => {
+      void client().catch(() => undefined);
+    },
     close: async () => {
       if (connecting === undefined) return;
       try {
@@ -120,7 +134,8 @@ function lazyWorkerClient(connect: () => Promise<WorkerClient & { close(): Promi
   };
 }
 
-export interface EnsHireDeps extends Omit<HireDeps, "worker"> {
+/** `worker` and `workerLarge` are not given: both clients are opened here, from the hire record's endpoint and pin. */
+export interface EnsHireDeps extends Omit<HireDeps, "worker" | "workerLarge"> {
   readonly resolve: EnsResolutionPort;
   readonly connection?: WorkerConnection;
 }
@@ -161,19 +176,32 @@ export async function hireEns(deps: EnsHireDeps, options: EnsHireOptions): Promi
   // The client connects on first use, which happens only inside the hire under its lock, after the hire record was
   // loaded or written: it reads the endpoint and the pin from THAT record, never from the snapshot selected above
   // (another run may have created the record in the meantime). Anything else makes every call throw (`worker_gone`).
-  const client = lazyWorkerClient(async () => {
+  const connect = async (fetchOptions: PinnedFetchOptions): Promise<WorkerClient & { close(): Promise<void> }> => {
     const record = readHire(options.home);
     if (record === undefined || record.worker.kind !== "ens" || record.worker.ensName !== worker.ensName) throw new Error("hire_record_worker_missing");
     const pin = recordedPin(record.worker, connection);
     if (pin === undefined) throw new Error("endpoint_address_forbidden");
-    return mcpWorkerClient(record.worker.endpoints.mcp, pin, connection.fetch ?? {});
-  });
+    return mcpWorkerClient(record.worker.endpoints.mcp, pin, fetchOptions);
+  };
+  // Worker-executor mode only (tasks 4A, WR3): a SECOND client to the same worker — the same recorded endpoint and
+  // the same recorded pin, never a fresh resolution — whose pinned fetch accepts a response of up to 512 KiB. The
+  // hire sends only `execute_call` and `execution_state` through it (their answer may carry a bundle); every other
+  // tool keeps the first client and its default 256 KiB. In every other mode no second client exists.
+  const large = deps.workerExecutor === undefined ? undefined : lazyWorkerClient(() => connect({ ...(connection.fetch ?? {}), maxBytes: MAX_WORKER_EXECUTION_RESPONSE_BYTES }));
+  // Once the first client is connected the second starts connecting, so that the hand-over of a paid call does not
+  // wait for a handshake.
+  const client = lazyWorkerClient(() => connect(connection.fetch ?? {}), large === undefined ? undefined : () => large.warm());
   const { resolve: _resolve, connection: _connection, ...hireDeps } = deps;
   const { name: _name, resolved: _resolved, ...hireOptions } = options;
   try {
-    return await hireWorker({ ...hireDeps, worker: client }, { ...hireOptions, worker });
+    return await hireWorker({ ...hireDeps, worker: client, ...(large === undefined ? {} : { workerLarge: large }) }, { ...hireOptions, worker });
   } finally {
-    await client.close();
+    // Both clients are closed when the hire ends, on every path.
+    try {
+      await client.close();
+    } finally {
+      if (large !== undefined) await large.close();
+    }
   }
 }
 
@@ -213,6 +241,16 @@ export interface EnsSeamDeps extends Omit<EnsHireDeps, "transport"> {
   /** R's payer address (EIP-55), or `sponsored:<live origin>`. */
   readonly requester: string;
   readonly idleTimeoutMs?: number;
+  /**
+   * Worker-executor mode, chosen per task home (a task's mode is its home's): the two `HireDeps` members of this
+   * mode for a home in it (`workerExecutorHireDeps`), `undefined` for a home in another mode. When it answers for a
+   * home, that hire uses the per-hire transport for every call; what `transportFor` gives for that home is passed
+   * along (the member is required) and used for no call. Absent: the members given directly (`transportForHire`,
+   * `workerExecutor`) are passed through for every home, as any other dependency.
+   * The hire itself refuses (`mode_unavailable`) a home recorded in this mode that arrives without them, and a home
+   * recorded in another mode that arrives with them.
+   */
+  readonly workerExecutorFor?: (home: string) => Pick<HireDeps, "transportForHire" | "workerExecutor"> | undefined;
 }
 
 /** What `EnsHireSeam.run` needs of one task the core has created (mandate written, budget committed). */
@@ -246,14 +284,22 @@ export interface EnsHireSeam {
  * total cap, writes the mandate, registers the task and calls `run` in the background.
  */
 export function ensHireSeam(deps: EnsSeamDeps): EnsHireSeam {
-  const { transportFor, requester, idleTimeoutMs, resolve, connection, ...hireDeps } = deps;
+  const { transportFor, requester, idleTimeoutMs, resolve, connection, workerExecutorFor, ...hireDeps } = deps;
   return {
     resolve: (name) => resolveForHire(resolve, name, connection ?? {}),
-    run: (run) =>
-      hireEns(
-        { ...hireDeps, resolve, ...(connection === undefined ? {} : { connection }), transport: transportFor(run.home), ...(run.shouldStop === undefined ? {} : { shouldStop: run.shouldStop }), ...(run.beforeCall === undefined ? {} : { beforeCall: run.beforeCall }), ...(run.onAccepted === undefined ? {} : { onAccepted: run.onAccepted }) },
+    run: (run) => {
+      // Worker-executor mode per home: this mode's two members replace whatever was given for every home. The
+      // members `transportForHire` and `workerExecutor` given directly are in `hireDeps` and pass through as they are.
+      // With a selector, the selector alone decides: the members given for every home are dropped first, so a home it
+      // answers `undefined` for is run in its own mode and never in this one.
+      const { transportForHire: _globalFactory, workerExecutor: _globalMode, ...withoutMode } = hireDeps;
+      const base = workerExecutorFor === undefined ? hireDeps : withoutMode;
+      const mode = workerExecutorFor?.(run.home);
+      return hireEns(
+        { ...base, ...(mode ?? {}), resolve, ...(connection === undefined ? {} : { connection }), transport: transportFor(run.home), ...(run.shouldStop === undefined ? {} : { shouldStop: run.shouldStop }), ...(run.beforeCall === undefined ? {} : { beforeCall: run.beforeCall }), ...(run.onAccepted === undefined ? {} : { onAccepted: run.onAccepted }) },
         { home: run.home, handoffDir: run.handoffDir, trust: run.trust, requester, name: run.worker.ensName, resolved: run.worker, instruction: run.instruction, apis: run.apis, ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }), ...(run.delegation === undefined ? {} : { delegation: run.delegation }) },
-      ),
+      );
+    },
   };
 }
 

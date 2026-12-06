@@ -226,7 +226,7 @@ describe("a call in requester-executor mode", () => {
     // own call records, without the ENS line — and not the witness-executor lines.
     const task = verifyTask({ home: world.home, handoffDir: world.handoff });
     if (!task.ok) throw new Error(task.reason);
-    expect(task.verdict.nonClaims).toEqual([...TASK_NON_CLAIMS, ...REQUESTER_EXECUTOR_NON_CLAIMS]);
+    expect(task.verdict.nonClaims).toEqual([...TASK_NON_CLAIMS, ...modeNonClaims("requester-executor")!]);
     expect(task.verdict.nonClaims).not.toEqual([...TASK_NON_CLAIMS, ...WITNESS_NON_CLAIMS]);
 
     // Verifying or resuming again decides nothing again.
