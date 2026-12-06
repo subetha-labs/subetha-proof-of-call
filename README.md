@@ -59,7 +59,7 @@ testnets; nothing uses real money.
    `preview-worker.subetha-agents.eth`, pays the SubEtha Router 0.011 test zUSDC, hands the Router's signed payment to
    the worker, and the worker makes the call to the API under SubEtha's zkTLS Verifier and returns the proof. In
    about 35 seconds the page shows the verdict, the audit (proof verified by the binary, the call attributed to the
-   worker) and the transactions on Base Sepolia. Limits, shown on the page: one run at a time, 2 an hour and 4 a day
+   worker) and the transactions on Base Sepolia. Limits, shown on the page: one run at a time, 6 an hour and 12 a day
    per visitor, 8 an hour and 40 a day in total, 60 over the life of the preview. **If a limit stops you**, the
    page lists the recent runs with their outcomes. It is a preview on one separate host (set up on 2026-12-06 with the
    development launcher in `live/dev-local/`, with the witness containment check replaced by an always-passing check, not through the staged rollout of `live/DEPLOY.md`): SubEtha operates every
