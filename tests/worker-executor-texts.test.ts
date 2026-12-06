@@ -223,14 +223,17 @@ describe("the repository's files: regions in the release's state, nothing about 
   });
 
   it("no region sits on a stage line (the stage lines are task S's, not generated)", () => {
-    for (const file of ["README.md", "packages/toolkit/README.md", "docs/ARCHITECTURE.md"]) {
+    for (const file of ["README.md", "docs/STATUS.md", "packages/toolkit/README.md", "docs/ARCHITECTURE.md"]) {
       for (const line of read(file).split("\n").filter((entry) => entry.startsWith("**Stage, "))) expect(line).not.toContain("body-privacy");
     }
   });
 
   it("the mode is described in the README, the architecture document and the toolkit README, with WD-6's statements", () => {
-    for (const file of ["README.md", "docs/ARCHITECTURE.md", "packages/toolkit/README.md"]) expect(read(file)).toContain("worker-executor");
-    const readme = visible(read("README.md"));
+    for (const file of ["README.md", "docs/HOW-IT-WORKS.md", "docs/ARCHITECTURE.md", "packages/toolkit/README.md"]) expect(read(file)).toContain("worker-executor");
+    // The full description moved from README.md to docs/HOW-IT-WORKS.md (README restructured 2026-12-07); the README
+    // links it.
+    expect(read("README.md")).toContain("docs/HOW-IT-WORKS.md");
+    const readme = visible(read("docs/HOW-IT-WORKS.md"));
     expect(readme).toContain("The witness records which key attached each session");
     expect(readme).toContain("verified; worker not attributed");
     expect(readme).toContain("not deployed");
