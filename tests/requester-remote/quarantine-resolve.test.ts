@@ -48,7 +48,7 @@ import { newSupervisorToken, readBootId, type SupervisorIdentity } from "../../p
 import { acquire, holds, type HeldLock } from "../../packages/runtime/src/owner-lock.js";
 import { main, parseArgs, USAGE } from "../../packages/toolkit/src/cli.js";
 import { CONFIG_VERSION } from "../../packages/toolkit/src/config.js";
-import { quarantinedHomes, resolutionOutput, runQuarantineResolve } from "../../packages/toolkit/src/resolve.js";
+import { quarantinedHomes, resolutionOutput, runQuarantineResolve, takeoverLine } from "../../packages/toolkit/src/resolve.js";
 import { sessionRecorded } from "../fakes.js";
 import { mandateDoc } from "../helpers.js";
 import { startFrontDouble, type FrontDouble } from "./front-double.js";
@@ -1470,26 +1470,43 @@ describe("Q-3, Q-8 with a real session, a real proof and a real verdict", () => 
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("Q-9: every writer of a quarantine is excluded by a lock the command holds", () => {
-  it("each lock held by a live process: 3 and nothing changed; that process gone: the lock is taken over and the home resolved", async () => {
+  it("each lock held by a live process: 3, nothing changed and no takeover line; that process killed: the next run takes its lock over and says so once (kind and pid, no path); a free lock: no line; the home resolved", async () => {
     await paid(1);
     unconfirmed(1);
     runDir(1);
     writeMarker(1);
     const before = snapshot();
-    const locked = { exit: 3, lines: ["a lock is held: stop the requester first"] };
-    // The four locks of the lock module, each held by a separate live process.
-    for (const lock of [path.join(dataDir, "owner.lock"), path.join(home, "hire.lock"), path.join(home, "plan.lock"), path.join(dirOf(1), "verify.lock")]) {
+    const LOCKED_LINE = "a lock is held: stop the requester first";
+    // The four locks of the lock module, each held by a separate live process; each run also finds the lock of the
+    // holder killed after the previous run, takes it over and prints exactly one line for it (CR-12; 3.8 amended in
+    // the CR5 review), with the kind of the lock it asked for and the killed holder's pid.
+    const locks: [string, string][] = [
+      [path.join(dataDir, "owner.lock"), "the data directory lock"],
+      [path.join(home, "hire.lock"), "the hire lock"],
+      [path.join(home, "plan.lock"), "the planner lock"],
+      [path.join(dirOf(1), "verify.lock"), "the decision lock of call 1"],
+    ];
+    let previous: { kind: string; pid: number } | undefined;
+    for (const [lock, kind] of locks) {
       const holder = tsxChild(LOCK_HOLDER, [lock]);
       await holder.line("held");
-      expect(await run(), lock).toEqual(locked);
+      const ran = await run();
+      expect(ran, lock).toEqual({ exit: 3, lines: [...(previous === undefined ? [] : [takeoverLine(previous.kind, previous.pid)]), LOCKED_LINE] });
+      for (const line of ran.lines) expect(line, lock).not.toContain(dataDir);
       expect(snapshot(), lock).toEqual(before);
       await kill(holder.child);
+      previous = { kind, pid: holder.child.pid! };
     }
-    // The transport's own session lock, named by a live process.
+    const locked = { exit: 3, lines: [LOCKED_LINE] };
+    // The transport's own session lock, named by a live process. The killed decision-lock holder's lock is taken
+    // over first and reported once; the session lock (the C1 scheme) is not a lock of the lock module.
     const owner = sleeper();
     await waitFor(() => owner.pid !== undefined);
     const sessionLock = path.join(dirOf(1), SESSION_LOCK_FILE);
     writeFileSync(sessionLock, `${JSON.stringify({ version: "subetha-requester-lock-v1", pid: owner.pid, bootId: gone.bootId, processStartedAtMs: 1, token: newSupervisorToken() })}\n`);
+    expect(await run()).toEqual({ exit: 3, lines: [takeoverLine(previous!.kind, previous!.pid), LOCKED_LINE] });
+    expect(snapshot()).toEqual(before);
+    // Again: every lock of the module is free now — no takeover line.
     expect(await run()).toEqual(locked);
     expect(snapshot()).toEqual(before);
     // The same locks held by THIS process (a requester in the same process): also 3.
@@ -1504,6 +1521,44 @@ describe("Q-9: every writer of a quarantine is excluded by a lock the command ho
     // The command released everything it took.
     for (const lock of [path.join(dataDir, "owner.lock"), path.join(home, "hire.lock"), path.join(home, "plan.lock"), path.join(dirOf(1), "verify.lock")]) expect(readdirSync(lock), lock).toEqual(["free"]);
     expect(existsSync(sessionLock)).toBe(false);
+  }, 120_000);
+
+  it("a printer that fails on the takeover line leaves no lock of the command held — for the planner's lock and for a call's decision lock", async () => {
+    await paid(1);
+    unconfirmed(1);
+    runDir(1);
+    writeMarker(1);
+    const before = snapshot();
+    const locks = [path.join(dataDir, "owner.lock"), path.join(home, "hire.lock"), path.join(home, "plan.lock"), path.join(dirOf(1), "verify.lock")];
+    const sessionLock = path.join(dirOf(1), SESSION_LOCK_FILE);
+    const failing = (seen: string[]) => (line: string): void => {
+      seen.push(line);
+      if (line.startsWith("took over")) throw new Error("the printer failed");
+    };
+    for (const [lock, kind] of [
+      [path.join(home, "plan.lock"), "the planner lock"],
+      [path.join(dirOf(1), "verify.lock"), "the decision lock of call 1"],
+    ] as const) {
+      // A lock left by a separate process that was killed holding it.
+      const holder = tsxChild(LOCK_HOLDER, [lock]);
+      await holder.line("held");
+      await kill(holder.child);
+      const seen: string[] = [];
+      // The failure surfaces (thrown, or the command's exit 3), and nothing protected was changed.
+      const outcome = await runQuarantineResolve(dataDir, TASK, undefined, failing(seen), { transport: { now: world.now } }).then(
+        (exit) => ({ exit }),
+        (error: unknown) => ({ thrown: error instanceof Error ? error.message : String(error) }),
+      );
+      expect(seen[0], kind).toBe(takeoverLine(kind, holder.child.pid!));
+      expect(outcome, kind).toEqual(kind === "the planner lock" ? { thrown: "the printer failed" } : { exit: 3 });
+      expect(snapshot(), kind).toEqual(before);
+      // Every lock the command acquired — the one it took over included — is given back: free, held by nobody.
+      for (const each of locks) if (existsSync(each)) expect(readdirSync(each), `${kind}: ${each}`).toEqual(["free"]);
+      expect(readdirSync(lock), kind).toEqual(["free"]);
+      expect(existsSync(sessionLock), kind).toBe(false);
+    }
+    // A following run takes every lock without a takeover line and resolves the home.
+    expect(await run()).toEqual({ exit: 0, lines: [RESOLVED, "call 1: closed (failed:cleanup_resolved)"] });
   }, 120_000);
 
   it("the locks are tried in the specified order, held until the answer is printed, and all released", async () => {
@@ -1631,7 +1686,9 @@ describe("Q-9: every writer of a quarantine is excluded by a lock the command ho
     // The verifier is killed there (SIGKILL): its locks are taken over, and call 2 is the marker's call in an
     // earlier state. Its recorded group is still alive: nothing is changed, the marker stays.
     await kill(verifier.child);
-    expect(await run()).toEqual({ exit: 1, lines: [`unconfirmed — process group ${live.identity.pgid} could not be confirmed gone; ${NO_CHANGE}`] });
+    // The dead verifier's decision lock of call 2 is taken over and reported once (its session lock, the C1 scheme,
+    // is taken over silently).
+    expect(await run()).toEqual({ exit: 1, lines: [takeoverLine("the decision lock of call 2", verifier.child.pid!), `unconfirmed — process group ${live.identity.pgid} could not be confirmed gone; ${NO_CHANGE}`] });
     expect(snapshot()).toEqual(before);
     expect(existsSync(marker())).toBe(true);
     expect(runDirs(2)).toEqual([`executor-run-${kept}`]);

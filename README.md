@@ -32,8 +32,10 @@ Words used below:
   executor on the witness host (the only mode the public witness runs, and the mode of `/hire`).
   **requester-executor**: the requester's own machine, through a relay on the witness host to the Verifier (the
   Verifier "front"); built in this repository, not enabled on the public witness and not in a released toolkit
-  ([stages](#status-of-each-piece)). **worker-executor**: the hired worker's own host; being built in this
-  repository, not deployed and in no toolkit ([its section](#worker-executor-mode-being-built)).
+  ([stages](#status-of-each-piece)). **worker-executor**: the hired worker's own host; built in this repository
+  (with the toolkit option), two toolkit hires in one local session on testnets on 2026-12-06
+  ([record](docs/live-run-20261206.md)), not
+  deployed and in no released toolkit ([its section](#worker-executor-mode-being-built)).
 - **Continuity track**: ETHGlobal's track for projects that build on earlier, disclosed work.
 
 ## Three ways in
@@ -192,14 +194,20 @@ It does **not** prove:
   credential after the session was requested, the call is paid, not verified and not refunded. A machine whose
   stopped call left processes that could not be confirmed gone buys nothing further, runs no session of a purchase
   already paid and makes no proof until a person resolves it.
-- **zUSDC inbound** (paying the witness Router in test zUSDC instead of test USDC): not built. What its design will
-  have to say: each order gets its own receiving address prepared by the SubEtha v2 Coordinator, so the Router's
-  receipts do not collect at one public address; the payer address, the recipient address, the amount, the token, the
-  transaction and the time stay public on chain; the Coordinator sees the payment authorization and the order; the
-  Router knows the destination and the price; the requester cannot check the per-order recipient against a pinned
-  value and trusts the witness Router's quote for it, bounded by the mandate (USDC keeps its pinned recipient), so a
-  malicious or compromised Router could direct those payments elsewhere, up to the mandate's total. None of this
-  applies to any payment made so far: every one was in test USDC.
+- **zUSDC inbound** (paying the witness Router in test zUSDC instead of test USDC): the requester side is built in
+  this repository (`poc setup --inbound zusdc`, the zUSDC pin, the payment records) and offered only under restricted
+  acceptance; it is not offered on the public demonstration host. In one local session on 2026-12-06 three purchases
+  were paid in test zUSDC on testnets: one Router-only private purchase and two toolkit hires in worker-executor mode
+  ([record](docs/live-run-20261206.md)). Each order gets its own receiving address prepared by the SubEtha Coordinator, so
+  the Router's receipts do not collect at one public address; the payer address, the recipient address, the amount,
+  the token, the transaction and the time stay public on chain; the Coordinator sees the payment authorization and the
+  order; the Router knows the destination and the price. There is no pinned recipient: the requester compares the
+  per-order recipient with the witness Router's quote only, bounded by the mandate (USDC keeps its pinned recipient),
+  and the check of that recipient through the Coordinator is not built, so a malicious or compromised Router could
+  direct those payments elsewhere, up to the mandate's total. Before
+  that session every Proof of Call payment recorded in this repository was in test USDC. Earlier zUSDC payments
+  recorded here were separate Router handover checks on 2026-12-04, outside the Proof of Call flow
+  ([evidence/README.md](evidence/README.md)).
 - **Anything to someone who does not trust SubEtha**: SubEtha is the witness, and in proxy mode its provider-facing
   network path is trusted too. Not a portable or trustless proof.
 - **Who the worker is**: not a person or organization, not who owns the name, not who ran the TLS session, not that the
@@ -236,10 +244,14 @@ other modes, and accepts a call only after it has verified the proof and decrypt
 
 **Where it stands.** Built in this repository and passing automated tests (on test doubles and local processes): the
 protocol's formats and texts, the witness's grant registration and grantee sessions, the worker service's executor,
-and the requester's transport, verification, attribution and audit. Not done yet: the hire flow and the toolkit
-option for the mode, the integration tests, the body-privacy experiment (WX-4) and any deployment. No worker host runs
-it, the public witness does not run this code, and no toolkit, released or built from this repository, offers the
-mode. A witness running this code can switch the mode on only at `restricted` (for named payers); the public stage
+the requester's transport, verification, attribution and audit, the hire flow, the toolkit option
+(`poc setup --mode worker-executor --acknowledge-worker-executor [--acceptance]`) and the integration tests on
+doubles. Run for real in one local session on 2026-12-06: two toolkit hires on testnets, paid in test zUSDC, with
+every party on one Mac and the witness started by a development launcher, each with its call verified and the worker
+attributed
+([record](docs/live-run-20261206.md)). Not done yet: the local real-binary test (WE2), the timing on the real path
+(WX2b), the body-privacy experiment (WX-4), a run on Linux and any deployment. No worker host runs it, the public
+witness does not run this code, and no released toolkit offers the mode. A witness running this code can switch the mode on only at `restricted` (for named payers); the public stage
 (`WITNESS_WORKER_EXECUTOR=1`) is refused at start while the body-privacy state below is not "demonstrated".
 
 **Who sees what, as designed** ([requirements](specs/worker-executor-requirements.md), section 2):
@@ -275,8 +287,10 @@ the mode that a witness running this code publishes in `GET /v1/witness` (`discl
 "<!-- body-privacy:run-label-subetha -->SubEtha operated the worker in this run and therefore saw the response as the worker; the run shows the mechanism, not that SubEtha did not see the response.<!-- /body-privacy:run-label-subetha -->" A run with a worker that someone
 else operates names that operator. Each evidence file of this mode declares whether it records a run or an
 experiment; a run record states the body-privacy state at the time of the run and keeps that state's label, and every
-citation of the run carries the same label. Evidence files are not rewritten when the state changes. No run of this
-mode exists yet (the two experiment records, WX-1 and WX-2a, are not runs).
+citation of the run carries the same label. Evidence files are not rewritten when the state changes. No evidence record of a run of
+this mode exists yet (the two experiment records, WX-1 and WX-2a, are not runs). The local runs of 2026-12-06 are
+described in [docs/live-run-20261206.md](docs/live-run-20261206.md), not in an evidence record; SubEtha's
+operator also operated the worker in those runs, so the label above applies to them.
 
 ## Check it yourself
 
@@ -351,7 +365,7 @@ it from the public `zktls/` source.
 | Independent review | Every step reviewed by a second model; indexed in [specs/reviews/README.md](specs/reviews/README.md) |
 | Sub-workers (variant D: `poc serve`, nested hire, budget tree) | Run on Base Sepolia on 2026-12-04 (UTC): one real nested hire with the sub-worker's call verified; see [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md). Both workers ran deterministic programs in the recorded nested hires (row "Which worker program ran"). A real refusal and a real restart in the middle of a sub-worker hire are covered by tests only. A nested hire also ran on the public `/hire` service (through its API) on 2026-12-05 (UTC): [evidence/witness-hire-nested-20261205T0019Z.md](evidence/witness-hire-nested-20261205T0019Z.md) |
 | Toolkit on npm | `@subetha/proof-of-call` is on npm (first published 2026-12-05 as 0.1.0) with the prebuilt `delivery` packages for macOS arm64 and Linux arm64. Checked on macOS arm64 from the packed form: install, `poc fetch-srs` (real download), `poc setup`, one hire with its call verified, `poc audit` 0 disagreements. Checked on Linux arm64: install, and `poc setup` finding the packaged binary as the pinned build. Not run on Linux arm64: `poc fetch-srs` and a hire |
-| Worker-executor mode (the hired worker runs the session and the proof) | Being built in this repository: the protocol, the witness's grant path, the worker's executor and the requester's verification and audit pass automated tests; the hire flow, the toolkit option and the integration tests are not done. Not deployed; no worker host; in no toolkit. Only a restricted stage is possible while body privacy is not demonstrated ([section](#worker-executor-mode-being-built)) |
+| Worker-executor mode (the hired worker runs the session and the proof) | Built in this repository, with the hire flow, the toolkit option and integration tests on doubles; the local real-binary test (WE2) is not built. Run for real in one local session on testnets on 2026-12-06: two toolkit hires paid in test zUSDC with every party on one Mac, each call verified and the worker attributed ([record](docs/live-run-20261206.md)). Not deployed; no worker host; in no released toolkit. Only a restricted stage is possible while body privacy is not demonstrated ([section](#worker-executor-mode-being-built)) |
 | Not built | Delegated budgets held at the Router, worker-generated keys with a sealed envelope, ERC-7710 delegation, POST with a private body, a Router-signed portable receipt, paying the worker |
 
 Stages of the requester-executor increment ([specs/requester-executor-requirements.md](specs/requester-executor-requirements.md),
@@ -360,6 +374,15 @@ O-5), stated separately for the mode and for zUSDC inbound:
 **Stage, requester-executor mode:** implemented; automated tests passed; acceptance A-1 pending; not enabled on the public witness. No released toolkit has it: `@subetha/proof-of-call@0.1.2` on npm runs witness-executor mode only.
 
 **Stage, zUSDC inbound:** not built.
+
+The stage lines follow the execution record of the tasks document alone, where the second zUSDC code task (CZ2,
+texts by asset) is not yet recorded. What exists at this commit: the requester side of zUSDC inbound (asset choice
+`--inbound zusdc`, the zUSDC pin, the payment records; restricted acceptance only; no pinned recipient; the recipient
+check through the Coordinator not built), not offered on the public demonstration host. In one local session on
+2026-12-06 three purchases were paid in test zUSDC on testnets: one Router-only private purchase and two toolkit hires
+in worker-executor mode ([record](docs/live-run-20261206.md)). Before that session every Proof of Call payment
+recorded in this repository was in test USDC. Earlier zUSDC payments recorded here were separate Router handover
+checks on 2026-12-04, outside the Proof of Call flow.
 
 ## Repository layout
 

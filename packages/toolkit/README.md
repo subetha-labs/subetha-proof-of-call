@@ -19,10 +19,13 @@ in which your machine runs the session too, is built in this repository but not 
   the payment header SubEtha's Router issued, the status line and the receipt header, and the request with that header
   stays on the witness host. <!-- body-privacy:sentence -->Whether SubEtha's Verifier or front can obtain the response body has not been demonstrated.<!-- /body-privacy:sentence -->
   The worker you hire receives the response afterwards, and whoever operates it or the provider learns it.
-- **worker-executor mode (being built in this repository; in no toolkit yet):** the worker you hire would run the
-  TLS session and the proof on its own host and receive the payment credential of each call it runs. Neither the
-  released 0.1.2 nor this repository's toolkit source has an option for it; no worker host runs it. See the
-  repository README, section "Worker-executor mode (being built)".
+- **worker-executor mode (built from this repository; not in the released toolkit):** the worker you hire runs the
+  TLS session and the proof on its own host and receives the payment credential of each call it runs. This
+  repository's toolkit source has the option (`--mode worker-executor --acknowledge-worker-executor`, with
+  `--acceptance` while the witness restricts the mode); the released 0.1.2 does not, and no worker host runs it. In one
+  local session on 2026-12-06 it ran two toolkit hires on testnets, paid in test zUSDC, with every party on one
+  machine ([record](../../docs/live-run-20261206.md)). See the repository README, section "Worker-executor mode (being
+  built)".
 - **The requester keeps its own keys and its own record.** Your funding key stays in a file on your machine and is
   read only when a payment or an execution request is signed. The proof is verified and the response decrypted
   locally; the ledger, the verdicts and the evidence stay in your data directory.
@@ -53,7 +56,18 @@ package, whose setup and commands are those of the sections after this one.
 - A task keeps the mode it was created in; a call is never run in the other mode. If the witness stops offering the
   mode, new calls of such a task are refused before anything is quoted or signed; calls already paid are still
   recovered, verified and audited.
-- **zUSDC inbound is not built**: there is no `--inbound` option, and every payment is in test USDC.
+- **zUSDC inbound** (built in this source; the stage line above follows the execution record, where its text task
+  CZ2 is not yet recorded): `--inbound zusdc` at setup makes new tasks pay the witness Router in test zUSDC
+  instead of test USDC, only when the witness advertises it; setup never selects it on its own and never changes a
+  configuration's asset without `--inbound`; a task keeps the asset of its mandate. While the witness restricts it,
+  only with `--acceptance` and your payer on the witness's list. There is no pinned recipient: each order's
+  receiving address is prepared by the SubEtha Coordinator and compared with the witness Router's quote only,
+  bounded by the mandate; the check of that address through the Coordinator is not built. Not offered on the
+  public demonstration host. In one local session on 2026-12-06 three purchases were paid in test zUSDC on testnets:
+  one Router-only private purchase and two toolkit hires in worker-executor mode
+  ([record](../../docs/live-run-20261206.md)). Before that session every Proof of Call payment recorded in the
+  repository was in test USDC. Earlier zUSDC payments recorded there were separate Router handover checks on
+  2026-12-04, outside the Proof of Call flow.
 - **Cost and machine.** The proof runs on your machine: measured on an Apple-silicon Mac, about 4.2 s and 1.5 GiB of
   memory per call; the machine requirement is 2 GiB of free memory. Supported platforms: those with a pinned `delivery` binary
   (macOS arm64, Linux arm64).

@@ -120,11 +120,18 @@ The provider still sees SubEtha's address. A dropped session is never repeated: 
 verified, and nothing is refunded. `/hire` stays in witness-executor mode: there SubEtha is the requester and operates
 the demonstration workers, so the other mode would hide nothing.
 
-**Two inbound assets** (how R pays the witness Router, independent of the execution mode): **test USDC** (the only
-asset used so far; the Router's recipient is pinned at setup and every payment is checked against it) and **test
-zUSDC** (designed, not built: each order has its own receiving address prepared by the SubEtha v2 Coordinator; R
-cannot check that address against a pinned value and trusts the witness Router's quote for it, bounded by the
-mandate; the payer address, the recipient, the amount, the token, the transaction and the time stay public on chain).
+**Two inbound assets** (how R pays the witness Router, independent of the execution mode): **test USDC** (the Router's
+recipient is pinned at setup and every payment is checked against it) and **test zUSDC** (the requester side is built:
+`poc setup --inbound zusdc`, the zUSDC pin, the payment records; restricted acceptance only; each order has its own
+receiving address prepared by the SubEtha Coordinator; there is no pinned recipient, R compares that address with the
+witness Router's quote only, bounded by the mandate, and the check through the Coordinator is not built; the payer
+address, the recipient, the amount, the token, the transaction and the time stay public on chain). zUSDC is not
+offered on the public demonstration host. In one local session on 2026-12-06 three purchases were paid in test zUSDC
+on testnets: one Router-only private purchase and two toolkit hires in worker-executor mode
+([live-run-20261206.md](live-run-20261206.md)). Before that session every Proof of Call payment recorded in this
+repository was in test USDC. Earlier zUSDC payments recorded here were separate Router handover checks on
+2026-12-04, outside the Proof of Call flow. The stage line above follows the execution record, where the zUSDC text task CZ2 is not yet
+recorded.
 
 Requirements, design and tasks: [specs/requester-executor-requirements.md](../specs/requester-executor-requirements.md),
 [specs/requester-executor-design.md](../specs/requester-executor-design.md),
@@ -144,8 +151,11 @@ What exists (each part reviewed and passing automated tests on doubles and local
 protocol module (`packages/protocol/src/execution-grant.ts`); the witness's grant registration, grantee attach,
 stages and published limits; the worker service's execution store, tools and runner, with its start-up
 reconciliation (an entry it cannot settle waits for an operator command); the requester's
-transport, planning, verification, attribution and audit. Not done: the hire flow, the toolkit option, the
-integration tests, the body-privacy experiment WX-4, any deployment; no worker host exists. The witness switch is
+transport, planning, verification, attribution and audit; the hire flow; the toolkit option
+(`--mode worker-executor --acknowledge-worker-executor`); the integration tests on doubles. Run for real in
+one local session on 2026-12-06: two toolkit hires on testnets, paid in test zUSDC, every party on one Mac, the witness started by a development launcher
+([live-run-20261206.md](live-run-20261206.md)). Not done: the local real-binary test (WE2), the body-privacy
+experiment WX-4, a run on Linux, any deployment; no worker host exists. The witness switch is
 `WITNESS_WORKER_EXECUTOR` (`0`, `restricted`, `1`); `1`, the public stage, refuses to start while the body-privacy
 state is not "demonstrated", so today only `0` and `restricted` are possible.
 
@@ -250,7 +260,7 @@ Agent B ──(3) presents the credential to the provider inside the verified TL
 | Public demo, `/mcp` (your agent as the worker) | The visitor's model, remotely | A worker process on the demo host, on the agent's behalf |
 | Witness flow: toolkit `poc` or `/hire` (requester and worker anywhere) | The worker's model, remotely, by naming a permitted API | SubEtha's executor on the witness host, for the requester's purchase **[new]** |
 | Witness flow, requester-executor mode: toolkit `poc` built from this repository (not enabled on the public witness) | The worker's model, remotely, by naming a permitted API | The requester's own machine, through the Verifier front on the witness host **[new]** |
-| Witness flow, worker-executor mode (being built; not deployed, in no toolkit) | The worker's model, remotely, by naming a permitted API | The hired worker's own host, through the Verifier front on the witness host, under the requester's grant **[new]** |
+| Witness flow, worker-executor mode (being built; not deployed, in no released toolkit) | The worker's model, remotely, by naming a permitted API | The hired worker's own host, through the Verifier front on the witness host, under the requester's grant **[new]** |
 
 The Verifier listens on loopback, so in the local flow and in witness-executor mode a verifiable call runs on the
 Verifier's host. **[exists]** constraint. Witness-executor mode keeps it and runs every call on SubEtha's executor

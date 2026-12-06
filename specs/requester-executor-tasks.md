@@ -1519,3 +1519,38 @@ awaits the runs it queued instead of leaving them to its teardown hook. No time 
   the rules of `plainDataSnapshot` mutated one by one. When a child's recovery stops with `#notRecorded`, the
   root hire of the delegated double still ends `done` (behaviour that existed before CZ1).
 - Full suite on the integrated tree: 3567 passed, 3 skipped, 1 todo.
+
+### From the live run of 2026-12-06 (not a row of this record; changes no stage)
+
+Record: `docs/live-run-20261206.md`. Two hires in worker-executor mode paid in test zUSDC, plus one Router-only
+private purchase in zUSDC, on testnets, with every party on one Mac, the witness started by the development
+launcher `live/dev-local/witness.ts` and the Router from the unmerged Router branch `task/private-subetha-exact`.
+Each call verified, the worker attributed, `poc audit` with zero disagreements. It records no acceptance result
+(A-1, A-6, A-7) and no evidence line of this document's format. Still open after it:
+
+- **E2:** the local real-binary tests of requester-executor mode (RT-14) are not built.
+- **E3:** zUSDC on doubles, the combination matrix and the client/server matrix agreement are not built.
+- **WE2** (worker-executor tasks): the local real-binary end to end with a local Router and the maximum-size bundle is
+  not built.
+- **CZ2:** the remainder (texts by asset in reports and MCP answers, `create_mandate`'s refusal). Fixed after the run,
+  outside CZ2's review: `get_result`'s `spent.consumed` and the `create_mandate` summary name the mandate's token
+  ("test zUSDC" for a zUSDC mandate; USDC texts unchanged). The HTML reports still give zUSDC amounts in the smallest
+  unit only, and `list_providers` prices the API in test USDC (the upstream price).
+- **CZ3:** the recipient check through the Coordinator is not built; the run's calls record
+  `recipientCheck: not_configured`.
+- **Linux:** nothing of the run ran on Linux; the witness's containment check was replaced.
+- **Public host rollout:** the public demonstration host offers neither worker-executor mode nor zUSDC.
+
+### From CR5 (real kills of `poc quarantine-resolve`; reviews `specs/reviews/requester-quarantine-resolve-cr5-review{1,2,3}.md`, APPROVE on the third)
+
+- **Shown:** the command killed at 31 instants and retried: protected records unchanged, plaintext only where a
+  run directory is still allowed (compared as an exact set through the canonical home), no network access by the
+  command (guarded entry points of `net`, `tls`, `http`, `https`, `http2`, `dgram`, `dns`, `fetch`, `WebSocket`,
+  with a probe), and a following run answering exit 4 with nothing to resolve.
+- **Spec amendment (3.8, section 7):** the command prints one sanitized line per owner lock it takes over,
+  `took over the (kind) lock[ of call (n)] from process (pid), which is gone`, kinds `data directory`, `hire`,
+  `planner`, `decision`; once per lock per run, before the outcome lines, never a path; `session.lock` is silent.
+  The pid comes from the lock module's result object. If printing that line fails, the lock is released before
+  the error propagates.
+- **Not shown:** network access by a child process or a native addon; every `dns` function invoked one by one
+  (the remainder is checked by name); Linux; real power loss.

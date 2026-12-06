@@ -17,7 +17,9 @@
  *   never touches the ledger, a verdict, a call record, a purchase or hand-over artifact, a published bundle, a
  *   counter or a deadline.
  *
- * Output: fixed lines (no path, no token). Exit codes, one meaning each:
+ * Output: fixed lines (no path, no token). Before the outcome, one line per lock of the lock module taken over from a
+ * dead owner (`took over the planner lock from process <pid>, which is gone`; `takeoverLine`). Exit codes, one meaning
+ * each:
  *   0  resolved: the block is lifted and durable;
  *   1  not resolved, and NO protected record was changed in this run (`unconfirmed`, or `blocked`);
  *   2  usage: a bad task or sub-worker id, a data directory or home that does not exist (nothing is created);
@@ -32,7 +34,7 @@ import path from "node:path";
 import { LOCK_FILE } from "../../../agents/requester-mcp/src/budget.js";
 import { readHomeMode } from "../../../agents/requester-mcp/src/core.js";
 import { CHILDREN_DIR } from "../../../agents/requester/src/budget-tree.js";
-import { tryDecisionLock } from "../../../agents/requester/src/plan-call.js";
+import { DECISION_LOCK_FILE } from "../../../agents/requester/src/plan-call.js";
 import { homeQuarantined, RequesterExecutorTransport, type QuarantineResolution, type RequesterExecutorOptions } from "../../../agents/requester/src/transport-requester-executor.js";
 import { acquire, type HeldLock } from "../../runtime/src/owner-lock.js";
 import { tasksDir } from "./config.js";
@@ -44,6 +46,15 @@ const TASK_ID = /^task-[a-z0-9-]{1,64}$/;
 const CHILD_ID = /^c-[0-9a-f]{32}$/;
 
 export const RESOLVE_USAGE = "usage: poc quarantine-resolve <taskId> [--child <childId>] [--data-dir <dir>]   (the requester stopped)";
+
+/**
+ * The fixed takeover line of 3.8 (amended 2026-12-06, coordinator decision, accepted in the CR5 review): one per lock
+ * of the lock module this run took over from a dead owner, printed before the outcome lines. `lock` is `the <kind>
+ * lock[ of call <n>]` with <kind> one of `data directory`, `hire`, `planner`, `decision`; no path is printed.
+ */
+export function takeoverLine(lock: string, pid: number): string {
+  return `took over ${lock} from process ${pid}, which is gone`;
+}
 
 /** The fixed texts of 3.8 for an answer of the transport, and the exit code that answer has. */
 export function resolutionOutput(result: QuarantineResolution): { readonly exit: 0 | 1 | 3 | 4 | 5; readonly lines: readonly string[] } {
@@ -157,8 +168,13 @@ export async function runQuarantineResolve(dataDir: string, taskId: string | und
     return output.exit;
   };
   // The locks (3.1): each tried once, in this order, held until the answer is printed, released in reverse order.
-  // The lock module's lines name paths; this command prints fixed lines only.
+  // The lock module's lines name paths; this command prints fixed lines only. A takeover is still reported (CR-12):
+  // one fixed line per lock taken over, with the kind of the lock this command asked for and the dead owner's pid
+  // from the module's result object (3.8, amended in the CR5 review).
   const quiet = { log: (): void => undefined };
+  const reportTakeover = (taken: ReturnType<typeof acquire>, kind: string): void => {
+    if (taken.status === "held" && taken.takeover !== undefined) print(takeoverLine(kind, taken.takeover.pid));
+  };
   const held: HeldLock[] = [];
   const release = (): void => {
     for (const lock of held.reverse()) {
@@ -170,7 +186,11 @@ export async function runQuarantineResolve(dataDir: string, taskId: string | und
     }
   };
   try {
-    for (const lockPath of [path.join(dataDir, LOCK_FILE), path.join(home, "hire.lock"), path.join(home, "plan.lock")]) {
+    for (const [lockPath, kind] of [
+      [path.join(dataDir, LOCK_FILE), "data directory"],
+      [path.join(home, "hire.lock"), "hire"],
+      [path.join(home, "plan.lock"), "planner"],
+    ] as const) {
       let taken: ReturnType<typeof acquire> | undefined;
       try {
         taken = acquire(lockPath, quiet);
@@ -178,7 +198,10 @@ export async function runQuarantineResolve(dataDir: string, taskId: string | und
         taken = undefined;
       }
       if (taken === undefined || taken.status !== "held") return answer({ outcome: "locked" });
+      // Registered for release BEFORE the takeover is reported: a failing print leaves no lock of this process held
+      // (the `finally` below releases everything registered).
       held.push(taken.lock);
+      reportTakeover(taken, `the ${kind} lock`);
     }
     // The mode, read under the three home-level locks and BEFORE any per-call lock (a session lock in a call
     // directory is itself a trace of this mode, so none is made in a home of another mode). The mode record never
@@ -216,9 +239,25 @@ export async function runQuarantineResolve(dataDir: string, taskId: string | und
     });
     let exit: number | undefined;
     const result = await transport.resolveQuarantine({
-      lockCall: (_callNumber, callDir) => {
-        const lock = tryDecisionLock(callDir, quiet.log);
-        return lock.status === "held" ? lock.release : undefined;
+      lockCall: (callNumber, callDir) => {
+        // As `tryDecisionLock` takes it (one acquisition, no waiting; any failure is not a held lock), with the
+        // module's result kept so that a takeover can be reported.
+        let taken: ReturnType<typeof acquire>;
+        try {
+          taken = acquire(path.join(callDir, DECISION_LOCK_FILE), quiet);
+        } catch {
+          return undefined;
+        }
+        if (taken.status !== "held") return undefined;
+        const lock = taken.lock;
+        try {
+          reportTakeover(taken, `the decision lock of call ${callNumber}`);
+        } catch (error) {
+          // The lock is held but its release was not handed back yet: give it back before the failure goes on.
+          lock.release();
+          throw error;
+        }
+        return (): void => void lock.release();
       },
       // Printed while every lock is still held.
       report: (reported) => {

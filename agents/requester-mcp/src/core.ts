@@ -18,7 +18,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-import { MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
+import { inboundAssetOf, MANDATE_VERSION, MAX_CHILDREN_PER_TASK, parseAgentTask, parseMandate, type AllowedApi, type Mandate, type TaskVerdict, type TaskVerdictWorker, type Trust } from "../../../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivate, writePrivateJson } from "../../../packages/runtime/src/fsutil.js";
 import type { Lab } from "../../../packages/runtime/src/lab.js";
 import { blockLine, inspect, INSPECT_BUDGET_MS, type BlockedRow } from "../../../packages/runtime/src/owner-lock.js";
@@ -357,6 +357,14 @@ export function units6(atomic: string | bigint): string {
   return frac === "" ? whole : `${whole}.${frac}`;
 }
 
+/**
+ * The name of the token a mandate's amounts are in, for reading: "test USDC" or "test zUSDC" (from the protocol's
+ * `inboundAssetOf`). An inbound the protocol does not know keeps the earlier wording, "test USDC".
+ */
+export function inboundSymbol(inbound: { readonly network: string; readonly asset: string }): string {
+  return inboundAssetOf(inbound)?.symbol ?? "test USDC";
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -659,7 +667,7 @@ export class RequesterCore {
       ok: true,
       value: {
         mandateId: terms.id,
-        summary: `A worker hired under this mandate may be paid for calls to ${chosen.map((provider) => `${provider.method} https://${provider.host}${provider.path}`).join(", ")} only; at most ${units6(terms.perCallMax)} test USDC per call, ${units6(terms.totalMax)} in total, ${terms.maxCalls} call(s); until ${new Date(terms.expiresAtMs).toISOString()}.`,
+        summary: `A worker hired under this mandate may be paid for calls to ${chosen.map((provider) => `${provider.method} https://${provider.host}${provider.path}`).join(", ")} only; at most ${units6(terms.perCallMax)} ${inboundSymbol(this.#deps.inbound)} per call, ${units6(terms.totalMax)} in total, ${terms.maxCalls} call(s); until ${new Date(terms.expiresAtMs).toISOString()}.`,
         allowedApis: chosen.map((provider) => provider.id),
         perCallMaxAtomic: terms.perCallMax,
         totalMaxAtomic: terms.totalMax,
@@ -1269,7 +1277,7 @@ export class RequesterCore {
     }
     const spent = {
       consumedAtomic: consumed,
-      consumed: `${units6(consumed)} test USDC`,
+      consumed: `${units6(consumed)} ${inboundSymbol(task.mandate.inbound)}`,
       totalMaxAtomic: task.mandate.totalMax,
       perCallMaxAtomic: task.mandate.perCallMaxTotal,
       reservedCalls: calls,

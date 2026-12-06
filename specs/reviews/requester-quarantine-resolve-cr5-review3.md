@@ -1,0 +1,10 @@
+- Verdict: **APPROVE**
+- Findings: None.
+  - Decision-lock acquisition now releases before rethrowing a takeover-print failure. The other three locks are registered for `finally` cleanup before printing.
+  - The regression test is non-vacuous and would fail without the fix: it confirms the takeover callback ran and explicitly requires the affected lock to contain only `free`.
+  - Direct acquisition preserves the prior single-attempt behavior and release lifecycle. Takeover output uses fixed labels, validated call numbers and the result’s numeric PID; no path or secret is included.
+  - Canonical plaintext scans, positive assertions, narrowed exclusions and network-guard checks retain the earlier corrections. The 180-second hook timeout is only a waiting bound.
+- Carry-overs to record:
+  - Round 2’s remaining finding is closed.
+  - Reviewed all five changed files and supporting lock/transport code; changes stay within extended ownership.
+  - `git diff --check` passed. Tests were not executed; regression sensitivity was verified by code inspection.

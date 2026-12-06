@@ -302,6 +302,15 @@ CR3 demonstrates each for `failed:cleanup_resolved` (a test each; most need no c
   `the marker does not exist` if it was looked at and is not there (an invariant broken from outside). On exit 0, a
   held-back call whose state was published while nothing was left to remove is reported as `call <n>: ended
   (<state>); it had no output to remove`, not as a removal.
+- *Amended 2026-12-06 (coordinator decision, accepted in the CR5 review):* **takeover lines (CR-12).** For each lock
+  of the lock module that the command takes over from a dead owner — the data directory's, the hire's, the planner's,
+  a call's decision lock — it prints, once per lock per run and before the outcome lines, on standard output like
+  its other lines: `took over the <kind> lock[ of call <n>] from process <pid>, which is gone`, with `<kind>` one of
+  `data directory`, `hire`, `planner`, `decision` (` of call <n>` for the decision lock only). The kind and call
+  number are those of the lock the command asked for; the pid is the one in the module's takeover result. No path is
+  printed; the module's own lines (takeover, block, eligible) stay unprinted, and a lock not held still gives only
+  the exit-3 line. The transport's `session.lock` (the C1 scheme) reports nothing. Exit codes and all other lines are
+  unchanged.
 - `QUARANTINE_MESSAGE` (`plan-call.ts:57-61`) gains one sentence that names the command.
 
 ## 4. Tasks
@@ -364,3 +373,6 @@ Each is marked in place with "amended 2026-12-06 (coordinator decision, accepted
   prerequisite" is withdrawn).
 - 3.3, first row: "not quarantined" precedes the validation of historical resolution records and is not an audit of them.
 - 3.8: the marker-presence "not confirmed" line, the "does not exist" line, and the `ended` line of exit 0.
+- 3.8 (amended 2026-12-06 (coordinator decision, accepted in the CR5 review)): the sanitized takeover line — one per
+  lock of the lock module taken over (four kinds: data directory, hire, planner, decision), once per lock per run, no
+  path; the transport's `session.lock` does not report.

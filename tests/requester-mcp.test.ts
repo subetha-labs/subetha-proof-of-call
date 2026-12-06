@@ -17,11 +17,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { BUDGET_FILE, ceilingFromEnv, HireBudget, LOCK_FILE } from "../agents/requester-mcp/src/budget.js";
 import { fabricatedAnswer } from "../agents/requester-mcp/src/cheating-worker.js";
-import { callSecretsOf, containsSecret, RequesterCore, units6, WITHHELD_TEXT, type CoreDeps, type Provider, type WorkerExit, type WorkerHandle, type WorkerKind } from "../agents/requester-mcp/src/core.js";
+import { appendLedger } from "../agents/requester/src/ledger.js";
+import { callSecretsOf, containsSecret, inboundSymbol, RequesterCore, units6, WITHHELD_TEXT, type CoreDeps, type Provider, type WorkerExit, type WorkerHandle, type WorkerKind } from "../agents/requester-mcp/src/core.js";
 import { lockMessage, serverFor } from "../agents/requester-mcp/src/server.js";
 import { startWorkerProcess, tsxLoaderUrl, workerSpecOf } from "../agents/requester-mcp/src/workers.js";
 import { quoteFirstValues, runAgent, scriptedBrain, type Brain } from "../agents/worker/src/agent.js";
-import { parseAgentTask } from "../packages/protocol/src/index.js";
+import { parseAgentTask, ZUSDC_PIN } from "../packages/protocol/src/index.js";
 import { privateDir, readJson, writePrivateJson } from "../packages/runtime/src/fsutil.js";
 import { ownerEntryName } from "../packages/runtime/src/owner-lock.js";
 import { agentWorld, APIS, type AgentWorld } from "./agent-doubles.js";
@@ -254,6 +255,39 @@ describe("the terms of a hire", () => {
       expect(value(core.getResult(taskId))["spent"]).toMatchObject({ consumedAtomic: "0", reservedCalls: 0 });
     }
     expect(world.router.counts).toMatchObject({ quote: 0, sign: 0, purchase: 0 });
+  });
+
+  it("names the mandate's token in the mandate summary and in spent.consumed: test USDC unchanged, test zUSDC for a zUSDC mandate", async () => {
+    const cases = [
+      { inbound: { network: "eip155:84532", asset: USDC }, symbol: "test USDC" },
+      { inbound: { network: ZUSDC_PIN.network, asset: ZUSDC_PIN.assetAddress }, symbol: "test zUSDC" },
+    ] as const;
+    for (const [index, { inbound, symbol }] of cases.entries()) {
+      const dir = path.join(root, `data-${index}`);
+      const core = coreOf({ inbound, budget: openBudget(dir), baseDir: dir });
+      const made = value(core.createMandate({ ...TERMS, expiresInMinutes: 1 }));
+      // The whole summary, byte for byte (for USDC: exactly the text before the asset-aware label).
+      const until = new Date(clock + 60_000).toISOString();
+      expect(made["summary"]).toBe(`A worker hired under this mandate may be paid for calls to GET https://api.example.com/v1/eth/snapshot, GET https://api.example.com/v1/sol/snapshot only; at most 0.012 ${symbol} per call, 0.03 in total, 3 call(s); until ${until}.`);
+      const taskId = hireOf(core, String(made["mandateId"]), "cheating");
+      clock += 61_000;
+      await core.idle();
+      expect(value(core.getResult(taskId))["spent"]).toMatchObject({ consumedAtomic: "0", consumed: `0 ${symbol}` });
+      // A non-zero consumption: one reserved call of 11000 in the task's ledger.
+      const home = path.join(dir, taskId, "requester-home");
+      mkdirSync(home, { recursive: true });
+      appendLedger(path.join(home, "ledger.jsonl"), { type: "call_reserved", callNumber: 1, orderId: "order-1", intentSha256: "0".repeat(64), quoteId: "quote-1", paymentId: "payment-1", total: "11000", upstream: "10000", routerFee: "1000" }, now);
+      expect(value(core.getResult(taskId))["spent"]).toMatchObject({ consumedAtomic: "11000", consumed: `0.011 ${symbol}`, reservedCalls: 1 });
+    }
+    expect(started).toEqual([]);
+  });
+
+  it("an inbound the protocol does not know keeps the earlier label, test USDC", () => {
+    expect(inboundSymbol({ network: "eip155:84532", asset: USDC })).toBe("test USDC");
+    expect(inboundSymbol({ network: ZUSDC_PIN.network, asset: ZUSDC_PIN.assetAddress.toLowerCase() })).toBe("test zUSDC");
+    expect(inboundSymbol({ network: "eip155:1", asset: ZUSDC_PIN.assetAddress })).toBe("test USDC");
+    expect(inboundSymbol({ network: "eip155:84532", asset: "0x0000000000000000000000000000000000000001" })).toBe("test USDC");
+    expect(inboundSymbol({ network: "eip155:84532", asset: "not an address" })).toBe("test USDC");
   });
 });
 
@@ -684,7 +718,7 @@ describe("hiring a worker", () => {
     ]);
     expect((result["quotes"] as Record<string, unknown>[]).every((quote) => quote["status"] === "backed")).toBe(true);
     expect(result["summary"]).toMatchObject({ paidCalls: 2, verifiedCalls: 2, quotes: "all_matched", consumed: "22000", totalMax: "30000" });
-    expect(result["spent"]).toMatchObject({ consumedAtomic: "22000", totalMaxAtomic: "30000", perCallMaxAtomic: "12000", reservedCalls: 2, maxCalls: 3 });
+    expect(result["spent"]).toMatchObject({ consumedAtomic: "22000", consumed: "0.022 test USDC", totalMaxAtomic: "30000", perCallMaxAtomic: "12000", reservedCalls: 2, maxCalls: 3 });
     expect((result["notChecked"] as string[]).length).toBeGreaterThan(0);
     expect((result["nonClaims"] as string[]).length).toBeGreaterThan(0);
     expect((result["answerFromWorker"] as Record<string, unknown>)["untrusted"]).toBe(true);
