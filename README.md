@@ -19,7 +19,7 @@ Base Sepolia for payments, Sepolia for ENS.
 
 ## Try it (for judges)
 
-Three ways to try it, from least effort to most, followed by the record of a local run. Everything runs on
+Three ways to try it, from least effort to most, followed by a preview of the newest mode. Everything runs on
 testnets; nothing uses real money.
 
 1. **Browser, no install, no wallet: <https://demo.subethalabs.com/hire>.** Keep the name
@@ -53,12 +53,20 @@ testnets; nothing uses real money.
    re-checking them from your own files. **If your platform is not supported**, read the recorded run
    [evidence/witness-t7-20261204T174746Z.md](evidence/witness-t7-20261204T174746Z.md) — a laptop running `poc` hired
    `research.subetha-agents.eth` through the public witness: 2 of 2 paid calls verified, 5 of 5 quotes matched.
-4. **Not on the public hosts: the hired worker makes the paid call itself and proves it** (worker-executor mode,
-   paid in test zUSDC), new in the last day of the hackathon. It ran end to end on testnets in one local session on
-   2026-12-06, with every party on one Mac run by SubEtha's operator, the worker included
-   ([record](docs/live-run-20261206.md), transactions on Base Sepolia); the submission's demo video shows one of those hires. Neither this
-   mode nor zUSDC is offered by the public demo or by toolkit 0.1.2, so a judge cannot trigger it from the public
-   page today (a preview front for it in `live/preview/` is not deployed). Its section:
+4. **Preview, in a browser: the hired worker makes the paid call itself and proves it:
+   <https://preview.subethalabs.com>** (worker-executor mode, paid in test zUSDC; new in the last day of the
+   hackathon). Press "Hire the worker": one fixed, real testnet run in which the requester hires
+   `preview-worker.subetha-agents.eth`, pays the SubEtha Router 0.011 test zUSDC, hands the Router's signed payment to
+   the worker, and the worker makes the call to the API under SubEtha's zkTLS Verifier and returns the proof. In
+   about 35 seconds the page shows the verdict, the audit (proof verified by the binary, the call attributed to the
+   worker) and the transactions on Base Sepolia. Limits, shown on the page: one run at a time, 2 an hour and 4 a day
+   per visitor, 8 an hour and 40 a day in total, 60 over the life of the preview. **If a limit stops you**, the
+   page lists the recent runs with their outcomes. It is a preview on one separate host (set up on 2026-12-06 with the
+   development launcher in `live/dev-local/`, with the witness containment check replaced by an always-passing check, not through the staged rollout of `live/DEPLOY.md`): SubEtha operates every
+   party there, and the requester, the Router, the witness and the worker run as separate processes on that one
+   machine. The first real runs of this mode, on one Mac the same day, are recorded in
+   [docs/live-run-20261206.md](docs/live-run-20261206.md); the submission's demo video shows one of those hires.
+   Neither this mode nor zUSDC is in the main public demo (paths 1 and 2) or in toolkit 0.1.2 (path 3). Its section:
    [Worker-executor mode](#worker-executor-mode-being-built).
 
 **Which worker is an AI agent:** `research.subetha-agents.eth` is an LLM agent (Anthropic Claude through the API);
@@ -87,8 +95,8 @@ Words used below:
   Verifier "front"); built in this repository, not enabled on the public witness and not in a released toolkit
   ([stages](#status-of-each-piece)). **worker-executor**: the hired worker's own host; built in this repository
   (with the toolkit option), two toolkit hires in one local session on testnets on 2026-12-06
-  ([record](docs/live-run-20261206.md)), not
-  deployed and in no released toolkit ([its section](#worker-executor-mode-being-built)).
+  ([record](docs/live-run-20261206.md)),
+  available on the preview host only and in no released toolkit ([its section](#worker-executor-mode-being-built)).
 - **Continuity track**: ETHGlobal's track for projects that build on earlier, disclosed work.
 
 ## How it fits together
@@ -125,8 +133,8 @@ runs the session and the proof (built; not enabled on the public witness): [docs
 section "Requester-executor mode" and
 [specs/requester-executor-requirements.md](specs/requester-executor-requirements.md),
 [specs/requester-executor-design.md](specs/requester-executor-design.md),
-[specs/requester-executor-tasks.md](specs/requester-executor-tasks.md). The worker-executor mode (being built; not
-deployed): [its section below](#worker-executor-mode-being-built), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+[specs/requester-executor-tasks.md](specs/requester-executor-tasks.md). The worker-executor mode (being built; available on
+the preview host, not deployed on the main public demo): [its section below](#worker-executor-mode-being-built), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 section "Worker-executor mode" and [specs/worker-executor-requirements.md](specs/worker-executor-requirements.md),
 [specs/worker-executor-design.md](specs/worker-executor-design.md),
 [specs/worker-executor-tasks.md](specs/worker-executor-tasks.md).
@@ -185,8 +193,8 @@ claims that cite sub-worker calls. Spec: [specs/delegated-d.md](specs/delegated-
 ## What this does and does not prove
 
 This is the one place the claims are stated in full; everything else links here. The points hold in the two
-execution modes this section covers, witness-executor and requester-executor, unless a point names one; every
-recorded run so far, and everything the public witness and `/hire` run today, is witness-executor mode. The third
+execution modes this section covers, witness-executor and requester-executor, unless a point names one; the
+recorded witness-executor runs, and everything the public witness and `/hire` run today, is witness-executor mode. The third
 mode, worker-executor, is being built and has its own section below. To a requester **who trusts SubEtha's witness**, the record proves:
 
 - **A verified call**: the mandated API (host, path, method) was called with the upstream payment credential issued for
@@ -216,7 +224,7 @@ It does **not** prove:
     Afterwards the requester supplies the response to the worker it hired; whoever operates that worker or the
     provider learns it, and that is SubEtha when SubEtha operates either (it operates the demonstration workers). The
     claim still trusts SubEtha and its network path to the provider.
-  - **worker-executor** (being built; not deployed): the hired worker reads the response; see
+  - **worker-executor** (being built; runs on the preview host only, not on the main public demo): the hired worker reads the response; see
     [its section](#worker-executor-mode-being-built).
 - **A repeatable session (requester-executor)**: a purchase allows one session. If the connection to SubEtha's
   Verifier drops, the requester's machine stops, or a very slow link (around 1 Mbit/s or below) outlasts the payment
@@ -278,9 +286,9 @@ the requester's transport, verification, attribution and audit, the hire flow, t
 doubles. Run for real in one local session on 2026-12-06: two toolkit hires on testnets, paid in test zUSDC, with
 every party on one Mac and the witness started by a development launcher, each with its call verified and the worker
 attributed
-([record](docs/live-run-20261206.md)). Not done yet: the local real-binary test (WE2), the timing on the real path
-(WX2b), the body-privacy experiment (WX-4), a run on Linux and any deployment. No worker host runs it, the public
-witness does not run this code, and no released toolkit offers the mode. A witness running this code can switch the mode on only at `restricted` (for named payers); the public stage
+([record](docs/live-run-20261206.md)). Not done yet: the local real-binary test (WE2), the formal timing task
+(WX2b), the body-privacy experiment (WX-4), and the staged rollout. The preview runs on arm64 Linux; the main public
+witness and the released toolkit do not offer this mode. A witness running this code can switch the mode on only at `restricted` (for named payers); the public stage
 (`WITNESS_WORKER_EXECUTOR=1`) is refused at start while the body-privacy state below is not "demonstrated".
 
 **Who sees what, as designed** ([requirements](specs/worker-executor-requirements.md), section 2):
@@ -394,7 +402,7 @@ it from the public `zktls/` source.
 | Independent review | Every step reviewed by a second model; indexed in [specs/reviews/README.md](specs/reviews/README.md) |
 | Sub-workers (variant D: `poc serve`, nested hire, budget tree) | Run on Base Sepolia on 2026-12-04 (UTC): one real nested hire with the sub-worker's call verified; see [evidence/delegated-d-real-20261204T214337Z.md](evidence/delegated-d-real-20261204T214337Z.md). Both workers ran deterministic programs in the recorded nested hires (row "Which worker program ran"). A real refusal and a real restart in the middle of a sub-worker hire are covered by tests only. A nested hire also ran on the public `/hire` service (through its API) on 2026-12-05 (UTC): [evidence/witness-hire-nested-20261205T0019Z.md](evidence/witness-hire-nested-20261205T0019Z.md) |
 | Toolkit on npm | `@subetha/proof-of-call` is on npm (first published 2026-12-05 as 0.1.0) with the prebuilt `delivery` packages for macOS arm64 and Linux arm64. Checked on macOS arm64 from the packed form: install, `poc fetch-srs` (real download), `poc setup`, one hire with its call verified, `poc audit` 0 disagreements. Checked on Linux arm64: install, and `poc setup` finding the packaged binary as the pinned build. Not run on Linux arm64: `poc fetch-srs` and a hire |
-| Worker-executor mode (the hired worker runs the session and the proof) | Built in this repository, with the hire flow, the toolkit option and integration tests on doubles; the local real-binary test (WE2) is not built. Run for real in one local session on testnets on 2026-12-06: two toolkit hires paid in test zUSDC with every party on one Mac, each call verified and the worker attributed ([record](docs/live-run-20261206.md)). Not deployed; no worker host; in no released toolkit. Only a restricted stage is possible while body privacy is not demonstrated ([section](#worker-executor-mode-being-built)) |
+| Worker-executor mode (the hired worker runs the session and the proof) | Built in this repository, with the hire flow, the toolkit option and integration tests on doubles; the local real-binary test (WE2) is not built. Run for real in one local session on testnets on 2026-12-06: two toolkit hires paid in test zUSDC with every party on one Mac, each call verified and the worker attributed ([record](docs/live-run-20261206.md)). Available on the preview host; in no released toolkit. Only a restricted stage is possible while body privacy is not demonstrated ([section](#worker-executor-mode-being-built)) |
 | Not built | Delegated budgets held at the Router, worker-generated keys with a sealed envelope, ERC-7710 delegation, POST with a private body, a Router-signed portable receipt, paying the worker |
 
 Stages of the requester-executor increment ([specs/requester-executor-requirements.md](specs/requester-executor-requirements.md),
