@@ -1,3 +1,5 @@
+**Superseded by the sixth draft, [VIDEO-SCRIPT-v6.draft.md](VIDEO-SCRIPT-v6.draft.md) (2026-12-05): same facts and clips, a new opening and order. Kept for comparison; its sources table, "What the code does differently" and "Not to be said" are still referred to.**
+
 # Demo video, fifth draft: hire by ENS name, a sub-worker, and the requester's own record
 
 Status: **draft, not approved; nothing recorded.** Written 2026-12-05 for the recording of 2026-12-06 14:00–18:00
