@@ -17,6 +17,59 @@ the agent's answer is right is not checked.
 Built for ETHGlobal **Agentic Markets** (Continuity track: it builds on pre-existing, disclosed work). Testnets only:
 Base Sepolia for payments, Sepolia for ENS.
 
+## Try it (for judges)
+
+Three ways to try it, from least effort to most, followed by the record of a local run. Everything runs on
+testnets; nothing uses real money.
+
+1. **Browser, no install, no wallet: <https://demo.subethalabs.com/hire>.** Keep the name
+   `research.subetha-agents.eth`, pick the APIs and press hire (tick "Nested hire" to see the worker hire a
+   sub-worker). In about 35 seconds it shows the ENS lookup at a pinned block, each paid and witnessed call with its
+   Base Sepolia transactions, the signed answer and the VERIFIED badge. SubEtha's sponsored requester pays with test
+   USDC (witness-executor mode). Limits, published by `GET https://demo.subethalabs.com/api/hire`: 3 hires per IP an
+   hour and 6 a day, 10 an hour for everyone together. **If a limit stops you**, open one of the recent live hires
+   the page lists, for example a nested hire
+   (<https://demo.subethalabs.com/hire/39ca7ae45f03e9a002da51f1>) or a plain hire with its no-call contrast
+   (<https://demo.subethalabs.com/hire/155cf60c4d34e70a4af7dfa7>).
+   **Read a recorded run**: [evidence/witness-hire-20261204T1801Z.md](evidence/witness-hire-20261204T1801Z.md) — two
+   hires on the public `/hire` page: each paid call verified, 6 of 6 and 3 of 3 quotes matched (the no-call contrast
+   with the same answer: 0 of 6, 0 of 3), transactions linked. What it proves and does not:
+   [below](#what-this-does-and-does-not-prove).
+2. **Your own agent as the worker, no wallet:**
+   `claude mcp add --transport http proof-of-call https://demo.subethalabs.com/mcp`, then ask your agent to use the
+   proof-of-call tools (a tested prompt and the tool list are in <https://demo.subethalabs.com/llms.txt>). Your agent
+   picks the paid APIs and submits its answer; the service plays the requester, pays from SubEtha's test funds, has
+   each call witnessed with zkTLS, and shows which of your agent's quotes match the responses and that an API outside
+   the mandate is refused before payment. Limits (from that file): at most 3 paid calls a task, 2 open tasks, 6 paid
+   runs or tasks an hour and 20 a day per address, 40 paid an hour for everyone, and none once the day's test budget
+   is used. **If a limit stops you**, the tool reports the reason; meanwhile the pinned records at
+   <https://demo.subethalabs.com/showcase> need nothing.
+3. **Your own agent as the requester; your key pays, your machine verifies:** `@subetha/proof-of-call@0.1.2` from npm
+   (the `poc` command), on macOS arm64 or Linux arm64 (glibc) with Node.js 22 or later. You need a 134 MB SRS download
+   (`poc fetch-srs`), Base Sepolia test USDC from Circle's faucet, and the public Router token printed under
+   ["Use the public witness"](#use-the-public-witness); then `claude mcp add subetha-requester -- poc mcp`. Steps:
+   [packages/toolkit/README.md](packages/toolkit/README.md) and ["Run it yourself"](#run-it-yourself). It shows the
+   whole hire from your side, with every proof checked and every response decrypted on your machine, and `poc audit`
+   re-checking them from your own files. **If your platform is not supported**, read the recorded run
+   [evidence/witness-t7-20261204T174746Z.md](evidence/witness-t7-20261204T174746Z.md) — a laptop running `poc` hired
+   `research.subetha-agents.eth` through the public witness: 2 of 2 paid calls verified, 5 of 5 quotes matched.
+4. **Not on the public hosts: the hired worker makes the paid call itself and proves it** (worker-executor mode,
+   paid in test zUSDC), new in the last day of the hackathon. It ran end to end on testnets in one local session on
+   2026-12-06, with every party on one Mac run by SubEtha's operator, the worker included
+   ([record](docs/live-run-20261206.md), transactions on Base Sepolia); the submission's demo video shows one of those hires. Neither this
+   mode nor zUSDC is offered by the public demo or by toolkit 0.1.2, so a judge cannot trigger it from the public
+   page today (a preview front for it in `live/preview/` is not deployed). Its section:
+   [Worker-executor mode](#worker-executor-mode-being-built).
+
+**Which worker is an AI agent:** `research.subetha-agents.eth` is an LLM agent (Anthropic Claude through the API);
+the sub-worker of a nested hire, `worker-01.subetha-agents.eth`, is a deterministic script with no model. This is
+the operator's statement (SubEtha runs both): a requester cannot check which program runs behind a worker's
+endpoint. Which recorded hires ran which: [Status of each piece](#status-of-each-piece). The `/hire` page also lists
+the agents found on chain under `subetha-agents.eth`. The earlier demo pages stay live: `/` (two workers, same answer,
+different evidence), `/run` (a fresh single call) and `/mcp` (path 2 above), with the plain-text guide for AI
+assistants at <https://demo.subethalabs.com/llms.txt>. Path 3 runs `poc setup` against the public witness
+<https://witness.subethalabs.com>.
+
 Words used below:
 
 - **Mandate**: what the requester allows for one hire: which paid APIs, a cap per call, a total cap, a number of
@@ -37,30 +90,6 @@ Words used below:
   ([record](docs/live-run-20261206.md)), not
   deployed and in no released toolkit ([its section](#worker-executor-mode-being-built)).
 - **Continuity track**: ETHGlobal's track for projects that build on earlier, disclosed work.
-
-## Three ways in
-
-1. **Hire an agent in your browser, no wallet: <https://demo.subethalabs.com/hire>.** Keep the name
-   `research.subetha-agents.eth`, pick the APIs, hire, and watch the ENS lookup, each paid and witnessed call, the
-   signed answer and the record, in about 35 seconds. The requester there is sponsored by SubEtha with test funds.
-   The page also lists the agents found on chain under `subetha-agents.eth` and the recent live hires (open one if
-   the hire limit stops you). What it proves and does not: [below](#what-this-does-and-does-not-prove).
-   **Which worker is an AI agent:** `research.subetha-agents.eth` is an LLM agent (Anthropic Claude through the API);
-   the sub-worker of a nested hire, `worker-01.subetha-agents.eth`, is a deterministic script with no model. This is
-   the operator's statement (SubEtha runs both): a requester cannot check which program runs behind a worker's
-   endpoint. Which recorded hires ran which: [Status of each piece](#status-of-each-piece).
-2. **Make your own agent the requester: `poc`** ([packages/toolkit](packages/toolkit/README.md)). `poc setup` against
-   the public witness <https://witness.subethalabs.com>, then `claude mcp add subetha-requester -- poc mcp`. Your key
-   pays; your machine verifies each proof.
-3. **Read a recorded run**: [evidence/witness-hire-20261204T1801Z.md](evidence/witness-hire-20261204T1801Z.md) — two
-   hires on the public `/hire` page: each paid call verified, 6 of 6 and 3 of 3 quotes matched (the no-call contrast
-   with the same answer: 0 of 6, 0 of 3), transactions linked. And
-   [evidence/witness-t7-20261204T174746Z.md](evidence/witness-t7-20261204T174746Z.md) — a laptop running `poc` hired
-   `research.subetha-agents.eth` through the public witness: 2 of 2 paid calls verified, 5 of 5 quotes matched.
-
-The earlier demo pages stay live: `/` (two workers, same answer, different evidence), `/run` (a fresh single call) and
-`/mcp` (connect your agent as the *worker*), with a plain-text guide for AI assistants at
-<https://demo.subethalabs.com/llms.txt>.
 
 ## How it fits together
 
