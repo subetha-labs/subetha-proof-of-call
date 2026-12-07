@@ -746,7 +746,10 @@ export interface ServiceOptions {
   /** Monotonic clock (ms): waits inside this process. */
   readonly mono?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
-  /** Seconds each status request waits for the task to end (the requester caps it at 50). */
+  /**
+   * Seconds each status request waits for the task to end (the requester caps it at 50). The wait returns early only
+   * when the task ends, so it is kept short: the page shows each step about when it happens, not all of them at the end.
+   */
   readonly pollWaitSeconds?: number;
 }
 
@@ -775,7 +778,7 @@ export class PreviewService {
     this.#now = options.now ?? Date.now;
     this.#mono = options.mono ?? (() => performance.now());
     this.#sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-    this.#pollWait = options.pollWaitSeconds ?? 25;
+    this.#pollWait = options.pollWaitSeconds ?? 1;
     this.store = new StateStore(options.config.stateDir);
     this.#offset = this.#now() - this.#mono();
     this.#maxWall = Math.max(this.store.data.lastSeenWall, this.#now());
@@ -1096,7 +1099,7 @@ function pageStep(state, event) {
     if (s.phase === "idle" && !s.ambiguous) { s.phase = "starting"; out.message = "Starting..."; out.next = { fetch: "post", delay: 0 }; }
   } else if (event.type === "post") {
     var kind = classifyPost(event.status, event.body);
-    if (kind === "accepted") { s.phase = "following"; s.runId = event.body.id; s.failures = 0; out.message = ""; poll(1500); }
+    if (kind === "accepted") { s.phase = "following"; s.runId = event.body.id; s.failures = 0; out.message = ""; poll(500); }
     else if (kind === "refused") { s.phase = "checking"; out.message = typeof event.body.message === "string" ? event.body.message : TEXT.refused; list(0); }
     else { s.ambiguous = true; s.phase = "checking"; out.message = TEXT.ambiguous; list(0); }
   } else if (event.type === "list") {
@@ -1110,7 +1113,7 @@ function pageStep(state, event) {
     if (event.status === 200 && event.body !== null && typeof event.body === "object" && event.body.id === s.runId) {
       if (s.failures > 0) out.message = "";
       s.failures = 0;
-      if (event.body.state === "submitting" || event.body.state === "running") poll(3000);
+      if (event.body.state === "submitting" || event.body.state === "running") poll(1000);
       else { s.phase = "checking"; list(0); }
     } else if (event.status === 0 || event.status >= 500) {
       s.failures += 1;
@@ -1205,7 +1208,7 @@ export const PAGE_SCRIPT = `
     var list = $("events"); clear(list);
     if (run.state === "submitting") list.appendChild(el("li", "Asking the requester service to hire the worker..."));
     (run.events || []).forEach(function (e) { var f = EVENT[e.type]; list.appendChild(el("li", f ? f(e) : e.type)); });
-    if (run.state === "running") list.appendChild(el("li", "Waiting... a paid call usually takes a minute or two.", "muted"));
+    if (run.state === "running") list.appendChild(el("li", "Waiting for the next step...", "muted"));
     if (run.problem) list.appendChild(el("li", "Note: " + run.problem, "bad"));
     renderOutcome(run);
   }

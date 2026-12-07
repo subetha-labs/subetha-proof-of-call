@@ -932,7 +932,7 @@ describe("round 2: refusals, clocks, answer guard, page decisions", () => {
     const id = "rAAAAAAAAAAAAAAAAAAAAAA";
     const outs = walk([{ type: "check" }, list({}), { type: "start" }, { type: "post", status: 502, body: null }, list({ active: id, busy: true }), { type: "run", status: 200, body: run() }, { type: "run", status: 0, body: null }, { type: "run", status: 200, body: run({ state: "finished" }) }, list({})]);
     expect(outs[4]).toMatchObject({ next: { fetch: "run", runId: id } });
-    expect(outs[5]).toMatchObject({ enable: false, next: { fetch: "run", delay: 3000 } });
+    expect(outs[5]).toMatchObject({ enable: false, next: { fetch: "run", delay: 1000 } });
     expect(outs[6]).toMatchObject({ enable: false, next: { fetch: "run" } });
     expect(outs[7]).toMatchObject({ next: { fetch: "list" } });
     expect(outs[8]).toMatchObject({ enable: false, showAck: true });
