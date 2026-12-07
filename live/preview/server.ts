@@ -746,7 +746,10 @@ export interface ServiceOptions {
   /** Monotonic clock (ms): waits inside this process. */
   readonly mono?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
-  /** Seconds each status request waits for the task to end (the requester caps it at 50). */
+  /**
+   * Seconds each status request waits for the task to end (the requester caps it at 50). The wait returns early only
+   * when the task ends, so it is kept short: the page shows each step about when it happens, not all of them at the end.
+   */
   readonly pollWaitSeconds?: number;
 }
 
@@ -775,7 +778,7 @@ export class PreviewService {
     this.#now = options.now ?? Date.now;
     this.#mono = options.mono ?? (() => performance.now());
     this.#sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-    this.#pollWait = options.pollWaitSeconds ?? 25;
+    this.#pollWait = options.pollWaitSeconds ?? 1;
     this.store = new StateStore(options.config.stateDir);
     this.#offset = this.#now() - this.#mono();
     this.#maxWall = Math.max(this.store.data.lastSeenWall, this.#now());
@@ -1043,17 +1046,61 @@ function sha256b64(text: string): string {
 const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 
 export const PAGE_STYLE = `
-:root{--bg:#fbfbf9;--fg:#1d1d1b;--muted:#5d5d58;--line:#dcdcd6;--card:#fff;--ok:#11663a;--bad:#9b1c1c;--accent:#1f4fbf}
-@media (prefers-color-scheme:dark){:root{--bg:#141413;--fg:#ececea;--muted:#a3a39d;--line:#34342f;--card:#1c1c1a;--ok:#5fcf8e;--bad:#f08b8b;--accent:#8fb0ff}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:860px;margin:0 auto;padding:24px 16px 64px}h1{font-size:1.5rem;margin:0 0 4px}h2{font-size:1.1rem;margin:28px 0 8px}
-p{margin:8px 0}.muted{color:var(--muted)}.box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:12px 0}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
-button{font:inherit;padding:10px 16px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer}
-button[disabled]{opacity:.5;cursor:default}a{color:var(--accent)}code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;overflow-wrap:anywhere}
-ol{margin:6px 0;padding-left:22px}.ok{color:var(--ok)}.bad{color:var(--bad)}#msg{min-height:1.5em}
-table{width:100%;border-collapse:collapse;font-size:.92rem}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
-tr.pick{cursor:pointer}tr.pick:hover{background:var(--line)}.hidden{display:none}ul{margin:6px 0;padding-left:20px}
+:root{--paper:#f6f3ec;--surface:#fffdf8;--ink:#14161a;--muted:#5b616b;--line:#d8d2c3;--line-strong:#b9b2a0;--call:#1b3a9c;--call-tint:#e8ecfa;--warn:#8a4a00;--warn-tint:#fbefdc;--slate:#39424f;--serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,ui-serif,serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}html{font-size:17px;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,system-ui,sans-serif;line-height:1.5}
+:focus-visible{outline:3px solid var(--call);outline-offset:2px;border-radius:3px}
+.masthead{border-bottom:1px solid var(--line)}
+.masthead-row{max-width:900px;margin:0 auto;padding:16px 20px 14px;display:flex;justify-content:space-between;align-items:baseline;gap:12px 24px;flex-wrap:wrap}
+.brand{margin:0;display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;font-weight:700}
+.brand span{font-family:var(--mono);font-size:.8rem;font-weight:400;color:var(--muted)}
+.masthead-nav{font-size:.88rem}.masthead-nav a{color:var(--muted);text-decoration:none}.masthead-nav a:hover{color:var(--ink);text-decoration:underline}
+main{max-width:900px;margin:0 auto;padding:36px 20px 64px}
+h1{font-family:var(--serif);font-weight:600;font-size:2.5rem;line-height:1.08;margin:8px 0 14px;letter-spacing:-.015em}
+h2{font-family:var(--serif);font-weight:600;font-size:1.6rem;line-height:1.15;margin:44px 0 12px}
+h3{font-family:var(--serif);font-weight:600;font-size:1.25rem;margin:22px 0 4px}
+p{margin:8px 0}a{color:var(--call);text-underline-offset:3px}code,.mono{font-family:var(--mono);font-size:.86em;overflow-wrap:anywhere}
+.eyebrow{margin:0;color:var(--muted);font-family:var(--mono);font-size:.74rem;letter-spacing:.12em;text-transform:uppercase}
+.lede{margin:0 0 16px;font-size:1.08rem;color:#2f343c;max-width:44em}
+.disclosure-line{margin:0 0 14px;padding:8px 12px;border-left:4px solid var(--slate);background:var(--surface);font-size:.92rem;max-width:44em}
+.muted{color:var(--muted)}.hint{margin:8px 0 0;color:var(--muted);font-size:.86rem}.hidden{display:none}
+.box{background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;padding:22px 24px;margin-top:24px}
+.box ul{margin:0;padding-left:20px;font-size:.93rem}.box li{margin:5px 0}
+.step-title{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-size:1.35rem}
+.step-no{display:inline-grid;place-items:center;width:1.7em;height:1.7em;border-radius:50%;background:var(--ink);color:var(--paper);font-family:var(--mono);font-size:.85rem}
+dl.facts{display:grid;grid-template-columns:210px minmax(0,1fr);gap:0;margin:12px 0 0}
+dl.facts dt,dl.facts dd{margin:0;padding:8px 0;border-top:1px solid var(--line)}
+dl.facts dt{font-weight:650;padding-right:16px}dl.facts dd{overflow-wrap:anywhere}
+button{font:inherit;font-weight:700;font-size:1.02rem;padding:13px 28px;border:2px solid var(--ink);border-radius:4px;background:var(--ink);color:var(--paper);cursor:pointer}
+button:hover{background:#000}button:disabled{background:#9a9fa8;border-color:#9a9fa8;cursor:not-allowed}
+button.plain,#ack{font-weight:600;font-size:.92rem;padding:8px 14px;background:var(--surface);color:var(--ink)}button.plain:hover,#ack:hover{background:var(--paper)}
+.go-row{margin:18px 0 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+#msg{min-height:1.5em;margin:10px 0 0;color:var(--warn);font-weight:600}
+#progress{border-left:6px solid var(--ink)}#progress.verified{border-left-color:var(--call)}#progress.not_verified{border-left-color:var(--warn);border-left-style:dashed}
+#progress h2{margin:2px 0 6px}
+.live-tag{margin:0;font-family:var(--mono);font-size:.74rem;letter-spacing:.12em;font-weight:700;text-transform:uppercase}
+.meta{margin:4px 0;color:var(--muted);font-size:.9rem;overflow-wrap:anywhere}
+.timeline{list-style:none;margin:16px 0;padding:0}
+.timeline>li{display:grid;grid-template-columns:120px minmax(0,1fr);gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.timeline>li:first-child{border-top:0}.timeline strong{font-weight:650}.timeline li.next strong{font-weight:400;color:var(--muted)}
+.timeline .note{display:block;color:var(--muted);font-size:.88rem;overflow-wrap:anywhere}
+.badge{display:inline-block;align-self:start;justify-self:start;text-align:center;font-family:var(--mono);padding:4px 9px 3px;border-radius:3px;border:1px solid var(--line-strong);font-size:.68rem;font-weight:700;letter-spacing:.09em;color:var(--muted);white-space:nowrap;line-height:1.2;text-transform:uppercase}
+.badge.running{border:2px solid var(--ink);color:var(--ink);animation:pulse 1.2s ease-in-out infinite}
+.badge.done{border-color:var(--ink);color:var(--ink)}
+.badge.pass{border:2px solid var(--call);color:var(--call);background:var(--call-tint)}
+.badge.fail{border:2px dashed var(--warn);color:var(--warn);background:var(--warn-tint)}
+.badge.none{border:1px dashed var(--muted);color:var(--muted)}
+.badge.paid{border:1px solid var(--muted);color:#454a53;font-weight:600}
+@keyframes pulse{50%{opacity:.35}}
+.marks{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 10px}.marks .badge{font-size:.74rem;padding:5px 10px 4px}.marks .badge,dl.facts .badge{white-space:normal;max-width:100%;overflow-wrap:anywhere;text-align:left}
+.answer-text{margin:10px 0;padding:10px 14px;border-left:3px solid var(--line-strong);background:#fffefb;display:flex;flex-direction:column;gap:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.untrusted-tag{font-family:var(--mono);font-size:.66rem;letter-spacing:.08em;text-transform:uppercase;color:var(--warn)}
+.recent-list{list-style:none;padding:0;margin:10px 0 0}
+.recent-list>li{border-top:1px solid var(--line);padding:10px 0;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;font-size:.93rem;overflow-wrap:anywhere}
+.recent-list .when{color:var(--muted)}.recent-list button.plain{border:1px solid var(--line-strong);padding:4px 10px;font-size:.84rem}
+footer{margin-top:40px;color:var(--muted);font-size:.88rem}
+@media (max-width:640px){html{font-size:16px}h1{font-size:2rem}dl.facts{grid-template-columns:1fr}dl.facts dd{border-top:0;padding-top:0}.timeline>li{grid-template-columns:1fr;gap:4px}button{width:100%}}
+@media (prefers-reduced-motion:reduce){.badge.running{animation:none}}
 `;
 
 /**
@@ -1096,7 +1143,7 @@ function pageStep(state, event) {
     if (s.phase === "idle" && !s.ambiguous) { s.phase = "starting"; out.message = "Starting..."; out.next = { fetch: "post", delay: 0 }; }
   } else if (event.type === "post") {
     var kind = classifyPost(event.status, event.body);
-    if (kind === "accepted") { s.phase = "following"; s.runId = event.body.id; s.failures = 0; out.message = ""; poll(1500); }
+    if (kind === "accepted") { s.phase = "following"; s.runId = event.body.id; s.failures = 0; out.message = ""; poll(500); }
     else if (kind === "refused") { s.phase = "checking"; out.message = typeof event.body.message === "string" ? event.body.message : TEXT.refused; list(0); }
     else { s.ambiguous = true; s.phase = "checking"; out.message = TEXT.ambiguous; list(0); }
   } else if (event.type === "list") {
@@ -1110,7 +1157,7 @@ function pageStep(state, event) {
     if (event.status === 200 && event.body !== null && typeof event.body === "object" && event.body.id === s.runId) {
       if (s.failures > 0) out.message = "";
       s.failures = 0;
-      if (event.body.state === "submitting" || event.body.state === "running") poll(3000);
+      if (event.body.state === "submitting" || event.body.state === "running") poll(1000);
       else { s.phase = "checking"; list(0); }
     } else if (event.status === 0 || event.status >= 500) {
       s.failures += 1;
@@ -1178,8 +1225,10 @@ export const PAGE_SCRIPT = `
   }
   function row(dl, label, value) { dl.appendChild(el("dt", label)); var dd = el("dd"); if (value instanceof Node) dd.appendChild(value); else dd.textContent = value === undefined || value === null ? "-" : String(value); dl.appendChild(dd); }
   function yes(v) { return v === true ? "yes" : v === false ? "no" : "-"; }
-  function mark(v, text) { return el("span", text, v ? "ok" : "bad"); }
+  function badge(kind, text) { return el("span", text, "badge " + kind); }
+  function mark(v, text) { return badge(v ? "pass" : "fail", text); }
   function say(text) { $("msg").textContent = text || ""; }
+  function facts() { return el("dl", null, "facts"); }
   var EVENT = {
     worker_accepted: function (e) { return "The worker accepted the task (signature " + (e.signatureValid ? "valid" : "NOT valid") + ")"; },
     worker_asked: function (e) { return "The worker asked for a paid call to " + (e.apiId || "the API"); },
@@ -1188,7 +1237,30 @@ export const PAGE_SCRIPT = `
     worker_answered: function (e) { return "The worker answered (signature " + (e.signatureValid ? "valid" : "NOT valid") + ")"; },
     ended: function (e) { return "The task ended (" + (e.why || "") + ")"; }
   };
+  /* The steps of a run of the fixed task that goes through, in order: shown ahead of time as "next", never as done. */
+  var ORDER = ["worker_accepted", "worker_asked", "call_verdict", "result_supplied_to_worker", "worker_answered", "ended"];
+  var AHEAD = {
+    worker_accepted: "The worker accepts the task and signs its acceptance",
+    worker_asked: "The worker asks for a call to the API it was allowed",
+    call_verdict: "The requester checks the worker's zkTLS proof of the call",
+    result_supplied_to_worker: "The requester hands the call's result to the worker",
+    worker_answered: "The worker answers and signs its answer",
+    ended: "The task ends"
+  };
+  var AHEAD_NOTE = { call_verdict: "In this mode the worker makes the call to the API and builds its zkTLS proof before this step." };
+  /* The mark of a step that happened: a check by the requester passes or fails; anything else is only done. */
+  function stepBadge(e) {
+    if (e.type === "worker_accepted" || e.type === "worker_answered") return e.signatureValid ? badge("pass", "✓ pass") : badge("fail", "✗ fail");
+    if (e.type === "call_verdict") return e.verified ? badge("pass", "✓ pass") : badge("fail", "✗ fail");
+    return badge("done", "✓ done");
+  }
+  function step(list, mark, title, note, cls) {
+    var li = el("li", null, cls || ""); li.appendChild(mark);
+    var body = el("div"); body.appendChild(el("strong", title)); if (note) body.appendChild(el("span", note, "note"));
+    li.appendChild(body); list.appendChild(li);
+  }
   var STATE = { submitting: "starting", running: "running", uncertain: "uncertain (the requester may still be working on it)", finished: "finished", refused: "not started by the requester", timed_out: "timed out", error: "stopped by an error" };
+  function verdictOf(run) { var c = run.outcome && run.outcome.calls && run.outcome.calls[0]; return c ? (c.verdict === "verified" ? "verified" : "not_verified") : ""; }
   async function api(method, url) {
     var init = { method: method, cache: "no-store", credentials: "same-origin", headers: {} };
     if (method === "POST") { init.headers["Content-Type"] = "application/json"; init.body = "{}"; }
@@ -1199,22 +1271,53 @@ export const PAGE_SCRIPT = `
     } catch (e) { return { status: 0, body: null }; }
   }
   function renderProgress(run) {
-    $("progress").classList.remove("hidden");
+    var panel = $("progress"); panel.classList.remove("hidden");
+    var verdict = verdictOf(run);
+    panel.classList.toggle("verified", verdict === "verified"); panel.classList.toggle("not_verified", verdict === "not_verified");
+    $("progress-tag").textContent = "Hire · " + (STATE[run.state] || run.state) + (verdict ? " · call " + (verdict === "verified" ? "verified" : "not verified") : "");
+    /* "Hired" only once the worker has accepted with a valid signature. */
+    var title = $("progress-title"); var accepted = (run.events || []).some(function (e) { return e.type === "worker_accepted" && e.signatureValid === true; });
+    title.textContent = (accepted ? "Hired " : "Hire ") + title.getAttribute("data-name");
     var head = $("progress-head"); clear(head);
     head.appendChild(el("span", "Run " + run.id.slice(0, 8) + (run.taskId ? " (requester task " + run.taskId + ")" : "") + ": " + (STATE[run.state] || run.state) + ", " + run.elapsedSeconds + " s"));
     var list = $("events"); clear(list);
-    if (run.state === "submitting") list.appendChild(el("li", "Asking the requester service to hire the worker..."));
-    (run.events || []).forEach(function (e) { var f = EVENT[e.type]; list.appendChild(el("li", f ? f(e) : e.type)); });
-    if (run.state === "running") list.appendChild(el("li", "Waiting... a paid call usually takes a minute or two.", "muted"));
-    if (run.problem) list.appendChild(el("li", "Note: " + run.problem, "bad"));
+    var events = run.events || [];
+    var live = run.state === "submitting" || run.state === "running";
+    if (run.state === "submitting") step(list, badge("running", "running"), "Asking the requester service to hire the worker...");
+    events.forEach(function (e) { var f = EVENT[e.type]; step(list, stepBadge(e), f ? f(e) : e.type); });
+    if (live) {
+      /* Only while the steps so far are the expected ones, in order: otherwise nothing is shown ahead. */
+      var expected = events.every(function (e, i) { return e.type === ORDER[i]; });
+      if (expected) ORDER.slice(events.length).forEach(function (type, i) {
+        var now = i === 0 && run.state === "running";
+        step(list, now ? badge("running", "running") : badge("none", "next"), AHEAD[type], now ? "Waiting for the next step..." + (AHEAD_NOTE[type] ? " " + AHEAD_NOTE[type] : "") : null, now ? "" : "next");
+      });
+      else if (run.state === "running") step(list, badge("running", "running"), "Waiting for the next step...");
+    }
+    if (run.problem) step(list, badge("fail", "note"), "Note: " + run.problem);
     renderOutcome(run);
   }
   function renderOutcome(run) {
     var box = $("outcome"); clear(box);
     var o = run.outcome; if (!o) { box.classList.add("hidden"); return; }
     box.classList.remove("hidden");
-    box.appendChild(el("h2", "Outcome"));
-    var dl = el("dl");
+    var first = (o.calls || [])[0];
+    var audited = o.audit && (o.audit.calls || [])[0];
+    var marks = el("div", null, "marks");
+    if (first) marks.appendChild(mark(first.verdict === "verified", first.verdict === "verified" ? "call verified" : "call not verified"));
+    if (first) marks.appendChild(paymentRows(first).some(function (r) { return r[0].indexOf("Paid") === 0; }) ? badge("paid", "paid in " + first.asset) : badge("none", "budget reserved"));
+    if (audited && audited.attribution) marks.appendChild(audited.attribution.attributed === true ? badge("pass", "attributed to the worker") : badge("none", "not attributed"));
+    if (o.audit && o.audit.hire) marks.appendChild(o.audit.hire.acceptanceValid === true && o.audit.hire.answerSignatureValid === true ? badge("pass", "signed by the name's key") : badge("none", "no valid signature pair"));
+    if (o.claims && o.claims.total !== undefined) marks.appendChild(badge(o.claims.total > 0 && o.claims.backed === o.claims.total ? "pass" : "none", o.claims.backed + " of " + o.claims.total + " quotes backed"));
+    box.appendChild(marks);
+    box.appendChild(el("h3", "The worker's answer (untrusted text)"));
+    var answer = el("div", null, "answer-text");
+    answer.appendChild(el("span", "The worker's text, untrusted", "untrusted-tag"));
+    answer.appendChild(el("span", o.answer && o.answer.text ? o.answer.text : (o.answer && o.answer.withheld ? WITHHELD : "No answer.")));
+    box.appendChild(answer);
+    if (o.claims && o.claims.total !== undefined) box.appendChild(el("p", "Quoted values backed by the proven response: " + o.claims.backed + " of " + o.claims.total + ".", "muted"));
+    box.appendChild(el("h3", "Outcome"));
+    var dl = facts();
     row(dl, "Requester task", o.taskId);
     row(dl, "Task state", (o.taskState || "-") + (o.failure ? " (" + o.failure + ")" : ""));
     row(dl, "Worker (ENS, Sepolia)", o.worker && o.worker.ensName ? link(o.worker.ensLink, o.worker.ensName) : "-");
@@ -1225,16 +1328,16 @@ export const PAGE_SCRIPT = `
     row(dl, "Elapsed", run.elapsedSeconds + " s");
     box.appendChild(dl);
     (o.calls || []).forEach(function (c) {
-      box.appendChild(el("h2", "Call " + (c.callNumber || "")));
-      var d = el("dl");
+      box.appendChild(el("h3", "Call " + (c.callNumber || "")));
+      var d = facts();
       row(d, "API", c.api);
       row(d, "Verdict", mark(c.verdict === "verified", (c.verdict === "verified" ? "verified" : "not verified") + (c.reason ? " (" + c.reason + ")" : "")));
       paymentRows(c).forEach(function (r) { row(d, r[0], r[2] ? link(r[2], r[1]) : r[1]); });
       box.appendChild(d);
     });
     if (o.audit) {
-      box.appendChild(el("h2", "Audit (re-derived from the requester's saved evidence)"));
-      var a = el("dl");
+      box.appendChild(el("h3", "Audit (re-derived from the requester's saved evidence)"));
+      var a = facts();
       row(a, "Disagreements", o.audit.disagreements);
       (o.audit.calls || []).forEach(function (c) {
         row(a, "Call " + (c.callNumber || "") + ": proof verified by the binary", mark(c.proofVerifiedByBinary === true, yes(c.proofVerifiedByBinary)));
@@ -1244,24 +1347,20 @@ export const PAGE_SCRIPT = `
       row(a, "Acceptance / answer signatures", yes(o.audit.hire.acceptanceValid) + " / " + yes(o.audit.hire.answerSignatureValid));
       box.appendChild(a);
     }
-    box.appendChild(el("h2", "The worker's answer (untrusted text)"));
-    box.appendChild(el("p", o.answer && o.answer.text ? o.answer.text : (o.answer && o.answer.withheld ? WITHHELD : "No answer.")));
-    if (o.claims && o.claims.total !== undefined) box.appendChild(el("p", "Quoted values backed by the proven response: " + o.claims.backed + " of " + o.claims.total + ".", "muted"));
   }
   function renderList(b) {
     $("used").textContent = b.lifetimeUsed + " of " + b.limits.lifetime;
-    var tbody = $("runs"); clear(tbody);
-    if (!b.runs.length) { var tr0 = el("tr"); var td0 = el("td", "No runs yet."); td0.colSpan = 5; tr0.appendChild(td0); tbody.appendChild(tr0); }
+    var list = $("runs"); clear(list);
+    if (!b.runs.length) list.appendChild(el("li", "No runs yet.", "muted"));
     b.runs.forEach(function (run) {
-      var tr = el("tr", null, "pick");
-      tr.appendChild(el("td", run.startedAt.replace("T", " ").slice(0, 19) + " UTC"));
-      tr.appendChild(el("td", run.taskId || "-"));
-      tr.appendChild(el("td", STATE[run.state] || run.state));
-      var c = run.outcome && run.outcome.calls && run.outcome.calls[0];
-      tr.appendChild(el("td", c ? (c.verdict === "verified" ? "verified" : "not verified") : "-"));
-      tr.appendChild(el("td", run.elapsedSeconds + " s"));
-      tr.addEventListener("click", function () { renderProgress(run); $("progress").scrollIntoView(); });
-      tbody.appendChild(tr);
+      var li = el("li");
+      var verdict = verdictOf(run);
+      li.appendChild(verdict === "verified" ? badge("pass", "verified") : verdict === "not_verified" ? badge("fail", "not verified") : badge("none", run.state === "finished" ? "no call recorded" : (run.state === "submitting" || run.state === "running" ? "running" : "no result")));
+      var open = el("button", run.taskId || "run " + run.id.slice(0, 8), "plain mono"); open.type = "button";
+      open.addEventListener("click", function () { renderProgress(run); $("progress").scrollIntoView(); });
+      li.appendChild(open);
+      li.appendChild(el("span", run.startedAt.replace("T", " ").slice(0, 19) + " UTC · " + (STATE[run.state] || run.state) + " · " + run.elapsedSeconds + " s", "when"));
+      list.appendChild(li);
     });
   }
   /* One state machine (pageStep) drives the buttons, the messages and the next request; at most one request chain. */
@@ -1283,7 +1382,7 @@ export const PAGE_SCRIPT = `
         dispatch({ type: "run", status: p.status, body: p.body });
       } else if (n.fetch === "post") {
         var q = await api("POST", "/api/runs");
-        if (classifyPost(q.status, q.body) === "accepted") renderProgress(q.body);
+        if (classifyPost(q.status, q.body) === "accepted") { renderProgress(q.body); $("progress").scrollIntoView(); }
         dispatch({ type: "post", status: q.status, body: q.body });
       }
     }, n.delay || 0);
@@ -1302,35 +1401,40 @@ export function pageHtml(config: PreviewConfig): string {
   const l = config.limits;
   const t = escapeHtml;
   const main = config.mainDemoUrl === undefined ? "the main public demo" : `the main public demo (<a href="${t(config.mainDemoUrl)}" rel="noopener noreferrer">${t(config.mainDemoUrl)}</a>)`;
+  const nav = config.mainDemoUrl === undefined ? "" : `<nav class="masthead-nav"><a href="${t(config.mainDemoUrl)}" rel="noopener noreferrer">Main public demo</a></nav>`;
   const devNote = config.dev ? `\n<p class="muted">Development mode (PREVIEW_DEV=1): starts are accepted from this page's own http origin; a public deployment sets PREVIEW_PUBLIC_ORIGIN instead.</p>` : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>SubEtha Proof of Call preview</title><style>${PAGE_STYLE}</style></head>
-<body><main>
+<body>
+<header class="masthead"><div class="masthead-row"><p class="brand">SubEtha Proof of Call <span>preview: the worker makes the call</span></p>${nav}</div></header>
+<main>
+<p class="eyebrow">Live &middot; ENS on Sepolia &middot; paid on Base Sepolia with team test funds &middot; no wallet</p>
 <h1>SubEtha Proof of Call: preview</h1>
-<p class="muted">An agent hires another agent and names the paid API it must use. The call is paid through the SubEtha Router and checked afterwards with zkTLS.</p>
-<section class="box"><h2>What this preview is</h2><ul>
+<p class="lede">An agent hires another agent and names the paid API it must use. The call is paid through the SubEtha Router and checked afterwards with zkTLS.</p>
+<p class="disclosure-line"><strong>SubEtha operates every party here:</strong> the requester, the Router, the witness and the worker. Each run is paid from SubEtha's own test funds.</p>
+<section class="box"><h2 class="step-title"><span class="step-no">1</span> The fixed task</h2>
+<dl class="facts">
+<dt>Worker hired</dt><dd><code>${t(f.name)}</code> (worker-executor mode)</dd>
+<dt>Task</dt><dd>${t(f.task)}</dd>
+<dt>Paid API allowed</dt><dd><code>${t(f.allowedApis.join(", "))}</code>, at most ${f.maxCalls} call${f.maxCalls === 1 ? "" : "s"}</dd>
+<dt>Budget</dt><dd>${t(units6(f.totalMax))} ${ASSET_LABEL} (${t(f.totalMax)} base units), Router fee included</dd>
+</dl><p class="hint">You choose nothing: every run uses exactly these settings.</p>
+<p class="go-row"><button id="go" type="button" disabled>Hire the worker (one real testnet run)</button></p><p id="msg" role="status"></p>
+<p><button id="ack" type="button" class="hidden">I have checked the recent runs: allow another start</button></p></section>
+<section id="progress" class="box hidden"><p id="progress-tag" class="live-tag"></p><h2 id="progress-title" data-name="${t(f.name)}">Hire ${t(f.name)}</h2><p id="progress-head" class="meta"></p><ol id="events" class="timeline"></ol><div id="outcome" class="hidden"></div></section>
+<h2>Recent runs</h2>
+<p class="muted">Runs started on this page, newest first. Select a run to see its outcome.</p>
+<ul id="runs" class="recent-list"></ul>
+<h2>What this preview is</h2>
+<section class="box"><ul>
 <li>Testnets only: Base Sepolia (test zUSDC in, test USDC upstream) and Sepolia ENS. No real money moves.</li>
-<li>SubEtha operates every party here: the requester, the Router, the witness and the worker. Each run is paid from SubEtha's own test funds.</li>
 <li>The hired worker runs the TLS session to the API and builds the zkTLS proof on its own host; the requester verifies that proof before it hands the result to the worker.</li>
 <li>The requester pays the Router in test zUSDC. The receiving address is taken from the Router's quote; it is not checked against the Coordinator.</li>
 <li>This page makes no claim that the request or response bodies stay private.</li>
 <li>This preview is a separate instance from ${main}.</li>
 <li>Limits: one run at a time; ${l.perIpHour} runs an hour and ${l.perIpDay} a day per visitor; ${l.globalHour} an hour and ${l.globalDay} a day in total; ${l.lifetime} runs over the life of this preview (used so far: <span id="used">-</span>).</li>
-</ul></section>
-<h2>The fixed task</h2>
-<section class="box"><dl>
-<dt>Worker hired</dt><dd><code>${t(f.name)}</code> (worker-executor mode)</dd>
-<dt>Task</dt><dd>${t(f.task)}</dd>
-<dt>Paid API allowed</dt><dd><code>${t(f.allowedApis.join(", "))}</code>, at most ${f.maxCalls} call${f.maxCalls === 1 ? "" : "s"}</dd>
-<dt>Budget</dt><dd>${t(units6(f.totalMax))} ${ASSET_LABEL} (${t(f.totalMax)} base units), Router fee included</dd>
-</dl><p class="muted">You choose nothing: every run uses exactly these settings.</p>
-<p><button id="go" type="button" disabled>Hire the worker (one real testnet run)</button></p><p id="msg" role="status"></p>
-<p><button id="ack" type="button" class="hidden">I have checked the recent runs: allow another start</button></p></section>
-<section id="progress" class="box hidden"><h2>Progress</h2><p id="progress-head"></p><ol id="events"></ol><div id="outcome" class="hidden"></div></section>
-<h2>Recent runs</h2>
-<section class="box"><table><thead><tr><th>Started</th><th>Requester task</th><th>State</th><th>Call</th><th>Elapsed</th></tr></thead><tbody id="runs"></tbody></table>
-<p class="muted">Select a run to see its outcome.</p></section>${devNote}
+</ul></section>${devNote}
 </main><script>${PAGE_SCRIPT}</script></body></html>
 `;
 }
